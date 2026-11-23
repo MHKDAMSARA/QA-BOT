@@ -47,24 +47,88 @@ def test_host_missing_cwd_is_runner_error(tmp_path: Path) -> None:
         HostRunner().run([PY, "-c", "pass"], cwd=tmp_path / "missing")
 
 
-def test_host_timeout_kills_child_process(tmp_path: Path) -> None:
-    pid_file = tmp_path / "child.pid"
-    code = (
-        "import subprocess, sys, time\n"
-        "p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
-        f"open({str(pid_file)!r}, 'w').write(str(p.pid))\n"
-        "time.sleep(60)\n"
+def _start_counting_child(counter: Path, then: str) -> str:
+    """Code of a program that starts a child, waits until the child runs,
+    and then does ``then``. The child writes a rising number into
+    ``counter`` ten times a second, for one minute."""
+    child = (
+        "import pathlib, time\n"
+        f"p = pathlib.Path({str(counter)!r})\n"
+        "for i in range(600):\n"
+        "    p.write_text(str(i))\n"
+        "    time.sleep(0.1)\n"
     )
+    return (
+        "import pathlib, subprocess, sys, time\n"
+        f"subprocess.Popen([sys.executable, '-c', {child!r}])\n"
+        f"while not pathlib.Path({str(counter)!r}).exists():\n"
+        "    time.sleep(0.05)\n"
+        f"{then}\n"
+    )
+
+
+def _still_counting(counter: Path) -> bool:
+    before = counter.read_text()
+    time.sleep(0.6)
+    return counter.read_text() != before
+
+
+def test_host_timeout_kills_child_process(tmp_path: Path) -> None:
+    counter = tmp_path / "counter.txt"
+    code = _start_counting_child(counter, then="time.sleep(60)")
     start = time.monotonic()
-    result = HostRunner().run([PY, "-c", code], cwd=tmp_path, timeout_s=2)
+    result = HostRunner().run([PY, "-c", code], cwd=tmp_path, timeout_s=3)
     assert time.monotonic() - start < 20
     assert result.exit_code == EXIT_TIMEOUT
     assert result.timed_out
-    child = int(pid_file.read_text())
-    time.sleep(0.3)
-    # A killed child is gone, or a zombie waiting for init ("Z").
-    stat = Path(f"/proc/{child}/stat")
-    assert not stat.exists() or stat.read_text().rsplit(")", 1)[1].split()[0] == "Z"
+    assert counter.exists()  # the child did run
+    assert not _still_counting(counter)  # and it was stopped with its parent
+
+
+STORE_PYTHON = os.name == "nt" and "WindowsApps" in sys.base_prefix
+
+
+@pytest.mark.skipif(
+    STORE_PYTHON,
+    reason="Windows lets a Microsoft Store Python leave its job, so a child that is left behind is not found",
+)
+def test_host_stops_a_child_that_is_left_behind(tmp_path: Path) -> None:
+    counter = tmp_path / "counter.txt"
+    code = _start_counting_child(counter, then="sys.exit(0)")
+    result = HostRunner().run([PY, "-c", code], cwd=tmp_path, timeout_s=30)
+    assert result.exit_code == 0 and not result.timed_out
+    assert counter.exists()
+    assert not _still_counting(counter)
+
+
+def test_host_takes_a_program_name_from_path(tmp_path: Path) -> None:
+    # Only the folder of this Python is on PATH. The name "python" must
+    # give this Python, also on Windows, which would look elsewhere first.
+    folder = Path(PY).parent
+    code = "import sys; print(sys.executable)"
+    result = HostRunner().run(["python", "-c", code], cwd=tmp_path, env={"PATH": str(folder)})
+    assert result.exit_code == 0, result.stderr
+    assert result.argv[0] == "python"  # the result shows the command as it was given
+    assert Path(result.stdout.strip()).parent.samefile(folder)
+
+
+def test_windows_program_search_uses_path_folders_only(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    bin_dir = tmp_path / "bin"
+    cwd = tmp_path / "cwd"
+    for folder in (bin_dir, cwd):
+        folder.mkdir()
+    (bin_dir / "tool.exe").write_bytes(b"")
+    (cwd / "other.exe").write_bytes(b"")
+    monkeypatch.chdir(cwd)
+    monkeypatch.setenv("PATHEXT", ".COM;.EXE")
+    find = sandbox._find_program_windows
+    assert find("tool", str(bin_dir)) == str(bin_dir / "tool.exe")
+    assert find("tool.exe", str(bin_dir)) == str(bin_dir / "tool.exe")
+    assert find("other", str(bin_dir)) is None  # the current folder is not searched
+    assert find("other", os.pathsep.join([".", "", str(bin_dir)])) is None  # nor a relative PATH entry
+    assert find("missing", str(bin_dir)) is None
+    full = str(cwd / "other.exe")
+    assert find(full, "") == full  # a name with a folder part is kept as it is
 
 
 def test_host_environment_is_clean(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -104,8 +168,14 @@ class FakeStarter:
         return self.output
 
 
+LINUX_ONLY = "the podman sandbox is Linux only: a Windows path cannot be mounted at the same path"
+not_on_windows = pytest.mark.skipif(os.name == "nt", reason=LINUX_ONLY)
+
+
 @pytest.fixture
 def not_root(monkeypatch: pytest.MonkeyPatch) -> None:
+    if os.name == "nt":
+        pytest.skip(LINUX_ONLY)
     monkeypatch.setattr(os, "geteuid", lambda: 1000)
 
 
@@ -183,6 +253,7 @@ def test_podman_writable_cwd_is_mounted_once_rw(tmp_path: Path, not_root: None) 
     assert f"{tmp_path}:{tmp_path}:rw" in argv
 
 
+@not_on_windows
 def test_podman_refuses_root(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(os, "geteuid", lambda: 0)
     with pytest.raises(RunnerError, match="root"):
@@ -305,8 +376,17 @@ def test_make_runner_gvisor_table(
     assert runner.level is expected
 
 
+@not_on_windows
 def test_make_runner_refuses_root(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(os, "geteuid", lambda: 0)
     monkeypatch.setattr(sandbox.shutil, "which", _fake_which({"podman": "/usr/bin/podman"}))
     with pytest.raises(RunnerError, match="root"):
+        make_runner(SandboxConfig(backend="podman", image="img:1"))
+
+
+@pytest.mark.skipif(os.name != "nt", reason="this message is for Windows only")
+def test_make_runner_says_that_podman_needs_linux(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Also when a podman program is installed on Windows: never a fallback.
+    monkeypatch.setattr(sandbox.shutil, "which", _fake_which({"podman": "C:\\podman\\podman.exe"}))
+    with pytest.raises(RunnerError, match="needs Linux"):
         make_runner(SandboxConfig(backend="podman", image="img:1"))

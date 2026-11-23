@@ -45,7 +45,8 @@ def repo(tmp_path: Path) -> Path:
 
 
 def _names(folder: Path) -> list[str]:
-    return sorted(str(p.relative_to(folder)) for p in folder.rglob("*") if p.is_file())
+    # as_posix(): the same names on Windows, where str() would give "sub\b.txt".
+    return sorted(p.relative_to(folder).as_posix() for p in folder.rglob("*") if p.is_file())
 
 
 def test_copy_holds_tracked_files_only(repo: Path, tmp_path: Path) -> None:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 import stat
 from html.parser import HTMLParser
@@ -365,6 +366,16 @@ def test_long_values_are_cut_and_control_chars_removed() -> None:
 # ---------------------------------------------------------------- files
 
 
+def _assert_private(path: Path) -> None:
+    """Only the owner may read the file (mode 600).
+
+    Windows has no such mode: there the access list of the folder
+    protects the file, so there is nothing to check here.
+    """
+    if os.name != "nt":
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
+
+
 def test_write_reports_creates_four_private_files(tmp_path: Path) -> None:
     reports_dir = tmp_path / "reports"
     report = full_report()
@@ -374,7 +385,7 @@ def test_write_reports_creates_four_private_files(tmp_path: Path) -> None:
     names = sorted(p.name for p in reports_dir.iterdir())
     assert names == ["latest.html", "latest.md", "run-7.html", "run-7.md"]  # no temp files left
     for path in reports_dir.iterdir():
-        assert stat.S_IMODE(path.stat().st_mode) == 0o600
+        _assert_private(path)
     assert md_path.read_text(encoding="utf-8") == render_markdown(report)
     assert (reports_dir / "latest.md").read_text(encoding="utf-8") == render_markdown(report)
     assert (reports_dir / "latest.html").read_text(encoding="utf-8") == render_html(report)
@@ -389,5 +400,5 @@ def test_write_reports_replaces_old_latest_and_does_not_follow_symlink(tmp_path:
     write_reports(empty_report(), tmp_path)
     assert outside.read_text(encoding="utf-8") == "keep me"
     assert not (tmp_path / "latest.md").is_symlink()
-    assert stat.S_IMODE((tmp_path / "latest.html").stat().st_mode) == 0o600
+    _assert_private(tmp_path / "latest.html")
     assert "QA report" in (tmp_path / "latest.html").read_text(encoding="utf-8")

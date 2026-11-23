@@ -33,6 +33,7 @@ uv sync
 ```
 
 Then use `uv run qa ...`, or activate `.venv` and use `qa ...`.
+On Windows use `python -m qa ...` (see "On Windows" below).
 
 ## Commands
 
@@ -66,6 +67,54 @@ you must set `sandbox.image` to a container image that holds your test
 tools. The tool never changes from `podman` to `none` by itself. With
 `backend = "none"` the commands run directly on your machine, and every
 report says "not isolated".
+
+## Which Python runs the tests (with `backend = "none"`)
+
+Without a sandbox, the test command (`python -m pytest`) is looked up on
+`PATH`. It must find the Python of the **project**: the one that has
+pytest, pytest-cov and the packages of the project. It must not find the
+Python of this tool. There are two ways:
+
+1. Activate the environment of the project. Then start the tool with the
+   full path of its own Python:
+
+   ```text
+   /path/to/Q-A-BOT-/.venv/bin/python -m qa run --project .
+   ```
+
+2. Or write the full path of the project's Python into `qa.toml`:
+
+   ```toml
+   [tests]
+   command = ["/path/to/project/.venv/bin/python", "-m", "pytest"]
+   ```
+
+The tests must import the code of the clean copy, not an installed copy
+of the project. For a project with a `src` folder, add
+`pythonpath = ["src"]` to the pytest settings (this repository does that
+in `pyproject.toml`).
+
+## On Windows
+
+The tool runs on Windows, with these differences:
+
+- Start it with `python -m qa ...`. Windows can block the small `qa.exe`
+  starter with an Application Control policy. `python -m qa` does not
+  need the starter. Paths look like
+  `D:\tools\Q-A-BOT-\.venv\Scripts\python.exe`.
+- There is no sandbox on Windows: the podman sandbox needs Linux. Set
+  `backend = "none"` in the `[sandbox]` part of `qa.toml`. Then tests and
+  scanners run directly on your machine, with your user, and every report
+  says "not isolated". Use this only for code you trust. For real
+  isolation, run the tool inside a Linux virtual machine or WSL2.
+- A test run that takes too long is stopped together with every program
+  it started. One limit: when a test run ends normally but leaves a
+  program running, Windows does not always let the tool find it. A Python
+  from the Microsoft Store is such a case.
+- Files get no special mode on Windows. The store and the reports are
+  protected by the access rights of your user folder.
+- `git` may change line ends to Windows style in the clean copy (the
+  `core.autocrlf` setting), the same way as in your working folder.
 
 ## Exit codes of `qa run`
 
@@ -106,6 +155,15 @@ the clean copy, because the copy is made with `git archive`.
 - All LLM steps (labels, explanations, chat).
 - Everything after Phase 1 of the plan.
 - `qa doctor` only looks for the tools. It does not start a container.
+
+## What was tested, and where
+
+- Linux: the whole test suite, with the `none` backend. This was before
+  the Windows changes were added. After them, the suite ran on Windows
+  only.
+- Windows 11 (Python 3.13 from the Microsoft Store): the whole test
+  suite, and a real `python -m qa run`, with the `none` backend.
+- macOS: not tested.
 
 ## Not tested on a real machine yet
 

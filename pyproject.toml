@@ -28,6 +28,10 @@ packages = ["src/qa"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q"
+# The tests import the code next to them (this checkout), not an installed
+# copy. "qa run" tests a clean copy of a commit, so this line makes sure
+# that the code of that commit is the code under test.
+pythonpath = ["src"]
 
 [tool.uv]
 # Safety rule 8 of PLAN.md: do not take a package version that is only a few

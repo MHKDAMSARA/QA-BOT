@@ -11,6 +11,7 @@ from it, and no probe text is shown to the user.
 
 from __future__ import annotations
 
+import ctypes
 import os
 import platform
 import shutil
@@ -50,6 +51,14 @@ GPU_STEPS: tuple[tuple[float, Profile], ...] = (
     (8.0, Profile.GPU_8_12),
 )
 
+WINDOWS = "Windows"  # what platform.system() says there
+# The sandbox mounts folders at the same path inside a Linux container. A
+# Windows path cannot be mounted like that, also when podman is installed.
+SANDBOX_NEEDS_LINUX = (
+    "The container sandbox needs Linux. Use a Linux virtual machine or WSL2. "
+    "sandbox: none is the only choice here, not isolated."
+)
+
 NOT_MEASURED = "This profile is a first guess from the hardware. Nothing is measured yet."
 NVIDIA_ONLY = "Only NVIDIA cards are detected in this version."
 ON_MEANING = (
@@ -60,6 +69,10 @@ ON_MEANING = (
 # --------------------------------------------------------------------------
 # Probes
 # --------------------------------------------------------------------------
+
+
+def _unknown_ram() -> float | None:
+    return None
 
 
 @dataclass(frozen=True)
@@ -73,6 +86,8 @@ class Probes:
     is_root: Callable[[], bool]
     os_name: Callable[[], str]
     cpu_count: Callable[[], int | None]
+    # Size of the memory in GB as Windows reports it. None: unknown.
+    windows_ram_gb: Callable[[], float | None] = _unknown_ram
 
 
 def _real_read_text(path: str) -> str | None:
@@ -104,6 +119,37 @@ def _real_is_root() -> bool:
     return geteuid is not None and geteuid() == 0
 
 
+class _WindowsMemory(ctypes.Structure):
+    """The MEMORYSTATUSEX record of Windows."""
+
+    _fields_ = [
+        ("dwLength", ctypes.c_uint32),
+        ("dwMemoryLoad", ctypes.c_uint32),
+        ("ullTotalPhys", ctypes.c_uint64),
+        ("ullAvailPhys", ctypes.c_uint64),
+        ("ullTotalPageFile", ctypes.c_uint64),
+        ("ullAvailPageFile", ctypes.c_uint64),
+        ("ullTotalVirtual", ctypes.c_uint64),
+        ("ullAvailVirtual", ctypes.c_uint64),
+        ("ullAvailExtendedVirtual", ctypes.c_uint64),
+    ]
+
+
+def _real_windows_ram_gb() -> float | None:
+    """Ask Windows for the size of the memory. None on other systems."""
+    if os.name != "nt":
+        return None
+    status = _WindowsMemory()
+    status.dwLength = ctypes.sizeof(_WindowsMemory)
+    try:
+        kernel32 = ctypes.WinDLL("kernel32")  # type: ignore[attr-defined]
+        if not kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
+            return None
+    except (AttributeError, OSError):
+        return None
+    return round(status.ullTotalPhys / (1024**3), 1)
+
+
 def real_probes() -> Probes:
     return Probes(
         which=shutil.which,
@@ -113,6 +159,7 @@ def real_probes() -> Probes:
         is_root=_real_is_root,
         os_name=platform.system,
         cpu_count=os.cpu_count,
+        windows_ram_gb=_real_windows_ram_gb,
     )
 
 
@@ -181,6 +228,8 @@ def _read_machine(probes: Probes) -> MachineInfo:
     if os_name == "Linux":
         text = probes.read_text(MEMINFO_PATH)
         ram = parse_meminfo_gb(text) if text is not None else None
+    elif os_name == WINDOWS:
+        ram = probes.windows_ram_gb()
     vram: float | None = None
     if probes.which(NVIDIA_QUERY[0]) is not None:
         out = probes.run(list(NVIDIA_QUERY))
@@ -209,10 +258,11 @@ def guess_profile(ram_gb: float | None, gpu_vram_gb: float | None) -> Profile:
 # --------------------------------------------------------------------------
 
 
-def _capabilities(tools: dict[str, bool], kvm: bool, has_gpu: bool) -> list[str]:
+def _capabilities(tools: dict[str, bool], kvm: bool, has_gpu: bool, windows: bool = False) -> list[str]:
+    can_sandbox = tools["podman"] and not windows
     found = {
-        "container": tools["podman"],
-        "gvisor": tools["podman"] and tools["runsc"],
+        "container": can_sandbox,
+        "gvisor": can_sandbox and tools["runsc"],
         "kvm": kvm,
         "adb": tools["adb"],
         "gpu": has_gpu,
@@ -220,16 +270,20 @@ def _capabilities(tools: dict[str, bool], kvm: bool, has_gpu: bool) -> list[str]
     return [name for name, present in found.items() if present]
 
 
-def _container_feature(tools: dict[str, bool]) -> Feature:
+def _container_feature(tools: dict[str, bool], windows: bool = False) -> Feature:
     name = "tests and scanners in a container"
+    if windows:
+        return Feature(name=name, on=False, reason=SANDBOX_NEEDS_LINUX)
     if tools["podman"]:
         return Feature(name=name, on=True, reason="podman was found.")
     reason = "podman was not found. sandbox: none is the only choice, not isolated."
     return Feature(name=name, on=False, reason=reason)
 
 
-def _gvisor_feature(tools: dict[str, bool]) -> Feature:
+def _gvisor_feature(tools: dict[str, bool], windows: bool = False) -> Feature:
     name = "gVisor sandbox"
+    if windows:
+        return Feature(name=name, on=False, reason="gVisor needs Linux.")
     if not tools["runsc"]:
         return Feature(name=name, on=False, reason="runsc (gVisor) was not found.")
     if not tools["podman"]:
@@ -269,7 +323,9 @@ def _warnings(machine: MachineInfo, tools: dict[str, bool], is_root: bool) -> li
         warnings.append(
             "You are root. Run the tool as its own user without special rights."
         )
-    if not tools["podman"]:
+    if machine.os_name == WINDOWS:
+        warnings.append("This is Windows. The sandbox needs Linux, so nothing runs isolated here.")
+    elif not tools["podman"]:
         warnings.append("podman was not found. Without it nothing runs isolated.")
     if machine.cpu_cores is not None and machine.cpu_cores < MIN_CORES:
         warnings.append(
@@ -278,7 +334,7 @@ def _warnings(machine: MachineInfo, tools: dict[str, bool], is_root: bool) -> li
     if machine.ram_gb is not None and machine.ram_gb < MIN_RAM_GB:
         warnings.append("Less than 8 GB RAM. The tool is slow or may not work. Not tested.")
     if machine.ram_gb is None:
-        warnings.append("RAM size is unknown on this system. It is read on Linux only.")
+        warnings.append("RAM size is unknown on this system. It is read on Linux and Windows only.")
     return warnings
 
 
@@ -290,9 +346,10 @@ def collect(probes: Probes | None = None) -> DoctorReport:
     kvm = probes.exists(KVM_PATH)
     is_root = probes.is_root()
     profile = guess_profile(machine.ram_gb, machine.gpu_vram_gb)
+    windows = machine.os_name == WINDOWS
     features = [
-        _container_feature(tools),
-        _gvisor_feature(tools),
+        _container_feature(tools, windows),
+        _gvisor_feature(tools, windows),
         *_microvm_features(kvm),
         *_scanner_features(tools),
         _llm_feature(profile),
@@ -303,7 +360,7 @@ def collect(probes: Probes | None = None) -> DoctorReport:
         kvm=kvm,
         is_root=is_root,
         profile=profile,
-        capabilities=_capabilities(tools, kvm, machine.gpu_vram_gb is not None),
+        capabilities=_capabilities(tools, kvm, machine.gpu_vram_gb is not None, windows),
         features=features,
         warnings=_warnings(machine, tools, is_root),
         notes=[NOT_MEASURED, NVIDIA_ONLY, ON_MEANING],

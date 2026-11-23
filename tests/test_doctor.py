@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import dataclasses
+import os
+
 from qa.doctor import (
     KVM_PATH,
     MEMINFO_PATH,
@@ -185,12 +188,41 @@ def test_render_text_without_podman_says_not_isolated() -> None:
     assert "Capabilities: none" in text
 
 
+def test_windows_machine_has_ram_but_no_sandbox() -> None:
+    # podman and runsc are installed, but on Windows they do not give a sandbox.
+    linux_like = fake_machine(tools=("git", "podman", "runsc"), os_name="Windows", ram_gb=64.0)
+    probes = dataclasses.replace(linux_like, windows_ram_gb=lambda: 15.9)
+    report = collect(probes)
+    assert report.machine.ram_gb == 15.9  # from Windows, not from /proc/meminfo
+    assert report.profile is Profile.CPU_SMALL
+    assert report.capabilities == []
+    assert not feature(report, "tests and scanners in a container").on
+    assert not feature(report, "gVisor sandbox").on
+    text = render_text(report)
+    assert "  OFF tests and scanners in a container: The container sandbox needs Linux." in text
+    assert "  OFF gVisor sandbox: gVisor needs Linux." in text
+    assert "nothing runs isolated here" in text
+    assert "podman was not found" not in text
+
+
+def test_windows_machine_with_unknown_ram() -> None:
+    report = collect(fake_machine(os_name="Windows"))
+    assert report.machine.ram_gb is None
+    assert report.profile is Profile.NONE
+    assert any("RAM size is unknown" in warning for warning in report.warnings)
+
+
 def test_real_probes_work_on_this_machine() -> None:
     probes = real_probes()
     assert probes.which("definitely-not-a-real-tool-xyz") is None
     assert probes.run(["definitely-not-a-real-tool-xyz"]) is None
     assert probes.read_text("/definitely/not/a/file") is None
     assert not probes.exists("/definitely/not/a/file")
+    ram = probes.windows_ram_gb()
+    if os.name == "nt":
+        assert ram is not None and ram > 0.5
+    else:
+        assert ram is None
     report = collect()
     assert report.machine.cpu_cores is None or report.machine.cpu_cores > 0
     assert render_text(report).startswith("Machine\n")

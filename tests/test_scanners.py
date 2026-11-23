@@ -114,8 +114,9 @@ def test_unknown_name_and_empty_override() -> None:
 
 
 def test_placeholders_are_replaced_as_plain_text() -> None:
-    argv = fill_placeholders(["tool", "{src}", "--o={out}", "{other}", "a b; rm"], Path("/p r/src"), Path("/o/x.sarif"))
-    assert argv == ["tool", "/p r/src", "--o=/o/x.sarif", "{other}", "a b; rm"]
+    src, out = Path("/p r/src"), Path("/o/x.sarif")  # str() gives "\p r\src" on Windows
+    argv = fill_placeholders(["tool", "{src}", "--o={out}", "{other}", "a b; rm"], src, out)
+    assert argv == ["tool", str(src), f"--o={out}", "{other}", "a b; rm"]
 
 
 def test_success_imports_findings(project: Path, script: Path, tmp_path: Path) -> None:

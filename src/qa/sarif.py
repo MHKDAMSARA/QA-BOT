@@ -115,12 +115,28 @@ def _load(path: Path) -> dict[str, Any]:
 # --------------------------------------------------------------------------
 
 
+# A Windows path with a drive letter, after "\" was turned into "/": "C:/work".
+_DRIVE_RE = re.compile(r"[A-Za-z]:(/|$)")
+
+
 def _uri_to_path(uri: str) -> str:
     """Turn a URI or a path into a path with forward slashes."""
     text = uri.strip()
     if "://" in text or text.lower().startswith("file:"):
-        text = urlsplit(text).path
-    return unquote(text).replace("\\", "/")
+        parts = urlsplit(text)
+        text = parts.path
+        # "file://C:/work/x.py" (two slashes): the drive was read as a host name.
+        if _DRIVE_RE.match(parts.netloc.replace("\\", "/")):
+            text = parts.netloc + text
+    text = unquote(text).replace("\\", "/")
+    # "file:///C:/work/x.py" (the correct form) gives "/C:/work/x.py".
+    if text.startswith("/") and _DRIVE_RE.match(text[1:]):
+        text = text[1:]
+    return text
+
+
+def _is_absolute(path: str) -> bool:
+    return path.startswith("/") or _DRIVE_RE.match(path) is not None
 
 
 def _project_roots(project_dir: Path) -> list[str]:
@@ -134,6 +150,18 @@ def _project_roots(project_dir: Path) -> list[str]:
     return [posixpath.normpath(r) for r in roots]
 
 
+def _inside(path: str, root: str) -> str | None:
+    """The part of ``path`` below the folder ``root``, or None if it is not below it."""
+    base = root.rstrip("/")
+    # Windows does not tell "C:/Work" from "c:/work".
+    same_case = (path.lower(), base.lower()) if _DRIVE_RE.match(path) else (path, base)
+    if same_case[0] == same_case[1]:
+        return ""
+    if same_case[0].startswith(same_case[1] + "/"):
+        return path[len(base) + 1 :]
+    return None
+
+
 def normalise_path(uri: str, project_dir: Path, base_uri: str = "") -> str:
     """Path of a finding, relative to the project, with forward slashes.
 
@@ -141,17 +169,18 @@ def normalise_path(uri: str, project_dir: Path, base_uri: str = "") -> str:
     relative path never climbs out of the project: ".." parts are dropped.
     """
     path = _uri_to_path(uri)
-    if base_uri and not path.startswith("/"):
+    if base_uri and not _is_absolute(path):
         path = posixpath.join(_uri_to_path(base_uri), path)
     if not path:
         return ""
-    if path.startswith("/"):
-        norm = "/" + posixpath.normpath(path).lstrip("/")
+    if _is_absolute(path):
+        norm = posixpath.normpath(path)
+        if path.startswith("/"):
+            norm = "/" + norm.lstrip("/")
         for root in _project_roots(project_dir):
-            if norm == root:
-                return ""
-            if norm.startswith(root.rstrip("/") + "/"):
-                return norm[len(root.rstrip("/")) + 1 :]
+            below = _inside(norm, root)
+            if below is not None:
+                return below
         return norm
     parts = [p for p in posixpath.normpath(path).split("/") if p not in ("", ".", "..")]
     return "/".join(parts)
@@ -165,7 +194,7 @@ class _SourceFiles:
         self._cache: dict[str, list[str]] = {}
 
     def _read(self, rel_path: str) -> list[str]:
-        if not rel_path or rel_path.startswith("/"):
+        if not rel_path or _is_absolute(rel_path):
             return []
         try:
             target = (self._root / rel_path).resolve()

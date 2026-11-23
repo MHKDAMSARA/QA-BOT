@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import IO
 
+from qa import winjob
 from qa.models import SandboxConfig, SandboxLevel
 from qa.runner import EXIT_NOT_FOUND, EXIT_TIMEOUT, CommandResult, CommandRunner, RunnerError
 
@@ -27,6 +28,15 @@ EXIT_CANNOT_START = 126  # the program exists but cannot be started
 PODMAN_EXIT_ERROR = 125  # podman itself failed
 KILL_TIMEOUT_S = 30.0
 DEFAULT_PATH = "/usr/local/bin:/usr/bin:/bin"
+IS_WINDOWS = os.name == "nt"
+
+# Windows programs do not start without these system variables. They hold
+# folder names and machine facts, no tokens.
+_WINDOWS_ENV = (
+    "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "TEMP", "TMP", "PATHEXT", "COMSPEC",
+    "PROCESSOR_ARCHITECTURE", "NUMBER_OF_PROCESSORS",
+)  # fmt: skip
+_WINDOWS_PROGRAM_ENDINGS = ".COM;.EXE;.BAT;.CMD"
 
 _ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _BAD_PATH_CHARS = (":", "\n", "\r", "\0")
@@ -52,13 +62,44 @@ def _read_tail(stream: IO[bytes]) -> str:
     return stream.read().decode("utf-8", "replace")
 
 
-def _kill_group(proc: subprocess.Popen[bytes]) -> None:
-    # The process is the leader of its own group, so this also stops
-    # its children.
+def _kill_tree_windows(pid: int) -> None:
+    """Stop a running process and every process below it, by parent links.
+
+    The job normally does this. But Windows lets some programs leave a
+    job: a Python from the Microsoft Store does. So while the process
+    still runs, its whole tree is stopped by its parent links too.
+    """
+    taskkill = os.path.join(os.environ.get("SYSTEMROOT", r"C:\Windows"), "System32", "taskkill.exe")
     try:
-        os.killpg(proc.pid, signal.SIGKILL)
-    except ProcessLookupError:
+        subprocess.run(  # noqa: S603 - fixed system program, argv list, no shell
+            [taskkill, "/F", "/T", "/PID", str(pid)],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            timeout=KILL_TIMEOUT_S,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
         pass
+
+
+def _kill_group(proc: subprocess.Popen[bytes], job: int | None = None) -> None:
+    # The process is the leader of its own group (on Windows: it is in
+    # its own job), so this also stops its children.
+    #
+    # Known limit on Windows: when the process has ended by itself and
+    # has left a child behind, the job stops that child only if the child
+    # could not leave the job. A Microsoft Store Python can leave it.
+    if IS_WINDOWS:
+        if proc.poll() is None:
+            _kill_tree_windows(proc.pid)
+        if job is not None:
+            winjob.end_job(job)
+        proc.kill()  # does nothing when the process has already ended
+    else:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
     proc.wait()
 
 
@@ -68,23 +109,55 @@ def _run_process(
     """Run argv without a shell. Output goes to temp files, so a command
     that prints a lot cannot fill the memory."""
     with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
-        proc = subprocess.Popen(  # noqa: S603 - argv list, no shell
-            list(argv),
-            cwd=cwd,
-            env=dict(env),
-            stdin=subprocess.DEVNULL,
-            stdout=out,
-            stderr=err,
-            start_new_session=True,
-        )
+        job = winjob.new_job() if IS_WINDOWS else None
+        try:
+            proc = subprocess.Popen(  # noqa: S603 - argv list, no shell
+                list(argv),
+                cwd=cwd,
+                env=dict(env),
+                stdin=subprocess.DEVNULL,
+                stdout=out,
+                stderr=err,
+                start_new_session=True,  # has no effect on Windows; the job does this work there
+            )
+        except BaseException:
+            if job is not None:
+                winjob.end_job(job)
+            raise
+        if job is not None:
+            winjob.add_process(job, proc.pid)
         timed_out = False
         try:
             proc.wait(timeout=timeout_s)
         except subprocess.TimeoutExpired:
             timed_out = True
         finally:
-            _kill_group(proc)
+            _kill_group(proc, job)
         return ProcessOutput(proc.returncode, _read_tail(out), _read_tail(err), timed_out)
+
+
+def _find_program_windows(name: str, search_path: str) -> str | None:
+    """Find a program by name in the folders of ``search_path`` only.
+
+    Windows itself would look in the folder of the running Python and in
+    the current folder first. So it could start another "python" than the
+    one on PATH, or a program that lies in the folder you happen to be in.
+    A name that already has a folder part is returned unchanged.
+    """
+    if any(sep in name for sep in ("/", "\\", ":")):
+        return name
+    endings = [e.lower() for e in os.environ.get("PATHEXT", _WINDOWS_PROGRAM_ENDINGS).split(";") if e]
+    has_ending = name.lower().endswith(tuple(endings))
+    candidates = [name] if has_ending else [name + ending for ending in endings]
+    for folder in search_path.split(os.pathsep):
+        folder = folder.strip('"')
+        if not os.path.isabs(folder):
+            continue  # an empty or relative entry would mean "the current folder"
+        for candidate in candidates:
+            full = os.path.join(folder, candidate)
+            if os.path.isfile(full):
+                return full
+    return None
 
 
 def _check_argv(argv: Sequence[str]) -> list[str]:
@@ -128,10 +201,18 @@ class HostRunner:
         # Only PATH comes from the host. Tokens in the user's shell must
         # not reach the tests.
         full_env = {"PATH": os.environ.get("PATH", DEFAULT_PATH)}
+        if IS_WINDOWS:
+            full_env.update({name: os.environ[name] for name in _WINDOWS_ENV if name in os.environ})
         full_env.update(_check_env(env))
+        start_args = args
+        if IS_WINDOWS:
+            program = _find_program_windows(args[0], full_env["PATH"])
+            if program is None:
+                return CommandResult(argv=args, exit_code=EXIT_NOT_FOUND, stderr=f"program not found: {args[0]}")
+            start_args = [program, *args[1:]]
         start = time.monotonic()
         try:
-            out = _run_process(args, timeout_s, cwd=Path(cwd), env=full_env)
+            out = _run_process(start_args, timeout_s, cwd=Path(cwd), env=full_env)
         except FileNotFoundError:
             return CommandResult(argv=args, exit_code=EXIT_NOT_FOUND, stderr=f"program not found: {args[0]}")
         except OSError as exc:
@@ -196,7 +277,9 @@ class PodmanRunner:
     ) -> None:
         if not image or image.startswith("-") or any(c.isspace() for c in image):
             raise RunnerError("The sandbox image name is empty or not valid.")
-        if os.geteuid() == 0 and not allow_root:
+        # Windows has no "root" user of this kind, and no os.geteuid.
+        is_root = hasattr(os, "geteuid") and os.geteuid() == 0
+        if is_root and not allow_root:
             raise RunnerError("The podman sandbox must not run as root. Run the tool as a normal user.")
         self._image = image
         self._memory = memory
@@ -299,6 +382,14 @@ def make_runner(config: SandboxConfig) -> CommandRunner:
     """Build the runner the config asks for. Never a weaker one."""
     if config.backend == "none":
         return HostRunner()
+    if IS_WINDOWS:
+        # The sandbox mounts each folder at the same path inside the Linux
+        # container. A Windows path with a drive letter cannot be mounted
+        # like that.
+        raise RunnerError(
+            "The podman sandbox needs Linux. On Windows, run the tool inside a Linux virtual machine or WSL2, "
+            'or set sandbox.backend to "none" to run without a sandbox.'
+        )
     podman = shutil.which("podman")
     if podman is None:
         raise RunnerError(

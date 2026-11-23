@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -47,8 +48,32 @@ def _result(uri: str, rule: str = "r1", line: int | None = 1, message: str = "m"
 def test_path_relative_and_file_uri_and_absolute(project: Path) -> None:
     assert normalise_path("./app/../app/run.py", project) == "app/run.py"
     assert normalise_path("app\\run.py", project) == "app/run.py"
-    assert normalise_path(f"file://{project}/app/my%20file.py", project) == "app/my file.py"
+    assert normalise_path(f"{project.as_uri()}/app/my%20file.py", project) == "app/my file.py"
     assert normalise_path(f"{project}/app/run.py", project) == "app/run.py"
+
+
+def test_drive_letter_paths_as_text(tmp_path: Path) -> None:
+    # Pure text handling of Windows paths. It runs on every system.
+    to_path = sarif._uri_to_path
+    assert to_path("file:///C:/Work/proj/a%20b.py") == "C:/Work/proj/a b.py"  # the correct form
+    assert to_path("file://C:/Work/proj/a.py") == "C:/Work/proj/a.py"  # two slashes: also seen
+    assert to_path("C:\\Work\\proj\\a.py") == "C:/Work/proj/a.py"
+    assert to_path("file:///etc/passwd") == "/etc/passwd"
+    assert sarif._inside("c:/work/PROJ/app/run.py", "C:/Work/proj") == "app/run.py"  # Windows ignores letter case
+    assert sarif._inside("C:/Work/proj", "C:/Work/proj/") == ""
+    assert sarif._inside("C:/Work/proj-other/x.py", "C:/Work/proj") is None
+    assert sarif._inside("/work/PROJ/x.py", "/work/proj") is None  # Linux does not ignore it
+    # A path on another drive is never inside the project.
+    assert normalise_path("Q:\\other\\..\\x.py", tmp_path) == "Q:/x.py"
+
+
+@pytest.mark.skipif(os.name != "nt", reason="needs a real Windows project folder")
+def test_windows_project_paths(project: Path) -> None:
+    root = project.as_posix()
+    assert normalise_path(f"{project}\\app\\run.py", project) == "app/run.py"
+    assert normalise_path(f"file://{root}/app/run.py", project) == "app/run.py"
+    assert normalise_path(f"{root.swapcase()}/app/run.py", project) == "app/run.py"
+    assert normalise_path(f"{root}/app/../../x.py", project) == f"{project.parent.as_posix()}/x.py"
 
 
 def test_path_with_uri_base_id(project: Path, tmp_path: Path) -> None:
@@ -56,7 +81,7 @@ def test_path_with_uri_base_id(project: Path, tmp_path: Path) -> None:
         tmp_path / "base.sarif",
         [{"ruleId": "r", "message": {"text": "m"}, "locations": [{"physicalLocation": {
             "artifactLocation": {"uri": "app/run.py", "uriBaseId": "SRCROOT"}}}]}],
-        originalUriBaseIds={"SRCROOT": {"uri": f"file://{project}/"}},
+        originalUriBaseIds={"SRCROOT": {"uri": f"{project.as_uri()}/"}},
     )
     assert parse_sarif(out, project, "t", FindingKind.SAST).findings[0].path == "app/run.py"
 
@@ -65,8 +90,9 @@ def test_path_outside_project_never_escapes(project: Path) -> None:
     assert normalise_path("../../etc/passwd", project) == "etc/passwd"
     assert normalise_path("file:///etc/../etc/passwd", project) == "/etc/passwd"
     # A sibling folder with the same prefix is NOT inside the project.
-    assert normalise_path(f"{project}-other/x.py", project) == f"{project}-other/x.py"
-    assert normalise_path(f"{project}/../secret.txt", project) == f"{project.parent}/secret.txt"
+    # (The result always has forward slashes, also on Windows.)
+    assert normalise_path(f"{project}-other/x.py", project) == f"{project.as_posix()}-other/x.py"
+    assert normalise_path(f"{project}/../secret.txt", project) == f"{project.parent.as_posix()}/secret.txt"
 
 
 def test_file_outside_project_is_not_read(project: Path, tmp_path: Path) -> None:
@@ -143,7 +169,8 @@ def test_fingerprint_stays_when_lines_move(project: Path) -> None:
 
 
 def test_osv_shape_uses_package_and_version(project: Path, tmp_path: Path) -> None:
-    text = (FIXTURES / "osv.sarif").read_text().replace("/PROJECT", str(project))
+    # as_uri() gives "file:///tmp/proj" on Linux and "file:///C:/tmp/proj" on Windows.
+    text = (FIXTURES / "osv.sarif").read_text().replace("file:///PROJECT", project.as_uri())
     out = tmp_path / "osv.sarif"
     out.write_text(text)
     findings = parse_sarif(out, project, "osv-scanner", FindingKind.DEPENDENCY).findings

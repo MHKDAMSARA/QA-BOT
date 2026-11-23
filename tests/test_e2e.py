@@ -98,7 +98,9 @@ def _make_project(project: Path, counter: Path) -> None:
 
 def _files_with(folder: Path, text: str) -> list[str]:
     needle = text.encode("utf-8")
-    return sorted(str(p.relative_to(folder)) for p in folder.rglob("*") if p.is_file() and needle in p.read_bytes())
+    # as_posix(): "out/..." also on Windows, where str() would give "out\...".
+    files = [p for p in folder.rglob("*") if p.is_file() and needle in p.read_bytes()]
+    return sorted(p.relative_to(folder).as_posix() for p in files)
 
 
 def test_two_runs_on_a_real_repository(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
