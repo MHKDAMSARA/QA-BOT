@@ -1,0 +1,18 @@
+# The QA tool tests itself with this file.
+# Activate the .venv first, so "python" is the one that has pytest.
+
+[project]
+name = "qa-pipeline"
+language = "python"
+
+[tests]
+rerun_failed = 2
+timeout_s = 1800
+
+[scanners]
+# A scanner that is not installed is listed in the report under "Not tested".
+enabled = ["opengrep", "osv-scanner", "betterleaks"]
+
+[sandbox]
+# Not isolated. This is the tool's own code.
+backend = "none"

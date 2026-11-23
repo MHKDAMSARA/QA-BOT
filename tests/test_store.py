@@ -115,6 +115,7 @@ def fingerprints(findings: Sequence[Finding]) -> list[str]:
 # --------------------------------------------------------------------------
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX only: file modes, time zones and pipes work differently on Windows")
 def test_open_creates_parent_dirs_and_a_file_with_mode_600(tmp_path: Path, open_umask: None) -> None:
     path = tmp_path / "new" / "deeper" / "qa.sqlite"
     with Store.open(path):
@@ -122,6 +123,7 @@ def test_open_creates_parent_dirs_and_a_file_with_mode_600(tmp_path: Path, open_
         assert file_mode(path) == 0o600
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX only: file modes, time zones and pipes work differently on Windows")
 def test_open_makes_an_existing_file_private(db_path: Path) -> None:
     Store.open(db_path).close()
     db_path.chmod(0o644)
@@ -129,6 +131,7 @@ def test_open_makes_an_existing_file_private(db_path: Path) -> None:
         assert file_mode(db_path) == 0o600
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX only: file modes, time zones and pipes work differently on Windows")
 def test_wal_side_file_is_private_too(db_path: Path, open_umask: None) -> None:
     with Store.open(db_path) as store:
         store.audit("qa", "something.written")
@@ -278,6 +281,7 @@ def test_finish_run_refuses_the_status_running(store: Store) -> None:
     assert store.get_run(run_id).finished_at is None
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX only: file modes, time zones and pipes work differently on Windows")
 def test_timestamps_are_utc_iso_with_z(store: Store) -> None:
     # A local time zone far from UTC: a store that used local time would be 9 hours off.
     old_tz = os.environ.get("TZ")

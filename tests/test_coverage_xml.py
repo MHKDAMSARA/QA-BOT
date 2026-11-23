@@ -260,6 +260,7 @@ def test_a_link_in_place_of_the_file_is_refused(tmp_path: Path) -> None:
         parse_coverage_xml(link, tmp_path)
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX only: file modes, time zones and pipes work differently on Windows")
 def test_a_pipe_in_place_of_the_file_is_refused_without_waiting(tmp_path: Path) -> None:
     # Opening a pipe that nobody writes to would block for ever.
     pipe = tmp_path / "coverage.xml"
