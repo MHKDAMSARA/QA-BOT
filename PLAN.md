@@ -95,7 +95,7 @@ Do not build "an AI QA engineer". Build this:
 4. **"Bug" means reproduced.** Every claim has a proof level: *idea → reported by a tool → reproduced → confirmed by you*. Only reproduced items may notify you.
 5. **Expected behaviour comes from you, once.** An approved API contract, a ticked list of rules, confirmed examples.
 6. **Only your own systems, enforced by the network.** A scope file lists the allowed targets. A firewall enforces it. A prompt does not.
-7. **Measure the tool from the first week.** A small private test set from your own code tells you if a model or a change is better or worse.
+7. **Measure every LLM feature before you trust it.** A small private test set from your own code tells you if a model or a change is better or worse. It starts in Phase 2 and grows in Phase 5.
 
 ### How the pipeline works
 
@@ -217,7 +217,7 @@ Runtime: **llama.cpp `llama-server`**. It gives an OpenAI-style API and can forc
 - One pilot project. One programming language. Add more only after stop point B.
 - Do not start a phase until you have used the previous one for a week.
 - The main branch always runs. One command installs the tool again. Keep a short "how to run" note. You will pause for weeks sometimes.
-- The tool has its own tests, most of all for the gates and the scope guard. If these fail, they fail silently.
+- The tool has its own tests, most of all for the gates and the scope guard. A broken gate gives no error. It just lets bad results through.
 - All messages from the tool use short, fixed sentences in simple English.
 - Effort numbers are **full-time weeks for one person and they are estimates, not measurements**. Part-time takes much longer (see section 8).
 
@@ -228,20 +228,28 @@ Runtime: **llama.cpp `llama-server`**. It gives an OpenAI-style API and can forc
 - **Zero-code baseline (half a day):** a small script that runs your existing tests and three scanners on the pilot project. Run it for a few days. If you do not read this output, a bigger tool will not help.
 - **Spike 1, sandbox:** can a rootless container run your tests with no network on your machine? Does gVisor work there? (Not tested for WSL2 or macOS.)
 - **Spike 2, model:** start one pinned `llama-server` build with one small model. Send one JSON request. Measure the speed at the real context size.
+- Check if `/dev/kvm` exists on the brain (one minute). Without it there is no microVM. Then active scans, fuzzing and an Android emulator stay OFF in this tool.
 - Create a separate OS user for the tool, with **read-only** access to the repository. No push rights, no SSH keys, no cloud keys.
 
-*Done when:* the answers are written down and both spikes pass, or the plan is changed.
+*Done when:* the answers are written down, and you wrote one line for each spike:
 
-### Phase 1: Daily run, no LLM (2 to 3 weeks)
+1. Container with no network: yes or no. gVisor: yes or no (needed only for Phase 5).
+2. Model: tokens per second, and your profile from section 5. No GPU is not a fail. Phase 1 needs no model.
+
+If the container spike fails (the usual reason is a Windows or macOS host): run the tool inside a Linux virtual machine, or on a spare Linux machine, and repeat the spike. Time limit: 2 days. This path is not researched. If it fails too, keep the baseline script and stop here.
+
+### Phase 1: Daily run, no LLM (3 to 4 weeks)
 
 Goal: one command that tests and scans the pilot project and shows only what is new. Works on any machine with no model.
 
-- `qa doctor`, `qa run`, `qa report`.
+Aim for a first `qa run` with a report after 1 to 2 weeks. The fetch step, version pinning and the phone page fill the rest.
+
+- `qa doctor`, `qa run`, `qa report`. A git hook starts a run on every push. A timer starts one every night.
 - One SQLite file for everything. An append-only audit log.
 - One language adapter: tests → results + coverage.
 - Three scanners → one common format (SARIF) → fingerprint → "new" or "known". Secrets found by the secret scanner are hidden at import (store place and hash, not the secret).
-- Tests and scanners run in a container with **no network**. A separate fetch step downloads dependencies, scanner rules and the vulnerability database first. The fetch step may reach only the package registries.
-- A rule for how long to keep old files, and a backup of the SQLite file. It holds your review decisions and your private test set.
+- Tests and scanners run in a container with **no network**. A separate fetch step downloads dependencies, scanner rules and the vulnerability database first. It may reach only a short written list of hosts: the package registries, the rule source and the vulnerability database. In Phase 1 this list is a written rule only. From Phase 3 the same proxy that enforces the scope file enforces this list too.
+- A rule for how long to keep old files, and a backup of the SQLite file. It holds your review decisions and your private test set. Test once that you can restore it.
 - Every finding has a proof level. Every number in the report comes from the database, never from a model.
 - The report has a **"not tested, and why"** section.
 - Every job stores what it needs (profile and abilities) from day one. This costs one day now and saves a redesign later.
@@ -254,17 +262,21 @@ Goal: one command that tests and scans the pilot project and shows only what is 
 
 Goal: the local LLM explains results, and you can ask questions.
 
+**If your profile is `none`:** build only the index, the recipes as plain commands and the review list. Skip the gateway, the labels and the test sets until you have a brain. Your stop point A is then: daily run + plain recipes + report on your phone.
+**If your profile is `cpu-small`:** labels and the test-set run happen at night, and you call recipes by name.
+
 - **LLM gateway:** local address only, API key, fixed context size, token count before every call (fail loudly if too long), cache, full log of every prompt and answer. Let the model think in free text first, then force JSON only for the final answer. Check every JSON schema once at start-up.
 - **`qa doctor` v1:** hardware profile, speed test, a list of what is ON and OFF with reasons.
 - **LLM labels:** classify a test failure (product bug, test bug, environment, flaky), explain a finding in simple words, suggest duplicates. Labels never hide or delete anything.
 - **Index v0:** repo map + keyword search + SQL. Re-index only changed files. Refuse to run on an old index. Skip vendored and generated files.
-- **Chat v1 in the terminal (`qa ask`):** about 10 fixed question types:
-  why did test X fail · what changed since the last green run · which endpoints have no tests · which tests are flaky · where are coverage gaps · open findings by severity · summary of a run · slowest tests · tests that touch a function · explain this code · what was not tested.
+- **Chat v1 in the terminal (`qa ask`):** about 9 fixed question types:
+  why did test X fail · what changed since the last green run · which tests are flaky · where are coverage gaps · open findings by severity · summary of a run · slowest tests · explain this code · what was not tested.
+  Two more come later: "which endpoints have no tests" after Phase 3 (it needs the API contract), and "tests that touch a function" only if your coverage tool can record coverage per test.
   The model picks the question type. Code fetches the evidence. The model writes a short answer that points to the evidence. Code checks every source and **refuses when there is no evidence**. With no model, the same recipes work as plain commands.
 - **Review list v1 in the terminal:** accept, reject with a reason, later. A daily limit.
 - **Private test sets v0:** 20 to 30 labelling cases, 30 to 50 chat questions (some must be refused), a few prompt-injection traps. A scorecard is printed after every run.
 
-*Done when:* you measured on your own test set how often chat picks the right recipe and gives valid sources, you wrote down the level you accept, and the scorecard reaches it. Labels never change the number of findings. You used `qa ask` for a week.
+*Done when:* you wrote down the level you accept **before** you measured. Then you measured on your own test set how often chat picks the right recipe and gives valid sources. If the scorecard reaches your level, chat is ON. If it does not after two rounds of prompt changes, chat stays as plain commands and you go on. Labels never change the number of findings. You used `qa ask` for a week.
 
 > ### STOP POINT A: this is a complete tool
 > Daily run + explanations + chat + report on your phone. Use it every day for 3 to 4 weeks before you build more.
@@ -276,7 +288,7 @@ Goal: find real API bugs with no LLM needed.
 
 - **Scope file (`scope.yaml`):** allowed hosts, ports, URL prefixes, environment name, load limits, a production deny list. Enforced at the network level. This needs a spike. The simplest safe design: the sandbox has no network except one proxy, and the proxy allows only the hosts in the scope file.
 - **Network map, written down:** the sandbox may reach only the test environment. It may not reach the model server, the store or the internet.
-- **Throw-away test environment:** a copy of your app with fake data. Outside services (payment, e-mail, SMS) are replaced by fakes. Reset between runs. Test-only passwords. This is work on your *project*, not on the tool. For a real app it can take 1 to 3 weeks alone, and every new project needs it again.
+- **Throw-away test environment:** a copy of your app with fake data. Outside services (payment, e-mail, SMS) are replaced by fakes. Reset between runs. Test-only passwords. This is work on your *project*, not on the tool, and every new project needs it again. The 3 to 5 weeks of this phase assume that your app already starts with one command (for example a compose file) and has fake data. If not, add 1 to 3 weeks. They are not in section 8.
 - **Minimum spec (30 to 60 minutes per project, stored in git):**
   1. an API contract (OpenAPI) generated from your framework or from recorded traffic, then **corrected and approved by you**;
   2. a ticked list of rules ("never returns another user's data", "total is never negative");
@@ -285,14 +297,14 @@ Goal: find real API bugs with no LLM needed.
 - **Reproduce by replay:** the exact failing request is sent 3 times in a clean environment. Only then is it "reproduced".
 - Optional LLM help: realistic input values, login steps, explanation of a failure.
 
-*Done when:* a test proves that a request to a host outside the scope file is blocked by the network. A failing API case is reproduced and appears in the report with its evidence.
+*Done when:* a test proves that a request to a host outside the scope file is blocked by the network. A bug that you put in on purpose (for example: one endpoint returns a server error) is found, replayed 3 times, and appears in the report with its evidence.
 
 ### Phase 4: Web hub for all your devices (3 to 4 weeks)
 
 Goal: chat and review from phone, tablet, laptop.
 
 - One small web app with four tabs: **Chat, Review, Runs, Status**. It can be added to the phone home screen.
-- Passkey login. A fresh confirmation for dangerous actions (active scan, load test, scope change, merge).
+- Passkey login. A fresh confirmation for dangerous actions. In this phase the only one is a scope change. Active scans and load tests add their own confirmation when you build those options.
 - Private network only. No public port.
 - Protect the page from hostile text: scanner output, server responses and model text are always shown as plain text.
 - **Remote model setting** for weak machines: accepts only local and private addresses. No silent fallback. Every answer shows the profile and model used.
@@ -302,10 +314,16 @@ Goal: chat and review from phone, tablet, laptop.
 
 ### Phase 5: Unit-test writing, as an experiment (6 to 8 weeks)
 
-Build this phase only if all three are true:
+**First, with no LLM, on any profile:**
+
+- **The mutation step.** Your language needs a maintained mutation tool (checked: Python, JavaScript / TypeScript, Java and Kotlin on the JVM, Rust). Run it on changed files only, at night, with a time limit. Store the mutants that your old tests miss. This list is already a useful "weak tests" report. (Run time on a weak machine is not measured.)
+- **The test set from section 10:** 10 to 20 real bug-fix commits and some clean cases. Without it the go / no-go has no numbers.
+
+With no GPU, or with no mutation tool for your language, stop here. Without the mutation step there is no safe gate for generated tests.
+
+**Then the test-writing loop, only if both are true:**
 
 - you have a machine with about 8 to 12 GB VRAM or more;
-- your language has a maintained mutation tool (checked: Python, JavaScript / TypeScript, Java and Kotlin on the JVM, Rust). Without one there is no safe gate;
 - gVisor or a stronger sandbox runs on your machine. Generated code never runs in a weaker one.
 
 What you build:
@@ -315,9 +333,11 @@ What you build:
 - A *mutant* is a small bug put into your code on purpose. A test that catches it is a useful test. A test that only raises coverage is not enough.
 - At most 2 to 3 repair tries. The gates are outside the model's control.
 - Any package the model wants that is not already in your lock file is blocked.
-- Two labels: **hardening** tests (pass on current code) and **catching** tests (come from your confirmed examples, fail on current code, never merged automatically).
+- Two labels: **hardening** tests (pass on current code) and **catching** tests (come from your confirmed examples and fail on current code). Catching tests go to the review list as possible bugs, not as tests to add.
+- **What "accept" does:** the tool writes the accepted test as a patch file in an output folder. You apply and commit it yourself. The tool never writes to your repository.
 - Three self-checks before every run: the sandbox cannot reach the internet, cannot read a fake secret on the host, cannot reach a host outside the scope.
-- **Go / no-go:** measure accepted tests per night and how many you accept in review. Expect a small number: most drafts fail the gates, and the gates themselves are slow. On a small model it may be only a few tests per night. If the number is too low on your hardware, switch this feature off. The rest of the tool keeps working. A "no-go" is an acceptable result.
+- **Go / no-go:** before the first night run, write down your own minimum: how many accepted tests per week are worth your review time. Run the loop for 10 nights, then decide once. Expect a small number: most drafts fail the gates, and the gates themselves are slow. On a small model it may be only a few tests per night. The rest of the tool keeps working. A "no-go" is an acceptable result.
+- **Time limit:** if the loop does not run from start to end after 8 full-time weeks (about 6 months at 12 hours a week), write "no-go" and stop.
 
 *Done when:* the scorecard shows accepted tests per night, mutants killed and flaky rate, and your decision is written down.
 
@@ -330,7 +350,7 @@ What you build:
 |---|---|---|
 | **Performance, small** | k6 load script from your API contract at a low fixed rate against the test environment. A/B micro-benchmarks on the same machine. Lighthouse for 3 to 5 pages. The LLM only explains results. No model runs during a measurement. Numbers from different machines or different sandbox setups are never compared | 3 to 4 weeks |
 | **Web UI tests** | The LLM writes plain Playwright tests **once**, from a text view of the page (no vision model). After that they run with no model. A broken test gives a proposed fix for you to review. Electron and Tauri apps use the same path | 4 to 5 weeks |
-| **Active security scans** | ZAP and nuclei (pinned, cloud features off) against the test environment only, in a stronger sandbox (microVM), with your approval for every run. For a target that is not on your own machine, the tool first checks a proof-of-ownership file on that target. "Confirmed" only after reproduction | 3 to 5 weeks |
+| **Active security scans** | First a 2-day spike: does a microVM run on your brain? (First candidate: Firecracker. It needs Linux with KVM.) If not, this option and fuzzing stay OFF, and you run ZAP and nuclei by hand. Then: ZAP and nuclei (pinned, cloud features off) against the test environment only, in a stronger sandbox (microVM), with your approval for every run. For a target that is not on your own machine, the tool first checks a proof-of-ownership file on that target. "Confirmed" only after reproduction | 3 to 5 weeks |
 | **Fuzzing, small** | Standard fuzzers for your language (libFuzzer, Atheris, Jazzer, cargo-fuzz, Go fuzz). The LLM drafts the harness. A crash is a free and honest oracle. Runs in the microVM | Not estimated |
 | **Android** | Maestro flows on one real phone over USB. The LLM writes the flow from a text view of the screen. Static security scan of your app (mobsfscan, MobSF) | 4 to 6 weeks |
 | **Command-line programs** | Approved-output tests and speed checks (hyperfine) | Small, inside the language adapter |
@@ -364,15 +384,20 @@ All numbers are estimates. Nothing here is measured. They can move by 30% or mor
 
 | Goal | Full-time (sum of the phases) | Part-time, about 12 hours a week |
 |---|---|---|
-| Stop point A (daily run, explanations, chat, report on phone) | 6 to 9 weeks | 5 to 7 months |
-| Stop point B (plus API tests, web hub, unit-test experiment) | 18 to 26 weeks | 14 to 20 months |
-| The whole wish list (all options, fuzzing not counted) | 32 to 46 weeks | 2 to 3 years |
+| Stop point A (daily run, explanations, chat, report on phone) | 7 to 10 weeks | 5 to 8 months |
+| Stop point B (plus API tests, web hub, unit-test experiment) | 19 to 27 weeks | 15 to 21 months |
+| The whole wish list (all options, fuzzing not counted) | 33 to 47 weeks | 2 to 3 years |
 
-Estimates like these are usually too low. Add 30 to 50% for real life. With that, the whole wish list is about one year full-time, or 3 years and more part-time. In practice that means it will not be finished.
+Two things are **not** in this table:
+
+- **Waiting weeks.** The rules of this plan (one week of use after each phase, 3 to 4 weeks at stop point A, one month between options) add about 6 to 8 calendar weeks before stop point B, and 3 to 5 months for the options. This is the same in both columns.
+- **Upkeep during the build.** Updates and review start in Phase 1, not after the build. From stop point A on they take about 2 to 4 of your 12 hours each week. So the part-time numbers after stop point A grow by about a quarter to a half.
+
+Estimates like these are also usually too low. Add 30 to 50% for real life. With all of this, the whole wish list is more than one year full-time, or 3 years and more part-time. In practice that means it will not be finished.
 
 **My advice:** commit only to stop point A. Decide about stop point B after one month of real use. Treat every option as optional.
 
-After the build: about 10 minutes of review per day, and a few hours per week to update tools.
+From stop point A on: about 10 minutes of review per day, and a few hours per week to update tools.
 
 Other costs that are not counted here:
 
@@ -434,7 +459,7 @@ With 20 to 50 cases the numbers are rough. Run each change at least 3 times befo
 
 1. Which programming language and test framework do you use most?
 2. Which OS is on your main machine? Do you have a GPU? How much VRAM?
-3. Which one existing project can be the pilot? Does it have tests and bug-fix history?
+3. Which one existing project can be the pilot? Does it have tests, bug-fix history, an HTTP API and a one-command start (for example a compose file)? If it has no HTTP API, Phase 3 does not apply to it: go to Phase 4, or choose another pilot.
 4. How many hours per week can you build? How many minutes per day can you review?
 5. Is one machine always on (desktop, mini PC, VPS)?
 6. Is "nothing leaves my hardware" a hard rule? (It decides if a rented GPU is allowed.)
@@ -446,7 +471,7 @@ With 20 to 50 cases the numbers are rough. Run each change at least 3 times befo
 ## 13. How this plan was made, and what is not verified
 
 - Six research passes plus one fact-check, then four gap-research passes, three separate designs and three judges. This plan combines the points the judges agreed on.
-- A last review of this document by four independent reviewers was started but did not finish (usage limit). The author checked the draft against the judges' lists instead.
+- A last review of this document was planned with four independent reviewers. The feasibility review finished and its findings are applied. The status of the other three (facts, security, plain English) is in the commit history of this file.
 - **Checked today on primary pages** (GitHub, PyPI, npm): the named tools are maintained, for example Schemathesis 4.34, Playwright 1.65, Maestro 2.12, mutmut 3.8, StrykerJS 10.1, Opengrep 2.0, osv-scanner, k6 2.4, and `llama-server` features (JSON-schema output, parallel slots, embeddings).
 - **Not verified:** every model name, licence, file size and speed (model pages were not reachable). Numbers from research papers. Phone and VPS speed figures. All effort estimates. Rootless Podman + gVisor on WSL2 or macOS.
 - **Open points to measure on your machine:** how many LLM calls fit in one night, whether two models fit on your GPU together, and which mutation tool exists for your language.
