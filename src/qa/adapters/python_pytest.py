@@ -51,6 +51,10 @@ PYTEST_INTERRUPTED = 2
 PYTEST_INTERNAL_ERROR = 3
 PYTEST_USAGE_ERROR = 4
 PYTEST_NO_TESTS = 5
+PYTEST_TOO_MANY_WARNINGS = 6  # pytest 9: all tests passed, but more warnings than --max-warnings allows
+
+# With these exit codes pytest ran every test it collected.
+_COMPLETE_EXIT_CODES = (PYTEST_OK, PYTEST_TESTS_FAILED, PYTEST_TOO_MANY_WARNINGS)
 
 _EXIT_REASONS: dict[int, str] = {
     PYTEST_INTERRUPTED: (
@@ -82,8 +86,9 @@ _SKIP_DIRS = frozenset({"node_modules", "venv", "__pycache__", "build", "dist"})
 # --------------------------------------------------------------------------
 # The plugin. It is written into out_dir and loaded by pytest.
 # It runs inside the project's own Python, where the qa package is not
-# installed. So it uses only the standard library and pytest, and plain
-# code that also works with older Python and pytest versions.
+# installed. So it uses only the standard library and pytest. The code is
+# kept plain, because the project can have an older Python or pytest
+# (it was tested with pytest 9.2 only; it needs pytest 7 or newer).
 # --------------------------------------------------------------------------
 
 _PLUGIN_SOURCE = r'''# This file is written by the qa tool before every test run. Do not edit it.
@@ -267,10 +272,7 @@ def _remove_old_file(path: Path) -> None:
 
     ``unlink`` removes a link itself, not the file it points to.
     """
-    try:
-        path.unlink()
-    except FileNotFoundError:
-        pass
+    path.unlink(missing_ok=True)
 
 
 def _normal_file_size(path: Path) -> int | None:
@@ -287,6 +289,8 @@ def _normal_file_size(path: Path) -> int | None:
 
 
 def _write_plugin(out_dir: Path) -> None:
+    """Write the plugin file new. This is done before every pytest run."""
+    out_dir.mkdir(parents=True, exist_ok=True)
     path = out_dir / f"{PLUGIN_MODULE}.py"
     _remove_old_file(path)
     # O_EXCL: the file must be new. So a link that an earlier test run left
@@ -294,11 +298,6 @@ def _write_plugin(out_dir: Path) -> None:
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
     with os.fdopen(fd, "w", encoding="utf-8") as handle:
         handle.write(_PLUGIN_SOURCE)
-
-
-def _prepare_out_dir(out_dir: Path) -> None:
-    out_dir.mkdir(parents=True, exist_ok=True)
-    _write_plugin(out_dir)
 
 
 # --------------------------------------------------------------------------
@@ -316,7 +315,10 @@ def _run_pytest(
     extra_args: list[str],
 ) -> CommandResult:
     """Start pytest once. ``results_file`` is where the plugin will write."""
+    _write_plugin(out_dir)
+    # Files of an earlier run in the same out_dir must never be read as new.
     _remove_old_file(results_file)
+    _remove_old_file(junit_file)
     argv = [
         *(config.command or DEFAULT_COMMAND),
         "-p",
@@ -463,10 +465,10 @@ def _read_run(command: CommandResult, results_file: Path, config: TestsConfig) -
     reasons: list[str] = []
     if code in _EXIT_REASONS:
         reasons.append(_EXIT_REASONS[code])
-    elif code not in (PYTEST_OK, PYTEST_TESTS_FAILED):
+    elif code not in _COMPLETE_EXIT_CODES:
         reasons.append(f"The test command ended with exit code {code}. Some tests may not have run.")
     if data.bad_lines:
-        reasons.append(f"{data.bad_lines} lines of the pytest result file could not be read.")
+        reasons.append(f"Lines of the pytest result file that could not be read: {data.bad_lines}.")
     return _RunData(results=data.results, reasons=reasons, complete=code != PYTEST_USAGE_ERROR)
 
 
@@ -611,7 +613,6 @@ class PytestAdapter:
         config: TestsConfig,
     ) -> TestRunOutput:
         project_dir, out_dir = project_dir.resolve(), out_dir.resolve()
-        _prepare_out_dir(out_dir)
         results_file = out_dir / RESULTS_FILE
         junit_file = out_dir / JUNIT_FILE
         coverage_xml = out_dir / COVERAGE_XML_FILE
@@ -644,7 +645,6 @@ class PytestAdapter:
         config: TestsConfig,
     ) -> list[TestResult]:
         project_dir, out_dir = project_dir.resolve(), out_dir.resolve()
-        _prepare_out_dir(out_dir)
         return [
             _rerun_one(runner, project_dir, out_dir, config, number, test_id)
             for number, test_id in enumerate(test_ids, start=1)

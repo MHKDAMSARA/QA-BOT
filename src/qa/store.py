@@ -169,13 +169,22 @@ BEFORE DELETE ON audit_log
 BEGIN
     SELECT RAISE(ABORT, 'audit log is append-only');
 END;
+
+-- "INSERT OR REPLACE" with an existing id would overwrite a row without
+-- firing the two triggers above. Refuse it on every connection.
+CREATE TRIGGER IF NOT EXISTS audit_log_no_replace
+BEFORE INSERT ON audit_log
+WHEN EXISTS (SELECT 1 FROM audit_log WHERE id = NEW.id)
+BEGIN
+    SELECT RAISE(ABORT, 'audit log is append-only');
+END;
 """
 
 # How long one connection waits for another one that is writing.
-BUSY_TIMEOUT_S = 30.0
+_BUSY_TIMEOUT_S = 30.0
 
 # Only the owner may read or write the store file.
-FILE_MODE = 0o600
+_FILE_MODE = 0o600
 
 # SQLite keeps part of the data in these files next to the store file.
 _SIDE_FILE_SUFFIXES = ("-wal", "-shm")
@@ -193,9 +202,16 @@ WHERE rf.run_id = ?
 _ONE_FINDING_OF_RUN = _FINDINGS_OF_RUN + " AND rf.fingerprint = ?"
 
 # "Resolved": seen in the first run (the previous one), not in the second.
-_NOT_IN_OTHER_RUN = " AND rf.fingerprint NOT IN (SELECT fingerprint FROM run_findings WHERE run_id = ?)"
-_RESOLVED_FINDINGS = _FINDINGS_OF_RUN + _NOT_IN_OTHER_RUN
-_COUNT_RESOLVED = "SELECT COUNT(*) AS n FROM run_findings AS rf WHERE rf.run_id = ?" + _NOT_IN_OTHER_RUN
+_RESOLVED_FINDINGS = (
+    _FINDINGS_OF_RUN + " AND rf.fingerprint NOT IN (SELECT fingerprint FROM run_findings WHERE run_id = ?)"
+)
+
+_COUNT_RESOLVED = """
+SELECT COUNT(*) AS n
+FROM run_findings AS rf
+WHERE rf.run_id = ?
+  AND rf.fingerprint NOT IN (SELECT fingerprint FROM run_findings WHERE run_id = ?)
+"""
 
 
 class StoreError(RuntimeError):
@@ -215,12 +231,12 @@ def _make_private(path: Path) -> None:
     same data.
     """
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    os.close(os.open(path, os.O_RDWR | os.O_CREAT, FILE_MODE))
-    path.chmod(FILE_MODE)
+    os.close(os.open(path, os.O_RDWR | os.O_CREAT, _FILE_MODE))
+    path.chmod(_FILE_MODE)
     for suffix in _SIDE_FILE_SUFFIXES:
         side_file = Path(str(path) + suffix)
         if side_file.exists():
-            side_file.chmod(FILE_MODE)
+            side_file.chmod(_FILE_MODE)
 
 
 def _stored_schema_version(conn: sqlite3.Connection) -> int | None:
@@ -381,7 +397,7 @@ class Store:
         try:
             _make_private(path)
             # isolation_level=None: this module starts every transaction itself.
-            conn = sqlite3.connect(path, timeout=BUSY_TIMEOUT_S, isolation_level=None)
+            conn = sqlite3.connect(path, timeout=_BUSY_TIMEOUT_S, isolation_level=None)
         except (OSError, sqlite3.Error) as exc:
             raise StoreError(f"Cannot open the store file: {path}") from exc
         conn.row_factory = sqlite3.Row

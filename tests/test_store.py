@@ -192,6 +192,16 @@ def test_open_accepts_the_same_schema_version(db_path: Path) -> None:
         assert store.schema_version() == SCHEMA_VERSION
 
 
+def test_close_closes_the_connection(db_path: Path) -> None:
+    store = Store.open(db_path)
+    store.audit("qa", "before.close")
+    store.close()
+    with pytest.raises(sqlite3.ProgrammingError):
+        store.audit("qa", "after.close")
+    with Store.open(db_path) as reopened:
+        assert [e.action for e in reopened.audit_entries()] == ["before.close"]
+
+
 def test_open_writes_a_missing_schema_version(db_path: Path) -> None:
     Store.open(db_path).close()
     raw_execute(db_path, "DELETE FROM meta")
@@ -349,6 +359,15 @@ def test_a_second_result_for_the_same_test_replaces_the_first(store: Store) -> N
     ]
 
 
+def test_a_second_coverage_entry_for_the_same_file_replaces_the_first(store: Store) -> None:
+    run_id = store.start_run("demo", "abc123", SandboxLevel.BASIC)
+    store.add_coverage(run_id, [CoverageFile(path="app/a.py", lines_valid=10, lines_covered=2)])
+    store.add_coverage(run_id, [CoverageFile(path="app/a.py", lines_valid=12, lines_covered=9)])
+
+    counts = store.build_report(run_id).counts
+    assert (counts.lines_valid, counts.lines_covered) == (12, 9)
+
+
 def test_results_of_an_unknown_run_are_refused_and_nothing_is_stored(store: Store, db_path: Path) -> None:
     with pytest.raises(KeyError):
         store.add_test_results(999, [TestResult(test_id="t::a", outcome=TestOutcome.PASSED)])
@@ -361,8 +380,14 @@ def test_results_of_an_unknown_run_are_refused_and_nothing_is_stored(store: Stor
     with pytest.raises(KeyError):
         store.test_results_for_run(999)
 
-    for table in ("test_results", "coverage_files", "not_tested", "findings", "run_findings"):
-        assert raw_query(db_path, f"SELECT COUNT(*) FROM {table}") == [(0,)], table
+    for count_rows in (
+        "SELECT COUNT(*) FROM test_results",
+        "SELECT COUNT(*) FROM coverage_files",
+        "SELECT COUNT(*) FROM not_tested",
+        "SELECT COUNT(*) FROM findings",
+        "SELECT COUNT(*) FROM run_findings",
+    ):
+        assert raw_query(db_path, count_rows) == [(0,)], count_rows
     # The store is still usable: no transaction was left open.
     assert store.start_run("demo", "abc123", SandboxLevel.BASIC) > 0
 
@@ -457,14 +482,14 @@ def test_set_proof_level_of_an_unknown_finding_raises_key_error(store: Store) ->
 
 
 def test_secret_snippet_is_never_stored(db_path: Path) -> None:
-    secret_text = "AKIAIOSFODNN7EXAMPLE-not-real"
+    leaked_text = "FAKE-KEY-VALUE-for-the-store-test"
     code_text = "cursor.execute(query_for_snippet_check)"
     with Store.open(db_path) as store:
         run_1 = store.start_run("demo", "abc123", SandboxLevel.BASIC)
         stored = store.record_findings(
             run_1,
             [
-                make_finding("fp-secret", kind=FindingKind.SECRET, tool="betterleaks", snippet=secret_text),
+                make_finding("fp-secret", kind=FindingKind.SECRET, tool="betterleaks", snippet=leaked_text),
                 make_finding("fp-code", kind=FindingKind.SAST, snippet=code_text),
             ],
         )
@@ -474,7 +499,7 @@ def test_secret_snippet_is_never_stored(db_path: Path) -> None:
         # The same secret reported again in a later run is not stored either.
         run_2 = store.start_run("demo", "abc123", SandboxLevel.BASIC)
         again = store.record_findings(
-            run_2, [make_finding("fp-secret", kind=FindingKind.SECRET, tool="betterleaks", snippet=secret_text)]
+            run_2, [make_finding("fp-secret", kind=FindingKind.SECRET, tool="betterleaks", snippet=leaked_text)]
         )
         assert again[0].snippet is None
         assert [f.snippet for f in store.findings_for_run(run_2)] == [None]
@@ -483,7 +508,7 @@ def test_secret_snippet_is_never_stored(db_path: Path) -> None:
     # Look at the raw bytes too. The code snippet proves that this check can see text.
     file_bytes = db_path.read_bytes()
     assert code_text.encode() in file_bytes
-    assert secret_text.encode() not in file_bytes
+    assert leaked_text.encode() not in file_bytes
 
 
 def test_the_same_fingerprint_twice_in_one_call_counts_once(store: Store, db_path: Path) -> None:
@@ -690,7 +715,8 @@ def test_build_report_counts_match_a_hand_counted_run(store: Store) -> None:
     first = store.build_report(run_1).counts
     assert (first.findings_total, first.findings_new, first.findings_known, first.findings_resolved) == (3, 3, 0, 0)
     assert first.by_kind == {"sast": 1, "dependency": 1, "secret": 1}
-    assert first.tests_total == 0
+    assert first.by_proof_level == {"tool_reported": 3}
+    assert (first.tests_total, first.lines_valid, first.lines_covered) == (0, 0, 0)
 
 
 def test_build_report_of_an_empty_run_is_all_zero(store: Store) -> None:
@@ -826,7 +852,7 @@ def test_claim_waits_for_another_writer_and_then_sees_its_change(store: Store, d
         except Exception as exc:  # shown by the assert below
             results.append(exc)
 
-    thread = threading.Thread(target=claim)
+    thread = threading.Thread(target=claim, daemon=True)
     thread.start()
     thread.join(timeout=0.5)
     assert thread.is_alive(), "claim_job did not wait for the other writer"
@@ -846,22 +872,24 @@ def test_many_workers_never_claim_the_same_job(store: Store, db_path: Path) -> N
     job_ids = [store.enqueue_job("run", {"n": n}) for n in range(60)]
     worker_names = [f"worker-{n}" for n in range(6)]
     claimed: dict[str, list[int]] = {name: [] for name in worker_names}
-    errors: list[BaseException] = []
+    errors: list[Exception] = []
     start = threading.Barrier(len(worker_names))
 
     def work(name: str) -> None:
         try:
             with Store.open(db_path) as own_store:
                 start.wait(timeout=30)
-                while True:
+                # One worker can never get more jobs than there are. The
+                # limit stops a broken store from making this loop endless.
+                for _ in range(len(job_ids) + 1):
                     job = own_store.claim_job(name, Profile.NONE)
                     if job is None:
                         return
                     claimed[name].append(job.id)
-        except BaseException as exc:  # shown by the assert below
+        except Exception as exc:  # shown by the assert below
             errors.append(exc)
 
-    threads = [threading.Thread(target=work, args=(name,)) for name in worker_names]
+    threads = [threading.Thread(target=work, args=(name,), daemon=True) for name in worker_names]
     for thread in threads:
         thread.start()
     for thread in threads:
@@ -1024,15 +1052,15 @@ CHANGE_AUDIT_SQL = [
     "DELETE FROM audit_log WHERE id = 1",
 ]
 
-# REPLACE deletes the old row without firing the delete trigger, unless the
-# connection has recursive triggers ON. The store's own connection has.
+# REPLACE deletes the old row without firing the delete trigger. The
+# audit_log_no_replace trigger refuses it on every connection.
 REPLACE_AUDIT_SQL = [
     "INSERT OR REPLACE INTO audit_log (id, at, actor, action) VALUES (1, 'x', 'x', 'replaced')",
     "REPLACE INTO audit_log (id, at, actor, action) VALUES (2, 'x', 'x', 'replaced')",
 ]
 
 
-@pytest.mark.parametrize("sql", CHANGE_AUDIT_SQL)
+@pytest.mark.parametrize("sql", CHANGE_AUDIT_SQL + REPLACE_AUDIT_SQL)
 def test_the_database_refuses_update_and_delete_on_the_audit_log(db_path: Path, sql: str) -> None:
     with Store.open(db_path) as store:
         store.audit("qa", "run.start", {"run_id": 1})

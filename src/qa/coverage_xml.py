@@ -32,28 +32,25 @@ class _Reader:
         self.sources: list[str] = []
         # file name as written in the XML -> line number -> was the line run?
         self.files: dict[str, dict[int, bool]] = {}
-        self._stack: list[str] = []
-        self._current: dict[int, bool] | None = None
+        self._root_seen = False
+        self._current: dict[int, bool] | None = None  # the lines of the open <class>
         self._source_text: list[str] | None = None
 
     def doctype(self, _name: str, _system_id: str | None, _public_id: str | None, _subset: int) -> None:
         raise ValueError("The coverage file has a DOCTYPE. Such a file is not read.")
 
     def start(self, name: str, attrs: dict[str, str]) -> None:
-        if not self._stack and name != "coverage":
+        if not self._root_seen and name != "coverage":
             raise ValueError("The file is not a Cobertura coverage file.")
-        self._stack.append(name)
+        self._root_seen = True
         if name == "source":
             self._source_text = []
         elif name == "class":
             self._current = self.files.setdefault(_file_name(attrs), {})
-        elif name == "line" and self._stack[-3:] == ["class", "lines", "line"]:
-            # Only the lines of the class itself. The same lines can be listed
-            # again under <methods>; they must not be counted twice.
-            self._add_line(attrs)
+        elif name == "line" and self._current is not None:
+            self._add_line(self._current, attrs)
 
     def end(self, name: str) -> None:
-        self._stack.pop()
         if name == "source" and self._source_text is not None:
             self.sources.append("".join(self._source_text).strip())
             self._source_text = None
@@ -64,12 +61,15 @@ class _Reader:
         if self._source_text is not None:
             self._source_text.append(data)
 
-    def _add_line(self, attrs: dict[str, str]) -> None:
+    def _add_line(self, lines: dict[int, bool], attrs: dict[str, str]) -> None:
         number = _to_number(attrs.get("number"))
         hits = _to_number(attrs.get("hits"))
-        if number is None or number < 1 or hits is None or self._current is None:
+        if number is None or number < 1 or hits is None:
             raise ValueError("The coverage file is not valid: a line has a bad number or a bad hits value.")
-        self._current[number] = self._current.get(number, False) or hits > 0
+        # One file can list the same line more than once (under <methods>, or
+        # in a second <class>). It is counted once. It is covered if any of
+        # the entries has hits.
+        lines[number] = lines.get(number, False) or hits > 0
 
 
 def _file_name(attrs: dict[str, str]) -> str:
