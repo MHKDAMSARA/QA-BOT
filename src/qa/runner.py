@@ -37,11 +37,14 @@ from qa.models import SandboxLevel
 
 EXIT_NOT_FOUND = 127  # the program in argv[0] does not exist in the sandbox
 EXIT_TIMEOUT = -1  # the command was stopped because it ran too long
+EXIT_OUTPUT_LIMIT = -2  # the command was stopped because it printed too much
 
 
 class CommandResult(BaseModel):
     argv: list[str]
-    # The program's own exit code, or EXIT_NOT_FOUND, or EXIT_TIMEOUT.
+    # The program's own exit code, or EXIT_NOT_FOUND, EXIT_TIMEOUT or
+    # EXIT_OUTPUT_LIMIT. A caller must treat the last two as "the command
+    # did not finish": its results are not complete.
     # Every runner reports a missing program as EXIT_NOT_FOUND (the same
     # number a shell and a container tool use), so callers can tell
     # "scanner not installed" from "scanner failed".
