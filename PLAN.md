@@ -10,7 +10,7 @@ This plan is written in simple English on purpose.
 
 **The idea is good. Build it. But change three things first.**
 
-1. **"Fully automatic" is not possible today.** The tool can do most of the work alone. But no tool can decide alone if a behaviour is *correct*. You will still check a short list every day (about 5 to 10 items).
+1. **"Fully automatic" is not possible today.** The tool can do most of the work alone. But no tool can decide alone if a behaviour is *correct*. You will still check a short list every day.
 2. **"Everything at once" is too big for one person.** All targets × all test types is about five projects. The plan puts them in order. The most useful part comes first. There are two stop points where the tool is already complete.
 3. **"Any spec" cannot mean the same quality on every machine.** About half of the tool needs no LLM and runs anywhere. The LLM half needs one strong machine (the "brain"). Your phone, tablet and weak laptop are screens for that brain.
 
@@ -27,6 +27,23 @@ If you accept these three changes, this is a strong project, and it fits a secur
 | Test types | Functional, security (your own systems only), unit-test writing, performance |
 | Hardware | Any spec. Must work on low-spec machines. Use it from phone, tablet, laptop, desktop and sometimes a VPS |
 | Engine | Local LLM with RAG, as automatic as possible |
+
+### Words used in this plan
+
+| Word | Meaning |
+|---|---|
+| RAG | Before the model answers, code searches your files and gives the model the right pieces |
+| Oracle | The thing that knows the *expected* result of a test |
+| Mutant | A small bug put into your code on purpose, to check if your tests catch it |
+| Mutation test | Make many mutants and count how many your tests catch |
+| Flaky test | A test that sometimes passes and sometimes fails with no code change |
+| Fingerprint | A stable ID for a finding, so the same finding is not reported twice |
+| SARIF | A standard file format for scanner results |
+| Repo map | A list of the files, classes and functions in your code |
+| Pinned | Fixed to one exact version |
+| Profile | A hardware level. It decides which features are ON |
+| Spike | A short test, one or two days, to see if something works on your machine |
+| Go / no-go | A written decision: continue with a feature, or switch it off |
 
 ---
 
@@ -60,6 +77,7 @@ If you accept these three changes, this is a strong project, and it fits a secur
 | The LLM finds bugs alone | Mostly false alarms | Proven scanners find. The LLM explains and ranks |
 | iOS tests without a Mac | Not possible | Android first. iOS only if you get a Mac |
 | Native Windows / macOS / Linux desktop GUI tests | Three separate projects | Electron and Tauri apps through the web path. Command-line programs through output tests |
+| Performance tests for mobile and desktop apps | Not researched, not in the plan | Performance for APIs, web pages and code only |
 
 ---
 
@@ -124,7 +142,7 @@ collect                store             LLM steps            gates             
 
 ### About RAG
 
-RAG is the helper, not the engine. Start simple and add a layer only when you can measure that it helps:
+RAG is the helper, not the engine. What goes into the index: your code, your tests, your specs and API contract, and past findings and test results (these stay in SQL tables). Start simple and add a layer only when you can measure that it helps:
 
 1. **First:** a repo map (functions and classes from tree-sitter) + keyword search + SQL tables for test history.
 2. **Later, only if keyword search misses things:** an embedding model and a vector index.
@@ -198,7 +216,9 @@ Runtime: **llama.cpp `llama-server`**. It gives an OpenAI-style API and can forc
 
 - One pilot project. One programming language. Add more only after stop point B.
 - Do not start a phase until you have used the previous one for a week.
-- The main branch always runs.
+- The main branch always runs. One command installs the tool again. Keep a short "how to run" note. You will pause for weeks sometimes.
+- The tool has its own tests, most of all for the gates and the scope guard. If these fail, they fail silently.
+- All messages from the tool use short, fixed sentences in simple English.
 - Effort numbers are **full-time weeks for one person and they are estimates, not measurements**. Part-time takes much longer (see section 8).
 
 ### Step 0: Decide and test the ground (3 to 5 days)
@@ -220,7 +240,8 @@ Goal: one command that tests and scans the pilot project and shows only what is 
 - One SQLite file for everything. An append-only audit log.
 - One language adapter: tests → results + coverage.
 - Three scanners → one common format (SARIF) → fingerprint → "new" or "known". Secrets found by the secret scanner are hidden at import (store place and hash, not the secret).
-- Tests and scanners run in a container with **no network**. Dependencies are downloaded in a separate fetch step.
+- Tests and scanners run in a container with **no network**. A separate fetch step downloads dependencies, scanner rules and the vulnerability database first. The fetch step may reach only the package registries.
+- A rule for how long to keep old files, and a backup of the SQLite file. It holds your review decisions and your private test set.
 - Every finding has a proof level. Every number in the report comes from the database, never from a model.
 - The report has a **"not tested, and why"** section.
 - Every job stores what it needs (profile and abilities) from day one. This costs one day now and saves a redesign later.
@@ -233,7 +254,7 @@ Goal: one command that tests and scans the pilot project and shows only what is 
 
 Goal: the local LLM explains results, and you can ask questions.
 
-- **LLM gateway:** local address only, API key, fixed context size, token count before every call (fail loudly if too long), cache, full log of every prompt and answer.
+- **LLM gateway:** local address only, API key, fixed context size, token count before every call (fail loudly if too long), cache, full log of every prompt and answer. Let the model think in free text first, then force JSON only for the final answer. Check every JSON schema once at start-up.
 - **`qa doctor` v1:** hardware profile, speed test, a list of what is ON and OFF with reasons.
 - **LLM labels:** classify a test failure (product bug, test bug, environment, flaky), explain a finding in simple words, suggest duplicates. Labels never hide or delete anything.
 - **Index v0:** repo map + keyword search + SQL. Re-index only changed files. Refuse to run on an old index. Skip vendored and generated files.
@@ -243,7 +264,7 @@ Goal: the local LLM explains results, and you can ask questions.
 - **Review list v1 in the terminal:** accept, reject with a reason, later. A daily limit.
 - **Private test sets v0:** 20 to 30 labelling cases, 30 to 50 chat questions (some must be refused), a few prompt-injection traps. A scorecard is printed after every run.
 
-*Done when:* on your own test set you accept how often chat picks the right recipe and gives valid sources (set your bar after the first measurement). Labels never change the number of findings. You used `qa ask` for a week.
+*Done when:* you measured on your own test set how often chat picks the right recipe and gives valid sources, you wrote down the level you accept, and the scorecard reaches it. Labels never change the number of findings. You used `qa ask` for a week.
 
 > ### STOP POINT A: this is a complete tool
 > Daily run + explanations + chat + report on your phone. Use it every day for 3 to 4 weeks before you build more.
@@ -253,8 +274,9 @@ Goal: the local LLM explains results, and you can ask questions.
 
 Goal: find real API bugs with no LLM needed.
 
-- **Scope file (`scope.yaml`):** allowed hosts, ports, URL prefixes, environment name, load limits, a production deny list. Enforced at the network level. This needs a small spike with rootless containers.
-- **Throw-away test environment:** a copy of your app with fake data. Outside services (payment, e-mail, SMS) are replaced by fakes. Reset between runs. Test-only passwords.
+- **Scope file (`scope.yaml`):** allowed hosts, ports, URL prefixes, environment name, load limits, a production deny list. Enforced at the network level. This needs a spike. The simplest safe design: the sandbox has no network except one proxy, and the proxy allows only the hosts in the scope file.
+- **Network map, written down:** the sandbox may reach only the test environment. It may not reach the model server, the store or the internet.
+- **Throw-away test environment:** a copy of your app with fake data. Outside services (payment, e-mail, SMS) are replaced by fakes. Reset between runs. Test-only passwords. This is work on your *project*, not on the tool. For a real app it can take 1 to 3 weeks alone, and every new project needs it again.
 - **Minimum spec (30 to 60 minutes per project, stored in git):**
   1. an API contract (OpenAPI) generated from your framework or from recorded traffic, then **corrected and approved by you**;
   2. a ticked list of rules ("never returns another user's data", "total is never negative");
@@ -280,7 +302,13 @@ Goal: chat and review from phone, tablet, laptop.
 
 ### Phase 5: Unit-test writing, as an experiment (6 to 8 weeks)
 
-Only if you have a machine with about 8 to 12 GB VRAM or more.
+Build this phase only if all three are true:
+
+- you have a machine with about 8 to 12 GB VRAM or more;
+- your language has a maintained mutation tool (checked: Python, JavaScript / TypeScript, Java and Kotlin on the JVM, Rust). Without one there is no safe gate;
+- gVisor or a stronger sandbox runs on your machine. Generated code never runs in a weaker one.
+
+What you build:
 
 - The loop, for one function at a time:
   **pick target → fetch context → LLM writes one test file → build → run 5 times in random order → the test must kill a mutant that your old tests do not kill → review list.**
@@ -289,7 +317,7 @@ Only if you have a machine with about 8 to 12 GB VRAM or more.
 - Any package the model wants that is not already in your lock file is blocked.
 - Two labels: **hardening** tests (pass on current code) and **catching** tests (come from your confirmed examples, fail on current code, never merged automatically).
 - Three self-checks before every run: the sandbox cannot reach the internet, cannot read a fake secret on the host, cannot reach a host outside the scope.
-- **Go / no-go:** measure accepted tests per night and how many you accept in review. If the number is too low on your hardware, switch this feature off. The rest of the tool keeps working. A "no-go" is an acceptable result.
+- **Go / no-go:** measure accepted tests per night and how many you accept in review. Expect a small number: most drafts fail the gates, and the gates themselves are slow. On a small model it may be only a few tests per night. If the number is too low on your hardware, switch this feature off. The rest of the tool keeps working. A "no-go" is an acceptable result.
 
 *Done when:* the scorecard shows accepted tests per night, mutants killed and flaky rate, and your decision is written down.
 
@@ -300,15 +328,16 @@ Only if you have a machine with about 8 to 12 GB VRAM or more.
 
 | Option | What you get | Effort (estimate) |
 |---|---|---|
-| **Performance, small** | k6 load script from your API contract at a low fixed rate against the test environment. A/B micro-benchmarks on the same machine. Lighthouse for 3 to 5 pages. The LLM only explains results. No model runs during a measurement | 3 to 4 weeks |
+| **Performance, small** | k6 load script from your API contract at a low fixed rate against the test environment. A/B micro-benchmarks on the same machine. Lighthouse for 3 to 5 pages. The LLM only explains results. No model runs during a measurement. Numbers from different machines or different sandbox setups are never compared | 3 to 4 weeks |
 | **Web UI tests** | The LLM writes plain Playwright tests **once**, from a text view of the page (no vision model). After that they run with no model. A broken test gives a proposed fix for you to review. Electron and Tauri apps use the same path | 4 to 5 weeks |
-| **Active security scans** | ZAP and nuclei (pinned, cloud features off) against the test environment only, in a stronger sandbox (microVM), with your approval for every run. "Confirmed" only after reproduction | 3 to 5 weeks |
+| **Active security scans** | ZAP and nuclei (pinned, cloud features off) against the test environment only, in a stronger sandbox (microVM), with your approval for every run. For a target that is not on your own machine, the tool first checks a proof-of-ownership file on that target. "Confirmed" only after reproduction | 3 to 5 weeks |
+| **Fuzzing, small** | Standard fuzzers for your language (libFuzzer, Atheris, Jazzer, cargo-fuzz, Go fuzz). The LLM drafts the harness. A crash is a free and honest oracle. Runs in the microVM | Not estimated |
 | **Android** | Maestro flows on one real phone over USB. The LLM writes the flow from a text view of the screen. Static security scan of your app (mobsfscan, MobSF) | 4 to 6 weeks |
 | **Command-line programs** | Approved-output tests and speed checks (hyperfine) | Small, inside the language adapter |
 
 ### Probably never, for one person
 
-Add one of these only when you can measure a real need: extra runner machines, automatic wake-up of the GPU machine, embeddings and reranker, a second programming language, an MCP server, vision-model agents, iOS without a Mac, native desktop GUI automation, fuzzing with LLM-written harnesses.
+Add one of these only when you can measure a real need: extra runner machines, automatic wake-up of the GPU machine, embeddings and reranker, a second programming language, an MCP server, vision-model agents, iOS without a Mac, native desktop GUI automation.
 
 ### Where each wish lands
 
@@ -333,15 +362,22 @@ Add one of these only when you can measure a real need: extra runner machines, a
 
 All numbers are estimates. Nothing here is measured. They can move by 30% or more when your language, OS and hardware are known.
 
-| Goal | Full-time | Part-time, about 12 hours a week |
+| Goal | Full-time (sum of the phases) | Part-time, about 12 hours a week |
 |---|---|---|
-| Stop point A (daily run, explanations, chat, report on phone) | 6 to 8 weeks | 4 to 6 months |
-| Stop point B (plus API tests, web hub, unit-test experiment) | 18 to 25 weeks | 14 to 20 months |
-| The whole wish list | 45 to 60 weeks | 3 to 4 years |
+| Stop point A (daily run, explanations, chat, report on phone) | 6 to 9 weeks | 5 to 7 months |
+| Stop point B (plus API tests, web hub, unit-test experiment) | 18 to 26 weeks | 14 to 20 months |
+| The whole wish list (all options, fuzzing not counted) | 32 to 46 weeks | 2 to 3 years |
+
+Estimates like these are usually too low. Add 30 to 50% for real life. With that, the whole wish list is about one year full-time, or 3 years and more part-time. In practice that means it will not be finished.
 
 **My advice:** commit only to stop point A. Decide about stop point B after one month of real use. Treat every option as optional.
 
 After the build: about 10 minutes of review per day, and a few hours per week to update tools.
+
+Other costs that are not counted here:
+
+- **Money.** The main cost is a GPU with 12 to 24 GB VRAM, if you do not have one. Also electricity for night runs, and maybe a VPS, an Android test phone, or a Mac for iOS.
+- **Each new project.** It needs its own test environment and its own minimum spec. Plan days to weeks, not hours.
 
 ---
 
@@ -355,10 +391,12 @@ After the build: about 10 minutes of review per day, and a few hours per week to
 6. **Separate OS user, read-only repository access.** The tool never has push rights.
 7. **Local addresses only.** Remote use only through the private network plus login.
 8. **Pin everything** by version and hash. Wait a few days before taking a new version, unless it is a security fix. Never auto-install a package that the model suggested.
-9. **Model files** only from the original publisher, with a pinned hash. Keep `llama-server` updated and run it without special rights.
+9. **Model files** only from the original publisher, with a pinned hash. A hash also pins a bad file, so the source matters. Keep `llama-server` updated and run it without special rights.
 10. **Cloud features stay off:** nuclei `-ai`, TruffleHog secret verification, Semgrep login, any cloud fallback, device farms.
 11. **No "fall back to a weaker sandbox".** If a feature needs a microVM and your machine has none, the feature is OFF and says why.
 12. **Everything is logged** in an append-only audit log.
+13. **Protect the data at rest.** Encrypt the disk of the brain node. A backup holds your code and findings too, so protect it the same way.
+14. **Everything the model reads is data, not orders.** Code comments, logs, web pages and scanner output can contain text that tries to steer the model. No filter stops this fully. The protection is rule 4: the model cannot act.
 
 ---
 
@@ -383,7 +421,7 @@ With 20 to 50 cases the numbers are rough. Run each change at least 3 times befo
 |---|---|
 | Scope too big, project never finished | Two stop points. An options menu. A kill rule |
 | The local model is too weak on your hardware | Half of the tool needs no model. Go / no-go for each LLM feature |
-| False alarms, so you stop reading the report | Proof levels, reproduce first, daily limit, quiet bin for unproven items |
+| False alarms, so you stop reading the report | Proof levels, reproduce first, daily limit. Unproven items go to a separate list that never notifies you |
 | Tests that only repeat current behaviour | Mutant-kill gate, minimum spec, two test labels |
 | Your machine is not Linux | Step 0 spike before any other work |
 | The tool is attacked or damages data | Sandbox, scope file, test environment, read-only user, no public ports |
@@ -408,6 +446,7 @@ With 20 to 50 cases the numbers are rough. Run each change at least 3 times befo
 ## 13. How this plan was made, and what is not verified
 
 - Six research passes plus one fact-check, then four gap-research passes, three separate designs and three judges. This plan combines the points the judges agreed on.
+- A last review of this document by four independent reviewers was started but did not finish (usage limit). The author checked the draft against the judges' lists instead.
 - **Checked today on primary pages** (GitHub, PyPI, npm): the named tools are maintained, for example Schemathesis 4.34, Playwright 1.65, Maestro 2.12, mutmut 3.8, StrykerJS 10.1, Opengrep 2.0, osv-scanner, k6 2.4, and `llama-server` features (JSON-schema output, parallel slots, embeddings).
 - **Not verified:** every model name, licence, file size and speed (model pages were not reachable). Numbers from research papers. Phone and VPS speed figures. All effort estimates. Rootless Podman + gVisor on WSL2 or macOS.
 - **Open points to measure on your machine:** how many LLM calls fit in one night, whether two models fit on your GPU together, and which mutation tool exists for your language.
