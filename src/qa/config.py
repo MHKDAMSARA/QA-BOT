@@ -1,0 +1,141 @@
+"""Load and create the project config file (qa.toml).
+
+Every error is a ConfigError with one simple sentence. The sentence names
+the file and the problem. It never shows a value from the file.
+"""
+
+from __future__ import annotations
+
+import tomllib
+from pathlib import Path
+from typing import Any
+
+from pydantic import ValidationError
+
+from qa.models import QaConfig
+
+CONFIG_NAME = "qa.toml"
+
+
+class ConfigError(Exception):
+    """The config file is missing, broken, or cannot be written."""
+
+
+def load_config(project_dir: Path) -> QaConfig:
+    """Read qa.toml from the project folder and check it."""
+    path = project_dir / CONFIG_NAME
+    data = _read_toml(path)
+    try:
+        return QaConfig.model_validate(data)
+    except ValidationError as err:
+        raise ConfigError(_validation_sentence(path, err)) from None
+
+
+def _read_toml(path: Path) -> dict[str, Any]:
+    try:
+        with path.open("rb") as handle:
+            return tomllib.load(handle)
+    except FileNotFoundError:
+        raise ConfigError(f"Config file not found: {path}.") from None
+    except OSError:
+        raise ConfigError(f"Config file cannot be read: {path}.") from None
+    except UnicodeDecodeError:
+        raise ConfigError(f"Config file {path} is not UTF-8 text.") from None
+    except tomllib.TOMLDecodeError as err:
+        raise ConfigError(f"Config file {path} is not valid TOML: {err}.") from None
+
+
+def _validation_sentence(path: Path, err: ValidationError) -> str:
+    """Turn the first problem into one sentence. The bad value is not shown."""
+    problems = err.errors(include_input=False, include_url=False, include_context=False)
+    first = problems[0]
+    key = ".".join(str(part) for part in first["loc"]) or "(top level)"
+    kind = first["type"]
+    if kind == "extra_forbidden":
+        text = f"Config file {path} has an unknown key: {key}."
+    elif kind == "missing":
+        text = f"Config file {path} is missing the key: {key}."
+    else:
+        text = f"Config file {path} has a wrong value for the key {key}: {first['msg']}."
+    more = len(problems) - 1
+    if more > 0:
+        text += f" There are {more} more problems in this file."
+    return text
+
+
+def _toml_string(value: str) -> str:
+    """Write a text as a TOML basic string, with all special characters escaped."""
+    parts: list[str] = []
+    for char in value:
+        if char in ('"', "\\"):
+            parts.append("\\" + char)
+        elif ord(char) < 0x20 or ord(char) == 0x7F:
+            parts.append(f"\\u{ord(char):04X}")
+        else:
+            parts.append(char)
+    return '"' + "".join(parts) + '"'
+
+
+_TEMPLATE = """\
+# qa.toml - settings of the QA tool for this project.
+# Every option is shown with its default value.
+# A line that starts with "#" is a comment. Unknown keys are refused.
+
+[project]
+# Name of the project. It is shown in reports.
+name = @NAME@
+# Language adapter that runs the tests.
+language = "python"
+
+[tests]
+# Replace the default test command of the adapter. Default: not set.
+# command = ["python", "-m", "pytest"]
+# How many more times a failed test is run alone.
+rerun_failed = 2
+# Time limit for the test run, in seconds.
+timeout_s = 1800
+
+[scanners]
+# Scanners that run on every run.
+enabled = ["opengrep", "osv-scanner", "betterleaks"]
+# Time limit for one scanner, in seconds.
+timeout_s = 900
+
+# Replace the default command of a scanner. Default: empty.
+# {src} is the source folder. {out} is the output file.
+[scanners.commands]
+# opengrep = ["opengrep", "scan", "--sarif-output", "{out}", "{src}"]
+
+[sandbox]
+# "podman": tests and scanners run in a rootless container with no network.
+# "none": they run directly on this computer. This is not isolated.
+# The tool never changes from "podman" to "none" by itself.
+backend = "podman"
+# Container image that already holds the test tools. Default: not set.
+# image = "localhost/qa-python:1"
+# gVisor runtime: "auto" (use it if it is found), "on" or "off".
+gvisor = "auto"
+# Limits for the container.
+memory = "2g"
+cpus = 2.0
+pids_limit = 512
+"""
+
+
+def default_config_text(project_name: str) -> str:
+    """Return a commented qa.toml that shows every option with its default."""
+    return _TEMPLATE.replace("@NAME@", _toml_string(project_name))
+
+
+def write_default_config(project_dir: Path, project_name: str) -> Path:
+    """Create qa.toml. An existing file is never changed."""
+    path = project_dir / CONFIG_NAME
+    try:
+        # Mode "x" fails if the file exists, also if it is a broken link.
+        with path.open("x", encoding="utf-8") as handle:
+            handle.write(default_config_text(project_name))
+    except FileExistsError:
+        raise ConfigError(f"Config file already exists: {path}. It was not changed.") from None
+    except OSError:
+        raise ConfigError(f"Config file cannot be written: {path}.") from None
+    return path

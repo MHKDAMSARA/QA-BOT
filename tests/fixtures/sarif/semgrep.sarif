@@ -1,0 +1,73 @@
+{
+  "$schema": "https://docs.oasis-open.org/sarif/sarif/v2.1.0/os/schemas/sarif-schema-2.1.0.json",
+  "version": "2.1.0",
+  "runs": [
+    {
+      "tool": {
+        "driver": {
+          "name": "Semgrep OSS",
+          "semanticVersion": "1.100.0",
+          "rules": [
+            {
+              "id": "python.lang.security.audit.eval-detected",
+              "name": "python.lang.security.audit.eval-detected",
+              "shortDescription": {"text": "Semgrep Finding: python.lang.security.audit.eval-detected"},
+              "defaultConfiguration": {"level": "error"},
+              "properties": {"precision": "very-high", "tags": ["security"]}
+            },
+            {
+              "id": "python.sqlalchemy.security.sqli",
+              "defaultConfiguration": {"level": "warning"},
+              "properties": {"security-severity": "9.1", "tags": ["security"]}
+            },
+            {
+              "id": "python.lang.best-practice.open-never-closed",
+              "defaultConfiguration": {"level": "note"},
+              "properties": {"tags": []}
+            }
+          ]
+        }
+      },
+      "results": [
+        {
+          "ruleId": "python.lang.security.audit.eval-detected",
+          "message": {"text": "Detected the use of eval(). (second place)"},
+          "locations": [{"physicalLocation": {
+            "artifactLocation": {"uri": "app/run.py", "uriBaseId": "%SRCROOT%"},
+            "region": {"startLine": 7, "startColumn": 5, "endLine": 7, "endColumn": 15, "snippet": {"text": "    eval(data)"}}
+          }}],
+          "fingerprints": {"matchBasedId/v1": "aaaa"},
+          "properties": {}
+        },
+        {
+          "ruleId": "python.lang.security.audit.eval-detected",
+          "message": {"text": "Detected the use of eval(). (first place)"},
+          "locations": [{"physicalLocation": {
+            "artifactLocation": {"uri": "app/run.py", "uriBaseId": "%SRCROOT%"},
+            "region": {"startLine": 3, "startColumn": 5, "endLine": 3, "endColumn": 15, "snippet": {"text": "    eval(data)"}}
+          }}],
+          "fingerprints": {"matchBasedId/v1": "bbbb"},
+          "properties": {}
+        },
+        {
+          "ruleId": "python.sqlalchemy.security.sqli",
+          "message": {"text": "SQL built from user input."},
+          "locations": [{"physicalLocation": {
+            "artifactLocation": {"uri": "app/db.py", "uriBaseId": "%SRCROOT%"},
+            "region": {"startLine": 2, "startColumn": 1, "endLine": 2, "endColumn": 30, "snippet": {"text": "cur.execute(\"...\" + name)"}}
+          }}],
+          "properties": {}
+        },
+        {
+          "ruleId": "python.lang.best-practice.open-never-closed",
+          "message": {"text": "File is opened but never closed."},
+          "locations": [{"physicalLocation": {
+            "artifactLocation": {"uri": "gone/missing.py", "uriBaseId": "%SRCROOT%"},
+            "region": {"startLine": 40, "snippet": {"text": "f = open(name)"}}
+          }}],
+          "properties": {}
+        }
+      ]
+    }
+  ]
+}
