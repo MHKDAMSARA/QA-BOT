@@ -1,236 +1,414 @@
-"""Read a SARIF 2.1.0 file written by a scanner and turn it into findings.
+"""Import a SARIF 2.1.0 file written by a scanner.
 
-Everything in the file is untrusted text. Paths never leave the project
-folder, text is cut, and the text of a secret is never put into a Finding.
+Works with the SARIF of Opengrep/Semgrep, osv-scanner, gitleaks and
+Betterleaks. Everything in the file is untrusted data: every value is
+type-checked before use, and a path never points outside the project.
+
+Secret rule: a finding of kind SECRET has ``snippet=None``. The secret
+text goes only into ``ParsedSarif.secret_strings`` (memory only).
 """
 
 from __future__ import annotations
 
 import json
+import posixpath
+import re
+from collections import Counter
+from collections.abc import Sequence
 from dataclasses import dataclass, field
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from typing import Any
-from urllib.parse import unquote, urlparse
+from urllib.parse import unquote, urlsplit
 
 from qa.fingerprint import code_finding_fingerprint, secret_finding_fingerprint
 from qa.models import Finding, FindingKind, Severity
 from qa.redact import SecretMask
 
 MAX_SARIF_BYTES = 50 * 1024 * 1024
-MAX_SOURCE_BYTES = 5 * 1024 * 1024
-MAX_MESSAGE = 500
-MAX_SNIPPET = 500
+MAX_SOURCE_BYTES = 5 * 1024 * 1024  # bigger project files are not read
+MAX_TEXT = 500
+
+# gitleaks writes this word in place of the secret when it runs with --redact.
+_REDACTED_WORDS = {"REDACTED"}
+
+# osv-scanner message: "Package 'regex@1.5.1' is vulnerable to ..."
+_PACKAGE_RE = re.compile(r"Package '([^'\s]+@[^'\s]+)'")
+
+_LEVELS: dict[str, Severity] = {
+    "error": Severity.HIGH,
+    "warning": Severity.MEDIUM,
+    "note": Severity.LOW,
+    "none": Severity.INFO,
+}
 
 
 @dataclass
 class ParsedSarif:
     findings: list[Finding] = field(default_factory=list)
-    secret_strings: list[str] = field(default_factory=list)
+    # Secret text. NEVER stored, logged or printed.
+    secret_strings: list[str] = field(default_factory=list, repr=False)
 
 
-def _as_dict(value: Any) -> dict[str, Any]:
+@dataclass
+class _Item:
+    """One SARIF result, reduced to the values we use."""
+
+    rule_id: str
+    severity: Severity
+    path: str
+    line: int | None
+    column: int | None
+    end_line: int | None
+    end_column: int | None
+    message: str
+    snippet: str
+
+
+# --------------------------------------------------------------------------
+# Small helpers for untrusted JSON
+# --------------------------------------------------------------------------
+
+
+def _dict(value: Any) -> dict[str, Any]:
     return value if isinstance(value, dict) else {}
 
 
-def _as_list(value: Any) -> list[Any]:
+def _list(value: Any) -> list[Any]:
     return value if isinstance(value, list) else []
 
 
-def _as_str(value: Any) -> str:
+def _str(value: Any) -> str:
     return value if isinstance(value, str) else ""
 
 
-def _cut(text: str, limit: int) -> str:
-    text = "".join(ch if ch.isprintable() or ch in "\n\t" else " " for ch in text)
-    return text if len(text) <= limit else text[:limit]
+def _pos_int(value: Any) -> int | None:
+    if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+        return value
+    return None
 
 
-def normalise_path(uri: str, project_dir: Path) -> str:
-    """Path relative to the project, forward slashes, never with "..".
+# --------------------------------------------------------------------------
+# Loading
+# --------------------------------------------------------------------------
 
-    A path outside the project keeps its own parts, without "..".
-    """
+
+def _load(path: Path) -> dict[str, Any]:
+    try:
+        size = path.stat().st_size
+    except OSError:
+        raise ValueError("The SARIF file cannot be read.") from None
+    if size > MAX_SARIF_BYTES:
+        raise ValueError("The SARIF file is too big (limit: 50 MB).")
+    try:
+        doc = json.loads(path.read_bytes().decode("utf-8", "replace"))
+    except OSError:
+        raise ValueError("The SARIF file cannot be read.") from None
+    except (ValueError, RecursionError):
+        raise ValueError("The SARIF file is not valid JSON.") from None
+    if not isinstance(doc, dict) or not isinstance(doc.get("runs"), list):
+        raise ValueError("The file is not a SARIF report (no 'runs' list).")
+    return doc
+
+
+# --------------------------------------------------------------------------
+# Paths
+# --------------------------------------------------------------------------
+
+
+# A Windows path with a drive letter, after "\" was turned into "/": "C:/work".
+_DRIVE_RE = re.compile(r"[A-Za-z]:(/|$)")
+
+
+def _uri_to_path(uri: str) -> str:
+    """Turn a URI or a path into a path with forward slashes."""
     text = uri.strip()
-    if text.startswith("file:"):
-        text = unquote(urlparse(text).path)
-        # "file:///C:/x" gives "/C:/x"
-        if len(text) > 2 and text[0] == "/" and text[2] == ":":
-            text = text[1:]
-    else:
-        text = unquote(text)
-    text = text.replace("\\", "/")
-    root = str(project_dir.resolve()).replace("\\", "/").rstrip("/")
-    if text.lower().startswith(root.lower() + "/"):
-        text = text[len(root) + 1 :]
-    parts = [p for p in PurePosixPath(text).parts if p not in ("..", ".", "/") and not p.endswith(":")]
-    parts = [p.lstrip("/") for p in parts if p.strip("/")]
+    if "://" in text or text.lower().startswith("file:"):
+        parts = urlsplit(text)
+        text = parts.path
+        # "file://C:/work/x.py" (two slashes): the drive was read as a host name.
+        if _DRIVE_RE.match(parts.netloc.replace("\\", "/")):
+            text = parts.netloc + text
+    text = unquote(text).replace("\\", "/")
+    # "file:///C:/work/x.py" (the correct form) gives "/C:/work/x.py".
+    if text.startswith("/") and _DRIVE_RE.match(text[1:]):
+        text = text[1:]
+    return text
+
+
+def _is_absolute(path: str) -> bool:
+    return path.startswith("/") or _DRIVE_RE.match(path) is not None
+
+
+def _project_roots(project_dir: Path) -> list[str]:
+    roots = [project_dir.absolute().as_posix()]
+    try:
+        resolved = project_dir.resolve().as_posix()
+    except OSError:
+        resolved = roots[0]
+    if resolved not in roots:
+        roots.append(resolved)
+    return [posixpath.normpath(r) for r in roots]
+
+
+def _inside(path: str, root: str) -> str | None:
+    """The part of ``path`` below the folder ``root``, or None if it is not below it."""
+    base = root.rstrip("/")
+    # Windows does not tell "C:/Work" from "c:/work".
+    same_case = (path.lower(), base.lower()) if _DRIVE_RE.match(path) else (path, base)
+    if same_case[0] == same_case[1]:
+        return ""
+    if same_case[0].startswith(same_case[1] + "/"):
+        return path[len(base) + 1 :]
+    return None
+
+
+def normalise_path(uri: str, project_dir: Path, base_uri: str = "") -> str:
+    """Path of a finding, relative to the project, with forward slashes.
+
+    A path outside the project keeps its normalised absolute form. A
+    relative path never climbs out of the project: ".." parts are dropped.
+    """
+    path = _uri_to_path(uri)
+    if base_uri and not _is_absolute(path):
+        path = posixpath.join(_uri_to_path(base_uri), path)
+    if not path:
+        return ""
+    if _is_absolute(path):
+        norm = posixpath.normpath(path)
+        if path.startswith("/"):
+            norm = "/" + norm.lstrip("/")
+        for root in _project_roots(project_dir):
+            below = _inside(norm, root)
+            if below is not None:
+                return below
+        return norm
+    parts = [p for p in posixpath.normpath(path).split("/") if p not in ("", ".", "..")]
     return "/".join(parts)
 
 
-def _severity(result: dict[str, Any], rule: dict[str, Any]) -> Severity:
-    for props in (_as_dict(result.get("properties")), _as_dict(rule.get("properties"))):
-        raw = props.get("security-severity")
-        try:
-            score = float(raw)
-        except (TypeError, ValueError):
-            continue
-        if score >= 9:
-            return Severity.CRITICAL
-        if score >= 7:
-            return Severity.HIGH
-        if score >= 4:
-            return Severity.MEDIUM
-        if score > 0:
-            return Severity.LOW
-    level = _as_str(result.get("level")) or _as_str(_as_dict(rule.get("defaultConfiguration")).get("level"))
-    return {"error": Severity.HIGH, "warning": Severity.MEDIUM, "note": Severity.LOW}.get(level, Severity.UNKNOWN)
-
-
-class _Sources:
-    """Reads project files (only inside the project), with a small cache."""
+class _SourceFiles:
+    """Reads lines of project files. Never reads outside the project."""
 
     def __init__(self, project_dir: Path) -> None:
         self._root = project_dir.resolve()
-        self._cache: dict[str, list[str] | None] = {}
+        self._cache: dict[str, list[str]] = {}
 
-    def lines(self, rel_path: str) -> list[str] | None:
-        if rel_path not in self._cache:
-            self._cache[rel_path] = self._read(rel_path)
-        return self._cache[rel_path]
-
-    def _read(self, rel_path: str) -> list[str] | None:
-        if not rel_path:
-            return None
+    def _read(self, rel_path: str) -> list[str]:
+        if not rel_path or _is_absolute(rel_path):
+            return []
         try:
-            path = (self._root / rel_path).resolve()
-            if not path.is_relative_to(self._root) or not path.is_file():
-                return None
-            if path.stat().st_size > MAX_SOURCE_BYTES:
-                return None
-            return path.read_text(encoding="utf-8", errors="replace").splitlines()
-        except OSError:
-            return None
+            target = (self._root / rel_path).resolve()
+            # resolve() follows symlinks, so a link that points outside is refused here.
+            if not target.is_relative_to(self._root) or not target.is_file():
+                return []
+            if target.stat().st_size > MAX_SOURCE_BYTES:
+                return []
+            return target.read_text(encoding="utf-8", errors="replace").splitlines()
+        except (OSError, ValueError):
+            return []
 
     def line(self, rel_path: str, number: int | None) -> str:
-        lines = self.lines(rel_path)
-        if lines is None or number is None or not 1 <= number <= len(lines):
+        """Text of line ``number`` (1 = first). Empty when it cannot be read."""
+        if number is None:
             return ""
-        return lines[number - 1]
+        if rel_path not in self._cache:
+            self._cache[rel_path] = self._read(rel_path)
+        lines = self._cache[rel_path]
+        return lines[number - 1] if number <= len(lines) else ""
 
 
-def _int(value: Any) -> int | None:
-    return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else None
+# --------------------------------------------------------------------------
+# From SARIF results to items
+# --------------------------------------------------------------------------
 
 
-def _secret_text(region: dict[str, Any], source_line: str) -> list[str]:
-    found: list[str] = []
-    snippet = _as_str(_as_dict(region.get("snippet")).get("text")).strip()
-    if snippet and "REDACTED" not in snippet:
-        found.append(snippet)
-    start, end = _int(region.get("startColumn")), _int(region.get("endColumn"))
-    same_line = region.get("endLine") in (None, region.get("startLine"))
-    if source_line and start and end and end > start and same_line:
-        piece = source_line[start - 1 : end - 1].strip()
-        if piece:
-            found.append(piece)
-    return found
-
-
-def _dependency_context(result: dict[str, Any], message: str) -> str:
-    props = _as_dict(result.get("properties"))
-    for key in ("package", "purl", "packageName"):
-        if _as_str(props.get(key)):
-            return _as_str(props.get(key))
-    return message
-
-
-def load_sarif(path: Path) -> dict[str, Any]:
+def _severity_from_score(value: Any) -> Severity | None:
+    """CVSS number from the "security-severity" property."""
     try:
-        size = path.stat().st_size
-    except OSError as exc:
-        raise ValueError("The scanner result file could not be read.") from exc
-    if size > MAX_SARIF_BYTES:
-        raise ValueError("The scanner result file is larger than 50 MB. It was not read.")
-    try:
-        data = json.loads(path.read_text(encoding="utf-8-sig", errors="replace"))
-    except (OSError, ValueError) as exc:
-        raise ValueError("The scanner result file is not valid JSON.") from exc
-    if not isinstance(data, dict) or not isinstance(data.get("runs"), list):
-        raise ValueError("The scanner result file is not a SARIF file.")
-    return data
+        score = float(value)
+    except (TypeError, ValueError):
+        return None
+    if score >= 9:
+        return Severity.CRITICAL
+    if score >= 7:
+        return Severity.HIGH
+    if score >= 4:
+        return Severity.MEDIUM
+    if score > 0:
+        return Severity.LOW
+    return None  # 0 or not a number: use the level
 
 
-def parse_sarif(path: Path, project_dir: Path, tool: str, kind: FindingKind) -> ParsedSarif:
-    data = load_sarif(path)
-    sources = _Sources(project_dir)
-    rows: list[dict[str, Any]] = []
-    secrets: list[str] = []
+def _severity(result: dict[str, Any], rule: dict[str, Any]) -> Severity:
+    for holder in (result, rule):
+        props = _dict(holder.get("properties"))
+        if "security-severity" in props:
+            found = _severity_from_score(props["security-severity"])
+            if found is not None:
+                return found
+    level = _str(result.get("level")) or _str(_dict(rule.get("defaultConfiguration")).get("level"))
+    return _LEVELS.get(level.lower(), Severity.UNKNOWN)
 
-    for run in _as_list(data.get("runs")):
-        run = _as_dict(run)
-        rules = {
-            _as_str(_as_dict(r).get("id")): _as_dict(r)
-            for r in _as_list(_as_dict(_as_dict(run.get("tool")).get("driver")).get("rules"))
-        }
-        for result in _as_list(run.get("results")):
-            result = _as_dict(result)
-            rule_id = _cut(_as_str(result.get("ruleId")) or "unknown-rule", 200)
-            locations = _as_list(result.get("locations"))
-            physical = _as_dict(_as_dict(locations[0] if locations else {}).get("physicalLocation"))
-            region = _as_dict(physical.get("region"))
-            rel_path = normalise_path(_as_str(_as_dict(physical.get("artifactLocation")).get("uri")), project_dir)
-            line = _int(region.get("startLine"))
-            source_line = sources.line(rel_path, line)
-            message = _as_str(_as_dict(result.get("message")).get("text"))
-            snippet = _as_str(_as_dict(region.get("snippet")).get("text"))
-            if kind is FindingKind.SECRET:
-                secrets.extend(_secret_text(region, source_line))
-            rows.append(
-                {
-                    "rule_id": rule_id,
-                    "severity": _severity(result, rules.get(rule_id, {})),
-                    "path": rel_path,
-                    "line": line,
-                    "message": message,
-                    "snippet": snippet,
-                    "source_line": source_line,
-                    "context": _dependency_context(result, message),
-                }
-            )
 
-    mask = SecretMask(secrets)
-    rows.sort(key=lambda r: (r["path"], r["line"] or 0, r["rule_id"]))
-    seen: dict[tuple[str, ...], int] = {}
+def _rules_by_id(run: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    driver = _dict(_dict(run.get("tool")).get("driver"))
+    rules: dict[str, dict[str, Any]] = {}
+    for rule in _list(driver.get("rules")):
+        rule_id = _str(_dict(rule).get("id"))
+        if rule_id:
+            rules.setdefault(rule_id, rule)
+    return rules
+
+
+def _message(result: dict[str, Any], rule: dict[str, Any]) -> str:
+    message = _dict(result.get("message"))
+    text = _str(message.get("text")) or _str(message.get("markdown"))
+    return text or _str(_dict(rule.get("shortDescription")).get("text"))
+
+
+def _item(result: dict[str, Any], run: dict[str, Any], rules: dict[str, dict[str, Any]], project_dir: Path) -> _Item:
+    rule_id = _str(result.get("ruleId")) or _str(_dict(result.get("rule")).get("id")) or "unknown-rule"
+    rule = rules.get(rule_id, {})
+    locations = _list(result.get("locations"))
+    physical = _dict(_dict(locations[0] if locations else None).get("physicalLocation"))
+    artifact = _dict(physical.get("artifactLocation"))
+    region = _dict(physical.get("region"))
+    bases = _dict(run.get("originalUriBaseIds"))
+    base_uri = _str(_dict(bases.get(_str(artifact.get("uriBaseId")))).get("uri"))
+    return _Item(
+        rule_id=rule_id,
+        severity=_severity(result, rule),
+        path=normalise_path(_str(artifact.get("uri")), project_dir, base_uri),
+        line=_pos_int(region.get("startLine")),
+        column=_pos_int(region.get("startColumn")),
+        end_line=_pos_int(region.get("endLine")),
+        end_column=_pos_int(region.get("endColumn")),
+        message=_message(result, rule),
+        snippet=_str(_dict(region.get("snippet")).get("text")),
+    )
+
+
+def _items(doc: dict[str, Any], project_dir: Path) -> list[_Item]:
+    items: list[_Item] = []
+    for run in doc["runs"]:
+        run_dict = _dict(run)
+        rules = _rules_by_id(run_dict)
+        for result in _list(run_dict.get("results")):
+            if isinstance(result, dict):
+                items.append(_item(result, run_dict, rules, project_dir))
+    # File order: the order in the SARIF file can change between two runs,
+    # the position in the source file does not. The sort is stable.
+    items.sort(key=lambda i: (i.path, i.line or 0, i.column or 0))
+    return items
+
+
+# --------------------------------------------------------------------------
+# From items to findings
+# --------------------------------------------------------------------------
+
+
+def _cut(text: str) -> str:
+    return text[:MAX_TEXT]
+
+
+def _code_context(item: _Item, kind: FindingKind, files: _SourceFiles) -> str:
+    """The text a code finding is about. It goes into the fingerprint."""
+    if kind is FindingKind.DEPENDENCY:
+        match = _PACKAGE_RE.search(item.message)
+        return match.group(1) if match else item.message
+    line_text = files.line(item.path, item.line).strip()
+    return line_text or item.snippet.strip() or item.message
+
+
+def _code_findings(items: list[_Item], tool: str, kind: FindingKind, files: _SourceFiles, mask: SecretMask) -> list[Finding]:
+    seen: Counter[tuple[str, str, str]] = Counter()
     findings: list[Finding] = []
-    for row in rows:
-        if kind is FindingKind.SECRET:
-            key = (row["rule_id"], row["path"])
-            occurrence = seen.get(key, 0)
-            fingerprint = secret_finding_fingerprint(tool, row["rule_id"], row["path"], occurrence)
-            snippet = None
-            message = f"A secret was found by rule {row['rule_id']}."
-        else:
-            if kind is FindingKind.DEPENDENCY:
-                context = row["context"]
-            else:
-                context = row["source_line"] or row["snippet"] or row["message"]
-            key = (row["rule_id"], row["path"], context)
-            occurrence = seen.get(key, 0)
-            fingerprint = code_finding_fingerprint(tool, row["rule_id"], row["path"], context, occurrence)
-            snippet = _cut(row["snippet"] or row["source_line"], MAX_SNIPPET) or None
-            message = _cut(row["message"], MAX_MESSAGE)
-        seen[key] = occurrence + 1
+    for item in items:
+        # Masked first: a known secret must not go into a fingerprint, not even hashed.
+        context = mask.mask(_code_context(item, kind, files))
+        key = (item.rule_id, item.path, " ".join(context.split()))
+        occurrence = seen[key]
+        seen[key] += 1
+        snippet = context if kind is FindingKind.SAST and context != item.message else None
         findings.append(
             Finding(
-                fingerprint=fingerprint,
+                fingerprint=code_finding_fingerprint(tool, item.rule_id, item.path, context, occurrence),
                 kind=kind,
                 tool=tool,
-                rule_id=row["rule_id"],
-                severity=row["severity"],
-                path=mask.mask_str(row["path"]),
-                line=row["line"],
-                message=mask.mask_str(message),
-                snippet=mask.mask(snippet),
+                rule_id=item.rule_id,
+                severity=item.severity,
+                path=item.path,
+                line=item.line,
+                message=_cut(mask.mask(item.message)),
+                snippet=_cut(snippet) if snippet else None,
             )
         )
-    return ParsedSarif(findings=findings, secret_strings=secrets)
+    return findings
+
+
+def _secret_texts(item: _Item, files: _SourceFiles) -> list[str]:
+    """The secret text of one result: from the snippet and from the project file."""
+    texts: list[str] = []
+    snippet = item.snippet.strip()
+    if snippet and snippet not in _REDACTED_WORDS:
+        texts.append(snippet)
+        # A secret of many lines (a private key): each line is a secret too.
+        parts = [part.strip() for part in snippet.splitlines()]
+        if len(parts) > 1:
+            texts.extend(parts)
+    one_line = item.end_line is None or item.end_line == item.line
+    if one_line and item.column is not None and item.end_column is not None and item.end_column > item.column:
+        line_text = files.line(item.path, item.line)
+        # SARIF: columns start at 1 and endColumn is the column AFTER the last character.
+        texts.append(line_text[item.column - 1 : item.end_column - 1].strip())
+    return [t for t in texts if t]
+
+
+def _secret_findings(items: list[_Item], tool: str, mask: SecretMask) -> list[Finding]:
+    seen: Counter[tuple[str, str]] = Counter()
+    findings: list[Finding] = []
+    for item in items:
+        key = (item.rule_id, item.path)
+        occurrence = seen[key]
+        seen[key] += 1
+        findings.append(
+            Finding(
+                fingerprint=secret_finding_fingerprint(tool, item.rule_id, item.path, occurrence),
+                kind=FindingKind.SECRET,
+                tool=tool,
+                rule_id=item.rule_id,
+                severity=item.severity,
+                path=item.path,
+                line=item.line,
+                message=_cut(mask.mask(item.message)),
+                snippet=None,  # rule: a secret is never stored
+            )
+        )
+    return findings
+
+
+def parse_sarif(
+    path: Path,
+    project_dir: Path,
+    tool: str,
+    kind: FindingKind,
+    known_secrets: Sequence[str] = (),
+) -> ParsedSarif:
+    """Read the SARIF file at ``path`` and return its findings.
+
+    ``known_secrets`` are secret strings found earlier in the same run.
+    They are masked in every message and snippet.
+    Raises ``ValueError`` with a simple message when the file is not usable.
+    """
+    items = _items(_load(path), project_dir)
+    files = _SourceFiles(project_dir)
+    if kind is FindingKind.SECRET:
+        secrets: list[str] = []
+        for item in items:
+            for text in _secret_texts(item, files):
+                if text not in secrets:
+                    secrets.append(text)
+        mask = SecretMask([*secrets, *known_secrets])
+        return ParsedSarif(findings=_secret_findings(items, tool, mask), secret_strings=secrets)
+    mask = SecretMask(known_secrets)
+    return ParsedSarif(findings=_code_findings(items, tool, kind, files, mask))
