@@ -9,7 +9,7 @@ import stat
 import threading
 import time
 from collections.abc import Iterator, Sequence
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -291,10 +291,10 @@ def test_timestamps_are_utc_iso_with_z(store: Store) -> None:
     job = store.get_job(job_id)
     stamps = [run.started_at, run.finished_at, job.created_at, job.claimed_at, job.finished_at]
     stamps.append(store.audit_entries()[0].at)
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     for stamp in stamps:
         assert stamp is not None and TIMESTAMP.fullmatch(stamp), stamp
-        written = datetime.strptime(stamp, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+        written = datetime.strptime(stamp, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
         assert abs((now - written).total_seconds()) < 120
 
 
@@ -731,8 +731,9 @@ def test_enqueue_and_get_job(store: Store) -> None:
 
 
 def test_enqueue_job_refuses_a_payload_that_is_not_a_dict(store: Store, db_path: Path) -> None:
+    not_a_dict: Any = ["not", "a", "dict"]
     with pytest.raises(TypeError):
-        store.enqueue_job("run", ["not", "a", "dict"])  # type: ignore[arg-type]
+        store.enqueue_job("run", not_a_dict)
     assert raw_query(db_path, "SELECT COUNT(*) FROM jobs") == [(0,)]
 
 
@@ -1008,8 +1009,9 @@ def test_audit_entries_limit_gives_the_newest_oldest_first(store: Store) -> None
 
 
 def test_audit_refuses_a_detail_that_is_not_a_dict(store: Store) -> None:
+    not_a_dict: Any = ["a", "list"]
     with pytest.raises(TypeError):
-        store.audit("qa", "bad", ["a", "list"])  # type: ignore[arg-type]
+        store.audit("qa", "bad", not_a_dict)
     with pytest.raises(TypeError):
         store.audit("qa", "bad", {"path": Path("/not/json")})
     assert store.audit_entries() == []

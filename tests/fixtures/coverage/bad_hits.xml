@@ -1,0 +1,15 @@
+<?xml version="1.0" ?>
+<coverage version="1">
+	<packages>
+		<package name=".">
+			<classes>
+				<class name="app.py" filename="app.py">
+					<methods/>
+					<lines>
+						<line number="1" hits="many"/>
+					</lines>
+				</class>
+			</classes>
+		</package>
+	</packages>
+</coverage>

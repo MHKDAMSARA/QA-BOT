@@ -23,7 +23,7 @@ import os
 import sqlite3
 from collections.abc import Iterator, Sequence
 from contextlib import AbstractContextManager, contextmanager
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -192,12 +192,10 @@ WHERE rf.run_id = ?
 
 _ONE_FINDING_OF_RUN = _FINDINGS_OF_RUN + " AND rf.fingerprint = ?"
 
-# Findings of one run that a second run did not see.
+# "Resolved": seen in the first run (the previous one), not in the second.
 _NOT_IN_OTHER_RUN = " AND rf.fingerprint NOT IN (SELECT fingerprint FROM run_findings WHERE run_id = ?)"
-
-_JOB_COLUMNS = (
-    "id, kind, payload, needs_profile, needs_caps, status, created_at, claimed_at, claimed_by, finished_at, error"
-)
+_RESOLVED_FINDINGS = _FINDINGS_OF_RUN + _NOT_IN_OTHER_RUN
+_COUNT_RESOLVED = "SELECT COUNT(*) AS n FROM run_findings AS rf WHERE rf.run_id = ?" + _NOT_IN_OTHER_RUN
 
 
 class StoreError(RuntimeError):
@@ -206,7 +204,7 @@ class StoreError(RuntimeError):
 
 def _now() -> str:
     """The time now: UTC, ISO 8601, seconds, with a trailing "Z"."""
-    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def _make_private(path: Path) -> None:
@@ -678,7 +676,7 @@ class Store:
         previous = self.previous_run(run_id)
         if previous is None:
             return []
-        rows = self._conn.execute(_FINDINGS_OF_RUN + _NOT_IN_OTHER_RUN, (previous.id, run_id)).fetchall()
+        rows = self._conn.execute(_RESOLVED_FINDINGS, (previous.id, run_id)).fetchall()
         return sorted((_stored_finding(row, is_new=False) for row in rows), key=_review_order)
 
     def test_results_for_run(self, run_id: int) -> list[TestResult]:
@@ -769,11 +767,7 @@ class Store:
         previous = self.previous_run(run_id)
         if previous is None:
             return 0
-        return self._count(
-            "SELECT COUNT(*) AS n FROM run_findings AS rf WHERE rf.run_id = ?" + _NOT_IN_OTHER_RUN,
-            previous.id,
-            run_id,
-        )
+        return self._count(_COUNT_RESOLVED, previous.id, run_id)
 
     def _not_tested(self, run_id: int) -> list[NotTested]:
         rows = self._conn.execute(
@@ -823,7 +817,7 @@ class Store:
     def _queued_jobs(self) -> list[Job]:
         """All QUEUED jobs, oldest first."""
         rows = self._conn.execute(
-            "SELECT " + _JOB_COLUMNS + " FROM jobs WHERE status = ? ORDER BY id",
+            "SELECT * FROM jobs WHERE status = ? ORDER BY id",
             (JobStatus.QUEUED.value,),
         ).fetchall()
         return [_job(row) for row in rows]
@@ -853,7 +847,7 @@ class Store:
             )
 
     def get_job(self, job_id: int) -> Job:
-        row = self._conn.execute("SELECT " + _JOB_COLUMNS + " FROM jobs WHERE id = ?", (job_id,)).fetchone()
+        row = self._conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
         if row is None:
             raise KeyError(f"no job with ID {job_id}")
         return _job(row)

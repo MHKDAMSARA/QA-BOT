@@ -1,0 +1,24 @@
+<?xml version="1.0"?>
+<!DOCTYPE coverage [
+  <!ENTITY a "aaaaaaaaaa">
+  <!ENTITY b "&a;&a;&a;&a;&a;&a;&a;&a;&a;&a;">
+  <!ENTITY c "&b;&b;&b;&b;&b;&b;&b;&b;&b;&b;">
+  <!ENTITY d "&c;&c;&c;&c;&c;&c;&c;&c;&c;&c;">
+]>
+<coverage version="1">
+	<sources>
+		<source>&d;</source>
+	</sources>
+	<packages>
+		<package name=".">
+			<classes>
+				<class name="app.py" filename="app.py">
+					<methods/>
+					<lines>
+						<line number="1" hits="1"/>
+					</lines>
+				</class>
+			</classes>
+		</package>
+	</packages>
+</coverage>
