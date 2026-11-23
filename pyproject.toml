@@ -1,0 +1,35 @@
+[project]
+name = "qa-pipeline"
+version = "0.1.0"
+description = "Local QA pipeline: proven tools check, a local LLM explains, you review."
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "pydantic>=2.7",
+    "typer>=0.12",
+]
+
+[project.scripts]
+qa = "qa.cli:app"
+
+[dependency-groups]
+dev = [
+    "pytest>=8",
+    "pytest-cov>=5",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/qa"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+
+[tool.uv]
+# Safety rule 8 of PLAN.md: do not take a package version that is only a few
+# days old. Move this date forward on your update day, then re-lock.
+exclude-newer = "2026-11-16T00:00:00Z"

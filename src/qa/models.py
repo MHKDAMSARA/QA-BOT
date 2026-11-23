@@ -1,0 +1,307 @@
+"""Shared data models. Every module codes against these.
+
+Rules that these models carry (see PLAN.md, section 4 and section 9):
+
+* Every finding has a proof level. The word "bug" is only used from
+  ``REPRODUCED`` upward.
+* A secret is never stored. A finding of kind ``SECRET`` has ``snippet=None``.
+* Every job says what it needs to run (hardware profile + capabilities).
+"""
+
+from __future__ import annotations
+
+from enum import StrEnum
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+# --------------------------------------------------------------------------
+# Enums
+# --------------------------------------------------------------------------
+
+
+class ProofLevel(StrEnum):
+    """How strong the evidence for a finding is. Order matters (see PROOF_RANK)."""
+
+    IDEA = "idea"  # a guess, for example from a model
+    TOOL_REPORTED = "tool_reported"  # a scanner or a test run reported it once
+    REPRODUCED = "reproduced"  # it happened again when replayed
+    CONFIRMED = "confirmed"  # a human said: yes, this is real
+
+
+PROOF_RANK: dict[ProofLevel, int] = {
+    ProofLevel.IDEA: 0,
+    ProofLevel.TOOL_REPORTED: 1,
+    ProofLevel.REPRODUCED: 2,
+    ProofLevel.CONFIRMED: 3,
+}
+
+
+class FindingKind(StrEnum):
+    TEST_FAILURE = "test_failure"
+    FLAKY_TEST = "flaky_test"
+    SAST = "sast"  # static analysis of source code
+    DEPENDENCY = "dependency"  # known vulnerability in a dependency
+    SECRET = "secret"  # a secret (key, password) found in the code
+
+
+class Severity(StrEnum):
+    CRITICAL = "critical"
+    HIGH = "high"
+    MEDIUM = "medium"
+    LOW = "low"
+    INFO = "info"
+    UNKNOWN = "unknown"
+
+
+SEVERITY_RANK: dict[Severity, int] = {
+    Severity.CRITICAL: 5,
+    Severity.HIGH: 4,
+    Severity.MEDIUM: 3,
+    Severity.LOW: 2,
+    Severity.INFO: 1,
+    Severity.UNKNOWN: 0,
+}
+
+
+class TestOutcome(StrEnum):
+    __test__ = False  # tell pytest this is not a test class
+
+    PASSED = "passed"
+    FAILED = "failed"  # an assertion failed
+    ERROR = "error"  # the test could not run (setup error, crash)
+    SKIPPED = "skipped"
+    FLAKY = "flaky"  # failed, then passed when run again alone
+
+
+class SandboxLevel(StrEnum):
+    """How strong the wall around executed code is."""
+
+    NONE = "none"  # runs directly on the host. Not isolated.
+    BASIC = "basic"  # rootless container. Shares the kernel with the host.
+    GVISOR = "gvisor"  # rootless container with the gVisor runtime
+    MICROVM = "microvm"  # a small virtual machine
+
+
+class Profile(StrEnum):
+    """Hardware level. Decides which features are ON (PLAN.md, section 5)."""
+
+    NONE = "none"
+    CPU_SMALL = "cpu-small"
+    GPU_8_12 = "gpu-8-12"
+    GPU_16 = "gpu-16"
+    GPU_24 = "gpu-24"
+    GPU_48_PLUS = "gpu-48+"
+
+
+PROFILE_RANK: dict[Profile, int] = {
+    Profile.NONE: 0,
+    Profile.CPU_SMALL: 1,
+    Profile.GPU_8_12: 2,
+    Profile.GPU_16: 3,
+    Profile.GPU_24: 4,
+    Profile.GPU_48_PLUS: 5,
+}
+
+
+class RunStatus(StrEnum):
+    RUNNING = "running"
+    FINISHED = "finished"  # the pipeline ran to the end (tests may have failed)
+    FAILED = "failed"  # the pipeline itself broke, or a self-check stopped it
+
+
+class JobStatus(StrEnum):
+    QUEUED = "queued"
+    CLAIMED = "claimed"
+    DONE = "done"
+    FAILED = "failed"
+
+
+# --------------------------------------------------------------------------
+# Results of one run
+# --------------------------------------------------------------------------
+
+
+class TestResult(BaseModel):
+    """One test case from one test run."""
+
+    __test__ = False
+
+    test_id: str  # stable ID, for example "tests/test_x.py::test_name"
+    outcome: TestOutcome
+    duration_s: float = 0.0
+    message: str = ""  # short failure text. Must be masked before it is stored.
+    exception_type: str = ""  # for example "AssertionError". Empty if unknown.
+    top_frame: str = ""  # "path/to/file.py:function" of the deepest in-project frame. No line number.
+
+
+class CoverageFile(BaseModel):
+    path: str  # relative to the project root, forward slashes
+    lines_valid: int
+    lines_covered: int
+
+
+class Finding(BaseModel):
+    """One problem reported by a test run or a scanner."""
+
+    fingerprint: str  # stable ID, see qa.fingerprint
+    kind: FindingKind
+    tool: str  # "pytest", "opengrep", "osv-scanner", ...
+    rule_id: str  # scanner rule, or the test ID for test failures
+    severity: Severity = Severity.UNKNOWN
+    path: str = ""  # relative to the project root, forward slashes
+    line: int | None = None
+    message: str = ""
+    snippet: str | None = None  # ALWAYS None for kind SECRET
+    proof_level: ProofLevel = ProofLevel.TOOL_REPORTED
+
+
+class NotTested(BaseModel):
+    """Something the run did NOT check, and why. Shown in every report."""
+
+    area: str  # short name, for example "dependency scan"
+    reason: str  # one simple sentence
+
+
+# --------------------------------------------------------------------------
+# Jobs
+# --------------------------------------------------------------------------
+
+
+class JobNeeds(BaseModel):
+    """What a job needs to run. A job waits if the worker cannot give it."""
+
+    profile: Profile = Profile.NONE
+    capabilities: list[str] = Field(default_factory=list)  # for example ["kvm", "adb"]
+
+
+class Job(BaseModel):
+    id: int
+    kind: str  # for example "run"
+    payload: dict[str, Any] = Field(default_factory=dict)
+    needs: JobNeeds = Field(default_factory=JobNeeds)
+    status: JobStatus = JobStatus.QUEUED
+    created_at: str = ""
+    claimed_at: str | None = None
+    claimed_by: str | None = None
+    finished_at: str | None = None
+    error: str | None = None
+
+
+class WaitingJob(BaseModel):
+    """A queued job that this worker cannot run, with the reason in simple words."""
+
+    job: Job
+    reason: str  # for example "needs profile gpu-24, this machine is none"
+
+
+# --------------------------------------------------------------------------
+# What the report is built from. Every number comes from SQL.
+# --------------------------------------------------------------------------
+
+
+class RunInfo(BaseModel):
+    id: int
+    project: str
+    commit_sha: str
+    started_at: str
+    finished_at: str | None = None
+    status: RunStatus
+    sandbox_level: SandboxLevel
+    sandbox_note: str = ""  # one line from CommandRunner.describe()
+    trigger: str = "manual"  # "manual", "push", "nightly"
+    tool_version: str = ""
+
+
+class RunCounts(BaseModel):
+    tests_total: int = 0
+    tests_passed: int = 0
+    tests_failed: int = 0
+    tests_error: int = 0
+    tests_skipped: int = 0
+    tests_flaky: int = 0
+    lines_valid: int = 0
+    lines_covered: int = 0
+    findings_total: int = 0  # findings seen in this run
+    findings_new: int = 0  # first time this project has this fingerprint
+    findings_known: int = 0
+    findings_resolved: int = 0  # seen in the previous run, not in this one
+    by_kind: dict[str, int] = Field(default_factory=dict)
+    by_proof_level: dict[str, int] = Field(default_factory=dict)
+
+
+class StoredFinding(Finding):
+    is_new: bool = False
+    first_run_id: int = 0
+    last_run_id: int = 0
+
+
+class RunReport(BaseModel):
+    """Everything a report needs. Built by Store.build_report()."""
+
+    run: RunInfo
+    counts: RunCounts
+    new_findings: list[StoredFinding] = Field(default_factory=list)
+    known_findings: list[StoredFinding] = Field(default_factory=list)
+    resolved_findings: list[StoredFinding] = Field(default_factory=list)
+    not_tested: list[NotTested] = Field(default_factory=list)
+
+
+class AuditEntry(BaseModel):
+    id: int
+    at: str
+    actor: str  # "qa", "user", ...
+    action: str  # for example "run.start"
+    detail: dict[str, Any] = Field(default_factory=dict)
+
+
+# --------------------------------------------------------------------------
+# Configuration (qa.toml). The loader is in qa.config.
+# --------------------------------------------------------------------------
+
+
+class ProjectConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str
+    language: str = "python"  # name of the language adapter
+
+
+class TestsConfig(BaseModel):
+    __test__ = False
+    model_config = ConfigDict(extra="forbid")
+
+    command: list[str] | None = None  # replaces the adapter's default test command
+    rerun_failed: int = 2  # how many more times a failed test is run alone
+    timeout_s: int = 1800
+
+
+class ScannersConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: list[str] = Field(default_factory=lambda: ["opengrep", "osv-scanner", "betterleaks"])
+    timeout_s: int = 900
+    # Replace the default command of a scanner. Placeholders: {src} and {out}.
+    commands: dict[str, list[str]] = Field(default_factory=dict)
+
+
+class SandboxConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    # "podman": rootless container, no network. "none": run on the host.
+    # There is no automatic fallback from "podman" to "none".
+    backend: Literal["podman", "none"] = "podman"
+    image: str | None = None  # container image that already holds the test tools
+    gvisor: Literal["auto", "on", "off"] = "auto"
+    memory: str = "2g"
+    cpus: float = 2.0
+    pids_limit: int = 512
+
+
+class QaConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    project: ProjectConfig
+    tests: TestsConfig = Field(default_factory=TestsConfig)
+    scanners: ScannersConfig = Field(default_factory=ScannersConfig)
+    sandbox: SandboxConfig = Field(default_factory=SandboxConfig)
