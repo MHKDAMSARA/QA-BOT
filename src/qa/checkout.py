@@ -147,3 +147,31 @@ def clean_checkout(repo_dir: Path, commit: str, dest_dir: Path) -> str:
     _prepare_dest(repo_dir, dest_dir)
     _export(repo_dir, sha, dest_dir)
     return sha
+
+
+def is_commit_id(text: str) -> bool:
+    """True for a full commit ID: 40 or 64 small hex characters."""
+    return _SHA.fullmatch(text) is not None
+
+
+def git_read(repo_dir: Path, args: list[str]) -> str | None:
+    """Run one git command that only reads, and return what it printed.
+
+    None: git is missing, did not answer in time, or reported an error.
+    The caller passes fixed arguments and full commit IDs, never free
+    text. What git prints (file names, commit messages) is untrusted text.
+    """
+    try:
+        done = subprocess.run(
+            ["git", "-C", str(repo_dir), *args],
+            env=_git_env(),
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            encoding="utf-8",
+            errors="replace",  # a commit message can hold any bytes
+            timeout=GIT_TIMEOUT_S,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return done.stdout if done.returncode == 0 else None

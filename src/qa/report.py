@@ -168,6 +168,11 @@ def _item_name(finding: StoredFinding) -> str:
     return "finding"
 
 
+# The review list and "qa ask" use the same words, so the rule
+# ("bug" only with proof) is written in one place only.
+item_name = _item_name
+
+
 def _finding_line(finding: StoredFinding) -> Line:
     name = _item_name(finding)
     line: Line = [f"{name[0].upper()}{name[1:]} ({PROOF_WORDS[finding.proof_level]})"]

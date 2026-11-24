@@ -305,3 +305,31 @@ class QaConfig(BaseModel):
     tests: TestsConfig = Field(default_factory=TestsConfig)
     scanners: ScannersConfig = Field(default_factory=ScannersConfig)
     sandbox: SandboxConfig = Field(default_factory=SandboxConfig)
+
+
+# --------------------------------------------------------------------------
+# Review list and run history (Phase 2)
+# --------------------------------------------------------------------------
+
+
+class ReviewChoice(StrEnum):
+    """What you decide about one finding in the review list."""
+
+    ACCEPT = "accept"  # yes, this is real
+    REJECT = "reject"  # no, with a reason from a fixed list
+    LATER = "later"  # not now: the item goes to the end of the list
+
+
+class ReviewDecision(BaseModel):
+    fingerprint: str
+    decision: ReviewChoice
+    reason: str = ""  # for REJECT: one of the fixed reasons
+    decided_at: str = ""
+
+
+class FlakyTest(BaseModel):
+    """How often one test was flaky in the runs that were looked at."""
+
+    test_id: str
+    times_flaky: int
+    last_run_id: int  # the newest run in which it was flaky

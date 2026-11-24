@@ -7,12 +7,15 @@ and their order are fixed here:
  2. clean copy of the commit (tracked files only)
  3. sandbox self-checks
  4. start the run in the store
- 5. scanners (secret scanners first)
+ 5. scanners (secret scanners first), then update the code index
  6. tests
  7. run every failed test again alone
  8. mask secrets in every text
  9. store results, coverage, findings and "not tested" entries
 10. finish the run and write the reports
+
+The code index (stage 5) is an extra. If it cannot be made, the run goes
+on and the report says so under "not tested".
 
 Every stage writes one or more lines to the audit log. The audit log gets
 no command output: only the program name, exit code, duration and
@@ -36,6 +39,7 @@ from qa.adapters.base import LanguageAdapter, TestRunOutput
 from qa.checkout import CheckoutError, clean_checkout
 from qa.config import ConfigError, load_config
 from qa.fingerprint import flaky_test_fingerprint, test_failure_fingerprint
+from qa.index import index_file, update_index
 from qa.models import (
     Finding,
     FindingKind,
@@ -72,6 +76,7 @@ SELF_CHECK_SKIPPED = (
     'The sandbox backend is "none". Commands run on this machine, so the sandbox could not be checked.'
 )
 RERUN_AREA = "rerun"
+INDEX_AREA = "code index"
 
 # A tool can cut a long text: "abcdef...uvwxyz", or it stops in the middle.
 # Then only a part of a secret is left, and the normal mask does not see it.
@@ -129,6 +134,7 @@ class _Context:
     work_dir: Path
     out_dir: Path
     run_id: int
+    index_path: Path | None = None  # None: this run keeps no code index
 
 
 @dataclass
@@ -334,6 +340,28 @@ def _scan(ctx: _Context) -> list[ScanOutput]:
     return outputs
 
 
+def _update_code_index(ctx: _Context, mask: RunMask) -> list[NotTested]:
+    """Bring the code index to the commit of this run.
+
+    This runs before the tests, so a file that a test writes into the
+    clean copy is never indexed. Every text is masked before it is stored.
+    The index is an extra: an error here does not end the run.
+    """
+    if ctx.index_path is None:
+        return []
+    project = ctx.config.project.name
+    sha = ctx.store.get_run(ctx.run_id).commit_sha
+    try:
+        stats = update_index(ctx.index_path, project, sha, ctx.work_dir, mask.mask if len(mask) else None)
+    except Exception as exc:  # noqa: BLE001 - the test results matter more than the index
+        name = type(exc).__name__
+        ctx.store.audit(ACTOR, "run.index", {"run_id": ctx.run_id, "updated": False, "error": name})
+        reason = f'The code index could not be updated ({name}). "qa ask code" does not work for this run.'
+        return [NotTested(area=INDEX_AREA, reason=reason)]
+    ctx.store.audit(ACTOR, "run.index", {"run_id": ctx.run_id, "updated": True, **stats.model_dump()})
+    return []
+
+
 def _run_tests(ctx: _Context) -> TestRunOutput:
     output = ctx.adapter.run_tests(ctx.work_dir, ctx.runner, ctx.out_dir, ctx.config.tests)
     detail = {"run_id": ctx.run_id, "results": len(output.results), **_command_detail(output.command)}
@@ -516,6 +544,7 @@ def _collect_and_report(
     outputs = _scan(ctx)  # stage 5
     mask = RunMask(collect_secret_strings(outputs))  # kept in memory only
     run_secrets.mask = mask
+    index_notes = _update_code_index(ctx, mask)
 
     test_out = _run_tests(ctx)  # stage 6
     times = max(0, ctx.config.tests.rerun_failed)
@@ -531,6 +560,7 @@ def _collect_and_report(
     not_tested = [
         *not_tested,
         *(item for output in outputs for item in output.not_tested),
+        *index_notes,
         *test_out.not_tested,
         *_rerun_note(tests.unrun_reasons),
     ]
@@ -580,7 +610,8 @@ def _run(
     detail = {"run_id": run_id, "commit": sha, "trigger": trigger, "sandbox": runner.level.value}
     store.audit(ACTOR, "run.start", detail)
 
-    ctx = _Context(store, parts, config, runner, adapter, work_dir, out_dir, run_id)
+    index_path = index_file(paths.index.resolve(), config.project.name)
+    ctx = _Context(store, parts, config, runner, adapter, work_dir, out_dir, run_id, index_path)
     run_secrets = _Secrets()
     try:
         return _collect_and_report(ctx, run_secrets, not_tested, paths.reports)

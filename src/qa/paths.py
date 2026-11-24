@@ -8,6 +8,7 @@ Everything it produces goes under one home directory:
     ├── work/           clean copies of commits, one folder per run
     ├── out/            raw tool output of each run
     ├── reports/        Markdown and HTML reports
+    ├── index/          the code index, one file per project (can be made again)
     └── queue/          "run commit X" notes written by the git hook
 """
 
@@ -49,9 +50,13 @@ class QaPaths:
     def queue(self) -> Path:
         return self.home / "queue"
 
+    @property
+    def index(self) -> Path:
+        return self.home / "index"
+
     def ensure(self) -> "QaPaths":
         """Create the directories. Only the owner may read them (mode 700)."""
-        for d in (self.home, self.work, self.out, self.reports, self.queue):
+        for d in (self.home, self.work, self.out, self.reports, self.queue, self.index):
             d.mkdir(parents=True, exist_ok=True)
             try:
                 d.chmod(0o700)

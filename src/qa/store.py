@@ -35,12 +35,15 @@ from qa.models import (
     CoverageFile,
     Finding,
     FindingKind,
+    FlakyTest,
     Job,
     JobNeeds,
     JobStatus,
     NotTested,
     Profile,
     ProofLevel,
+    ReviewChoice,
+    ReviewDecision,
     RunCounts,
     RunInfo,
     RunReport,
@@ -214,6 +217,18 @@ WHERE rf.run_id = ?
 """
 
 
+# A "green" run: tests ran, their results are complete, and no test failed.
+# A flaky test does not make a run red: it passed when it was run again.
+# Only fixed values from this tool are put into this text.
+_GREEN_RUN = (
+    f" r.status = '{RunStatus.FINISHED.value}'"
+    " AND EXISTS (SELECT 1 FROM test_results AS t WHERE t.run_id = r.id)"
+    " AND NOT EXISTS (SELECT 1 FROM test_results AS t WHERE t.run_id = r.id"
+    f" AND t.outcome IN ('{TestOutcome.FAILED.value}', '{TestOutcome.ERROR.value}'))"
+    " AND NOT EXISTS (SELECT 1 FROM not_tested AS n WHERE n.run_id = r.id AND n.area = 'tests')"
+)
+
+
 class StoreError(RuntimeError):
     """The store file is missing, damaged, or from a newer tool version."""
 
@@ -328,6 +343,17 @@ def _stored_finding(row: sqlite3.Row, *, is_new: bool) -> StoredFinding:
         is_new=is_new,
         first_run_id=row["first_run_id"],
         last_run_id=row["last_run_id"],
+    )
+
+
+def _test_result(row: sqlite3.Row) -> TestResult:
+    return TestResult(
+        test_id=row["test_id"],
+        outcome=row["outcome"],
+        duration_s=row["duration_s"],
+        message=row["message"],
+        exception_type=row["exception_type"],
+        top_frame=row["top_frame"],
     )
 
 
@@ -791,6 +817,116 @@ class Store:
             (run_id,),
         ).fetchall()
         return [NotTested(area=row["area"], reason=row["reason"]) for row in rows]
+
+    # -------------------------------------------------------------- history
+
+    def runs_of_project(self, project: str, limit: int = 20) -> list[RunInfo]:
+        """The newest FINISHED runs of the project, newest first."""
+        rows = self._conn.execute(
+            "SELECT * FROM runs WHERE project = ? AND status = ? ORDER BY id DESC LIMIT ?",
+            (project, RunStatus.FINISHED.value, max(0, limit)),
+        ).fetchall()
+        return [_run_info(row) for row in rows]
+
+    def not_tested_for_run(self, run_id: int) -> list[NotTested]:
+        """The "not tested, and why" entries of the run, in the order they were stored."""
+        self.get_run(run_id)
+        return self._not_tested(run_id)
+
+    def coverage_for_run(self, run_id: int) -> list[CoverageFile]:
+        """Coverage per file of the run, ordered by path."""
+        self.get_run(run_id)
+        rows = self._conn.execute(
+            "SELECT path, lines_valid, lines_covered FROM coverage_files WHERE run_id = ? ORDER BY path",
+            (run_id,),
+        ).fetchall()
+        return [
+            CoverageFile(path=row["path"], lines_valid=row["lines_valid"], lines_covered=row["lines_covered"])
+            for row in rows
+        ]
+
+    def test_history(self, project: str, test_id: str, limit: int = 10) -> list[tuple[RunInfo, TestResult]]:
+        """The results of one test in the newest FINISHED runs that have it, newest first."""
+        rows = self._conn.execute(
+            "SELECT r.*, t.test_id, t.outcome, t.duration_s, t.message, t.exception_type, t.top_frame"
+            " FROM test_results AS t JOIN runs AS r ON r.id = t.run_id"
+            " WHERE r.project = ? AND r.status = ? AND t.test_id = ?"
+            " ORDER BY r.id DESC LIMIT ?",
+            (project, RunStatus.FINISHED.value, test_id, max(0, limit)),
+        ).fetchall()
+        return [(_run_info(row), _test_result(row)) for row in rows]
+
+    def flaky_tests(self, project: str, runs: int = 20) -> list[FlakyTest]:
+        """Tests that were flaky in the newest ``runs`` FINISHED runs of the
+        project. The test that was flaky most often comes first."""
+        rows = self._conn.execute(
+            "SELECT t.test_id AS test_id, COUNT(*) AS n, MAX(t.run_id) AS last_run"
+            " FROM test_results AS t"
+            " WHERE t.outcome = ? AND t.run_id IN ("
+            "   SELECT id FROM runs WHERE project = ? AND status = ? ORDER BY id DESC LIMIT ?)"
+            " GROUP BY t.test_id ORDER BY n DESC, t.test_id",
+            (TestOutcome.FLAKY.value, project, RunStatus.FINISHED.value, max(0, runs)),
+        ).fetchall()
+        return [FlakyTest(test_id=row["test_id"], times_flaky=row["n"], last_run_id=row["last_run"]) for row in rows]
+
+    def is_green(self, run_id: int) -> bool:
+        """True if the run is finished, its tests ran fully, and none failed."""
+        self.get_run(run_id)
+        row = self._conn.execute("SELECT 1 FROM runs AS r WHERE r.id = ? AND" + _GREEN_RUN, (run_id,)).fetchone()
+        return row is not None
+
+    def last_green_run(self, run_id: int) -> RunInfo | None:
+        """The newest green run of the same project with a lower ID, or None."""
+        run = self.get_run(run_id)
+        row = self._conn.execute(
+            "SELECT r.* FROM runs AS r WHERE r.project = ? AND r.id < ? AND" + _GREEN_RUN + " ORDER BY r.id DESC LIMIT 1",
+            (run.project, run_id),
+        ).fetchone()
+        return None if row is None else _run_info(row)
+
+    # --------------------------------------------------------------- review
+
+    def add_review_decision(
+        self, project: str, fingerprint: str, decision: ReviewChoice, reason: str = ""
+    ) -> int:
+        """Store one decision about a finding. Returns the ID of the decision.
+
+        Older decisions are kept: the newest one counts. A decision never
+        deletes or hides the finding itself. Raises ``KeyError`` if the
+        project has no such finding.
+        """
+        decision = ReviewChoice(decision)
+        with self._write():
+            known = self._conn.execute(
+                "SELECT 1 FROM findings WHERE project = ? AND fingerprint = ?",
+                (project, fingerprint),
+            ).fetchone()
+            if known is None:
+                raise KeyError(f"project {project} has no finding {fingerprint}")
+            cursor = self._conn.execute(
+                "INSERT INTO review_decisions (project, fingerprint, decision, reason, decided_at)"
+                " VALUES (?, ?, ?, ?, ?)",
+                (project, fingerprint, decision.value, reason, _now()),
+            )
+            return _new_id(cursor)
+
+    def review_decisions(self, project: str) -> dict[str, ReviewDecision]:
+        """The newest decision for each finding of the project. Key: fingerprint."""
+        rows = self._conn.execute(
+            "SELECT d.fingerprint, d.decision, d.reason, d.decided_at FROM review_decisions AS d"
+            " WHERE d.project = ? AND d.id = ("
+            "   SELECT MAX(id) FROM review_decisions WHERE project = d.project AND fingerprint = d.fingerprint)",
+            (project,),
+        ).fetchall()
+        return {
+            row["fingerprint"]: ReviewDecision(
+                fingerprint=row["fingerprint"],
+                decision=row["decision"],
+                reason=row["reason"],
+                decided_at=row["decided_at"],
+            )
+            for row in rows
+        }
 
     # ----------------------------------------------------------------- jobs
 
