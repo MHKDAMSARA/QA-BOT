@@ -73,6 +73,7 @@ KIND_TITLES: dict[FindingKind, str] = {
     FindingKind.SECRET: "Secret findings",
     FindingKind.API: "API findings",
     FindingKind.MUTANT: "Gaps in the tests",
+    FindingKind.WEB: "Website findings",
 }
 
 
@@ -195,7 +196,7 @@ def _finding_line(finding: StoredFinding) -> Line:
         line += [" Message: ", Data(finding.message)]
     # The evidence of an API finding is the request and the answer. The tool
     # wrote it itself, with test values shown by name only, so it is printed.
-    if finding.kind == FindingKind.API and finding.snippet:
+    if finding.kind in (FindingKind.API, FindingKind.WEB) and finding.snippet:
         line += [" Evidence: ", Data(evidence_line(finding.snippet))]
     # A gap in the tests shows the line of your code where the change was made.
     if finding.kind == FindingKind.MUTANT and finding.snippet:

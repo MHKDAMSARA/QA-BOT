@@ -45,6 +45,7 @@ class FindingKind(StrEnum):
     SECRET = "secret"  # a secret (key, password) found in the code
     API = "api"  # an answer of the test system that is wrong (API tests)
     MUTANT = "mutant"  # a small change in the code that no test notices: a gap in the tests
+    WEB = "web"  # a problem of a page of your website (website check)
 
 
 class Severity(StrEnum):
@@ -359,6 +360,24 @@ class ApiConfig(BaseModel):
     headers: dict[str, str] = Field(default_factory=dict)
 
 
+class WebConfig(BaseModel):
+    """The website check: pages, links and safety headers of your own site. Off by default.
+
+    WHERE the site is comes from the scope file, like for the API tests.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = False
+    pages: list[str] = Field(default_factory=lambda: ["/"])  # where the walk starts
+    max_pages: int = Field(default=30, ge=1, le=500)
+    # The command that starts the test copy of the site. Not set: it is already running.
+    start: list[str] | None = None
+    start_timeout_s: int = Field(default=60, ge=1, le=600)
+    request_timeout_s: float = Field(default=10.0, gt=0, le=300)
+    slow_s: float = Field(default=3.0, gt=0, le=300)
+
+
 class MutationConfig(BaseModel):
     """The mutation step (PLAN.md, section 7, Phase 5). Off by default.
 
@@ -396,6 +415,7 @@ class QaConfig(BaseModel):
     notify: NotifyConfig = Field(default_factory=NotifyConfig)
     api: ApiConfig = Field(default_factory=ApiConfig)
     mutation: MutationConfig = Field(default_factory=MutationConfig)
+    web: WebConfig = Field(default_factory=WebConfig)
 
 
 # --------------------------------------------------------------------------

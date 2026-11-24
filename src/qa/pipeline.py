@@ -69,6 +69,7 @@ from qa.sandbox import make_runner
 from qa.scanners import ScanOutput, collect_secret_strings, run_all
 from qa.scope import scope_file
 from qa.selfcheck import SelfCheckResult, run_self_checks
+from qa.webcheck import WebStage, run_web_stage
 from qa.store import Store, StoreError
 
 ACTOR = "qa"
@@ -513,6 +514,16 @@ def _api_tests(ctx: _Context) -> ApiStage:
     return stage
 
 
+def _web_check(ctx: _Context) -> WebStage:
+    """The website check, if qa.toml turns it on. When it is off, older website findings stay known."""
+    config = ctx.config.web
+    if not config.enabled or ctx.scope_path is None:
+        return WebStage(incomplete=True)
+    stage = run_web_stage(config, ctx.scope_path, ctx.work_dir, ctx.out_dir, ctx.runner.level, os.environ)
+    ctx.store.audit(ACTOR, "run.web", {"run_id": ctx.run_id, **stage.detail, "incomplete": stage.incomplete})
+    return stage
+
+
 def _mutation(ctx: _Context, tests: _TestPart, tests_incomplete: bool) -> MutationStage:
     """Stage 7c: the mutation step, if qa.toml turns it on (by default only in a nightly run)."""
     config = ctx.config.mutation
@@ -552,6 +563,7 @@ def _carried(
     tests_incomplete: bool,
     api_incomplete: bool = False,
     mutation: MutationStage | None = None,
+    web_incomplete: bool = False,
 ) -> list[Finding]:
     """Older findings that must stay known in this run.
 
@@ -573,6 +585,8 @@ def _carried(
             keep = tests_incomplete
         elif old.kind is FindingKind.API:
             keep = api_incomplete
+        elif old.kind is FindingKind.WEB:
+            keep = web_incomplete
         elif old.kind is FindingKind.MUTANT:
             # A gap stays known until its change was tried again. It is gone
             # when the step listed the changes and this one is not possible
@@ -633,6 +647,7 @@ def _collect_and_report(
     ctx.store.audit(ACTOR, "run.rerun", {"run_id": ctx.run_id, "tests": len(reruns), "times": times, **by_verdict})
 
     api = _api_tests(ctx)  # stage 7b
+    web = _web_check(ctx)  # the website check, if qa.toml turns it on
     tests_incomplete = any(item.area == "tests" for item in test_out.not_tested)
     mutation = _mutation(ctx, tests, tests_incomplete)  # stage 7c
 
@@ -640,7 +655,7 @@ def _collect_and_report(
     findings = (
         [_mask_finding(mask, f) for output in outputs for f in output.findings]
         + tests.findings
-        + [_mask_finding(mask, f) for f in [*api.findings, *mutation.findings]]
+        + [_mask_finding(mask, f) for f in [*api.findings, *web.findings, *mutation.findings]]
     )
     not_tested = [
         *not_tested,
@@ -649,12 +664,13 @@ def _collect_and_report(
         *test_out.not_tested,
         *_rerun_note(tests.unrun_reasons),
         *api.not_tested,
+        *web.not_tested,
         *mutation.not_tested,
     ]
     not_tested = [_mask_not_tested(mask, item) for item in not_tested]
     ctx.store.audit(ACTOR, "run.mask", {"run_id": ctx.run_id, "secret_strings": len(mask)})
 
-    carried = _carried(ctx, findings, outputs, tests_incomplete, api.incomplete, mutation)
+    carried = _carried(ctx, findings, outputs, tests_incomplete, api.incomplete, mutation, web.incomplete)
     _store_all(ctx, tests, test_out, findings, carried, not_tested)  # stage 9
 
     ctx.store.finish_run(ctx.run_id, RunStatus.FINISHED)  # stage 10

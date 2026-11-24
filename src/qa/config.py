@@ -191,6 +191,25 @@ minutes = 20
 max_mutants = 50
 # Only files whose path starts with one of these. Default: every file that the tests run.
 paths = []
+
+[web]
+# The website check: it walks the pages of your OWN site (a test copy), follows
+# the links that stay on the site, and reports pages with an error, slow pages,
+# missing safety headers and weak cookies. It only reads pages (GET).
+# Where the site is comes from the scope file ("qa scope init").
+enabled = false
+# The pages where the walk starts.
+pages = ["/"]
+# How many pages are asked at most.
+max_pages = 30
+# The command that starts the test copy of the site. Default: not set, it is already running.
+# start = ["python", "-m", "mysite", "--port", "8000"]
+# How long the tool waits for the start, in seconds.
+start_timeout_s = 60
+# Time limit for one page, in seconds.
+request_timeout_s = 10.0
+# A page that is slower than this (in seconds) is a finding.
+slow_s = 3.0
 """
 
 

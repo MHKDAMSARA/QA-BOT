@@ -512,6 +512,33 @@ report says so. A kept value is hidden in the report like a password.
 - A login with a token in the JSON answer works (see above). A login
   that works with cookies is not there yet.
 
+## The website check
+
+The tool can walk the pages of your own website. It needs no model and
+no browser. It asks for a page, follows the links that stay on the
+site, and reports:
+
+- a page that answers with an error, and which page links to it,
+- a page that gives no answer or is slow,
+- safety headers that the site does not send, with what each is for,
+- a cookie that a script or another site can use.
+
+Where the site is comes from your scope file, like for the API tests
+(`qa scope init`). Then turn it on in `qa.toml`:
+
+```toml
+[web]
+enabled = true
+pages = ["/"]
+```
+
+Add `start = [...]` when the tool must start a test copy of the site
+first. The check only reads pages (GET). It never sends a form, never
+logs in, never follows a link to another site, and asks 30 pages at
+most (`max_pages`). A broken page is asked two more times; only then
+the report calls it a bug with proof. Pages behind a login and pages
+that only a script builds in the browser are not seen.
+
 ## The mutation step: find gaps in your tests
 
 Coverage says which lines your tests RUN. It does not say that a test
