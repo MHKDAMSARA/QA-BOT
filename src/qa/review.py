@@ -192,6 +192,9 @@ def describe(finding: StoredFinding) -> list[str]:
     # An API finding shows its evidence: the request and the start of the answer.
     if finding.kind is FindingKind.API and finding.snippet:
         lines.append("Evidence: " + one_line(evidence_line(finding.snippet), 500))
+    # A gap in the tests shows the line of your code where the change was made.
+    if finding.kind is FindingKind.MUTANT and finding.snippet:
+        lines.append("Code: " + one_line(evidence_line(finding.snippet), 300))
     return lines
 
 

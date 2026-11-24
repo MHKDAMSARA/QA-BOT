@@ -64,6 +64,16 @@ def flaky_test_fingerprint(test_id: str) -> str:
     return _digest("flaky", test_id.strip())
 
 
+def mutant_fingerprint(path: str, function: str, operator: str, before: str, after: str, occurrence: int) -> str:
+    """ID for a gap in the tests: which change, in which function of which file.
+
+    ``occurrence`` separates two equal changes in the same function
+    (0 = first). No line number: the ID stays the same when lines are
+    added above.
+    """
+    return _digest("mutant", _norm_path(path), function.strip(), operator, before, after, str(occurrence))
+
+
 def api_finding_fingerprint(check: str, method: str, path: str, example: str = "") -> str:
     """ID for a finding of the API tests: which check, which operation, which example.
 

@@ -72,6 +72,7 @@ KIND_TITLES: dict[FindingKind, str] = {
     FindingKind.DEPENDENCY: "Dependency findings",
     FindingKind.SECRET: "Secret findings",
     FindingKind.API: "API findings",
+    FindingKind.MUTANT: "Gaps in the tests",
 }
 
 
@@ -152,6 +153,9 @@ def _is_unsafe_char(ch: str) -> bool:
 
 def _item_name(finding: StoredFinding) -> str:
     """The noun for one item. "bug" only from proof level reproduced upward."""
+    if finding.kind == FindingKind.MUTANT:
+        # A change that no test notices is a gap in the tests. It is never called a bug of the product.
+        return "gap in the tests"
     if finding.proof_level == ProofLevel.CONFIRMED:
         return "bug"
     if finding.proof_level == ProofLevel.REPRODUCED:
@@ -193,6 +197,9 @@ def _finding_line(finding: StoredFinding) -> Line:
     # wrote it itself, with test values shown by name only, so it is printed.
     if finding.kind == FindingKind.API and finding.snippet:
         line += [" Evidence: ", Data(evidence_line(finding.snippet))]
+    # A gap in the tests shows the line of your code where the change was made.
+    if finding.kind == FindingKind.MUTANT and finding.snippet:
+        line += [" Code: ", Data(evidence_line(finding.snippet))]
     return line
 
 

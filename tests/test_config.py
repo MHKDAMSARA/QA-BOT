@@ -15,6 +15,7 @@ from qa.config import (
 from qa.models import (
     ApiConfig,
     LlmConfig,
+    MutationConfig,
     NotifyConfig,
     ProjectConfig,
     QaConfig,
@@ -131,7 +132,8 @@ def test_template_loads_and_shows_the_real_defaults(tmp_path: Path) -> None:
 
 def test_template_shows_every_option() -> None:
     text = default_config_text("shop")
-    for model in (ProjectConfig, TestsConfig, ScannersConfig, SandboxConfig, LlmConfig, NotifyConfig, ApiConfig):
+    models = (ProjectConfig, TestsConfig, ScannersConfig, SandboxConfig, LlmConfig, NotifyConfig, ApiConfig, MutationConfig)
+    for model in models:
         for field in model.model_fields:
             assert f"{field} = " in text or f"[scanners.{field}]" in text, field
 

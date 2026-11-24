@@ -57,7 +57,8 @@ from qa.safe_text import one_line
 from qa.store import Store, StoreError
 
 DEFAULT_PORT = 8765
-MAX_BODY_BYTES = 64 * 1024
+MAX_BODY_BYTES = 64 * 1024  # a bigger form is refused
+MAX_DRAIN_BYTES = 1024 * 1024  # a body up to this size is read before it is refused
 MAX_FIELDS = 30
 RUNS_SHOWN = 10
 REVIEW_SHOWN = 20
@@ -465,12 +466,19 @@ def _handler(hub: Hub) -> type[BaseHTTPRequestHandler]:
                 length = int(self.headers.get("Content-Length", "0"))
             except ValueError:
                 return None
-            if kind != "application/x-www-form-urlencoded" or not 0 <= length <= MAX_BODY_BYTES:
+            if not 0 <= length <= MAX_DRAIN_BYTES:
+                return None
+            # A body that will be refused is still read first. If the hub closed
+            # the connection in the middle of it, the browser would show a
+            # network error and not the answer.
+            try:
+                raw = self.rfile.read(length)
+            except OSError:
+                return None
+            if kind != "application/x-www-form-urlencoded" or length > MAX_BODY_BYTES:
                 return None
             try:
-                fields = parse_qs(
-                    self.rfile.read(length).decode("utf-8"), keep_blank_values=True, max_num_fields=MAX_FIELDS
-                )
+                fields = parse_qs(raw.decode("utf-8"), keep_blank_values=True, max_num_fields=MAX_FIELDS)
             except (ValueError, UnicodeDecodeError):
                 return None
             return {name: values[-1] for name, values in fields.items()}

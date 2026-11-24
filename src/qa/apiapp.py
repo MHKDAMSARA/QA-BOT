@@ -42,6 +42,7 @@ def app_env(environ: Mapping[str, str]) -> dict[str, str]:
     if IS_WINDOWS:
         env.update({name: environ[name] for name in _WINDOWS_ENV if name in environ})
     env.update({name: value for name, value in environ.items() if name.startswith(ENV_PREFIX) and "\0" not in value})
+    env["PYTHONDONTWRITEBYTECODE"] = "1"  # a Python app leaves no __pycache__ in the clean copy
     return env
 
 

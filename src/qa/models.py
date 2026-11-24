@@ -44,6 +44,7 @@ class FindingKind(StrEnum):
     DEPENDENCY = "dependency"  # known vulnerability in a dependency
     SECRET = "secret"  # a secret (key, password) found in the code
     API = "api"  # an answer of the test system that is wrong (API tests)
+    MUTANT = "mutant"  # a small change in the code that no test notices: a gap in the tests
 
 
 class Severity(StrEnum):
@@ -358,6 +359,23 @@ class ApiConfig(BaseModel):
     headers: dict[str, str] = Field(default_factory=dict)
 
 
+class MutationConfig(BaseModel):
+    """The mutation step (PLAN.md, section 7, Phase 5). Off by default.
+
+    It makes one small change to your code, runs the tests, and looks if a
+    test notices. No model is used. It is slow, so it has a time limit.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = False
+    nightly_only: bool = True  # only in a run that the nightly timer started
+    minutes: int = Field(default=20, ge=1, le=600)  # the time limit of the step in one run
+    max_mutants: int = Field(default=50, ge=1, le=5000)  # how many changes are tried in one run at most
+    # Only files whose path starts with one of these. Empty: every file that the tests run.
+    paths: list[str] = Field(default_factory=list)
+
+
 class NotifyConfig(BaseModel):
     """A push message when a queued or nightly run ends. Off until an address is set."""
 
@@ -377,6 +395,7 @@ class QaConfig(BaseModel):
     llm: LlmConfig = Field(default_factory=LlmConfig)
     notify: NotifyConfig = Field(default_factory=NotifyConfig)
     api: ApiConfig = Field(default_factory=ApiConfig)
+    mutation: MutationConfig = Field(default_factory=MutationConfig)
 
 
 # --------------------------------------------------------------------------

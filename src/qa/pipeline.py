@@ -11,6 +11,7 @@ and their order are fixed here:
  6. tests
  7. run every failed test again alone
  7b. API tests against the test copy of the app, if qa.toml turns them on
+ 7c. the mutation step (small changes that the tests must notice), if qa.toml turns it on
  8. mask secrets in every text
  9. store results, coverage, findings and "not tested" entries
 10. finish the run and write the reports
@@ -38,12 +39,14 @@ from typing import Any
 from qa import __version__
 from qa.adapters import get_adapter
 from qa.adapters.base import LanguageAdapter, TestRunOutput
+from qa.adapters.python_pytest import COVERAGE_XML_FILE
 from qa.apistage import AREA as API_AREA
 from qa.apistage import ApiStage, run_api_stage
 from qa.checkout import CheckoutError, clean_checkout
 from qa.config import ConfigError, load_config
 from qa.fingerprint import flaky_test_fingerprint, test_failure_fingerprint
 from qa.index import index_file, update_index
+from qa.mutation import MutationStage, run_mutation_stage
 from qa.models import (
     Finding,
     FindingKind,
@@ -141,6 +144,7 @@ class _Context:
     run_id: int
     index_path: Path | None = None  # None: this run keeps no code index
     scope_path: Path | None = None  # your scope file for the API tests. None: no API tests
+    trigger: str = "manual"  # what started the run
 
 
 @dataclass
@@ -509,12 +513,45 @@ def _api_tests(ctx: _Context) -> ApiStage:
     return stage
 
 
+def _mutation(ctx: _Context, tests: _TestPart, tests_incomplete: bool) -> MutationStage:
+    """Stage 7c: the mutation step, if qa.toml turns it on (by default only in a nightly run)."""
+    config = ctx.config.mutation
+    if not config.enabled or (config.nightly_only and ctx.trigger != "nightly"):
+        return MutationStage()  # nothing was tried: the gaps of the run before stay known
+    green = (
+        not tests_incomplete
+        and bool(tests.results)
+        and all(result.outcome in (TestOutcome.PASSED, TestOutcome.SKIPPED) for result in tests.results)
+    )
+    previous = ctx.store.previous_run(ctx.run_id)
+    known = (
+        [f.fingerprint for f in ctx.store.findings_for_run(previous.id) if f.kind is FindingKind.MUTANT]
+        if previous is not None
+        else []
+    )
+    stage = run_mutation_stage(
+        config,
+        ctx.config.tests,
+        ctx.config.project.language,
+        ctx.runner,
+        ctx.work_dir,
+        ctx.out_dir,
+        ctx.out_dir / COVERAGE_XML_FILE,
+        green,
+        seed=str(ctx.run_id),
+        known=known,
+    )
+    ctx.store.audit(ACTOR, "run.mutation", {"run_id": ctx.run_id, **stage.detail})
+    return stage
+
+
 def _carried(
     ctx: _Context,
     findings: Sequence[Finding],
     outputs: Sequence[ScanOutput],
     tests_incomplete: bool,
     api_incomplete: bool = False,
+    mutation: MutationStage | None = None,
 ) -> list[Finding]:
     """Older findings that must stay known in this run.
 
@@ -536,6 +573,13 @@ def _carried(
             keep = tests_incomplete
         elif old.kind is FindingKind.API:
             keep = api_incomplete
+        elif old.kind is FindingKind.MUTANT:
+            # A gap stays known until its change was tried again. It is gone
+            # when the step listed the changes and this one is not possible
+            # any more (the code changed).
+            tried = mutation.tried if mutation is not None else set()
+            possible = mutation.possible if mutation is not None else None
+            keep = old.fingerprint not in tried and (possible is None or old.fingerprint in possible)
         else:
             keep = old.tool in failed_scanners
         if keep and old.fingerprint not in seen:
@@ -589,12 +633,14 @@ def _collect_and_report(
     ctx.store.audit(ACTOR, "run.rerun", {"run_id": ctx.run_id, "tests": len(reruns), "times": times, **by_verdict})
 
     api = _api_tests(ctx)  # stage 7b
+    tests_incomplete = any(item.area == "tests" for item in test_out.not_tested)
+    mutation = _mutation(ctx, tests, tests_incomplete)  # stage 7c
 
     # Stage 8: nothing below this line holds an unmasked text.
     findings = (
         [_mask_finding(mask, f) for output in outputs for f in output.findings]
         + tests.findings
-        + [_mask_finding(mask, f) for f in api.findings]
+        + [_mask_finding(mask, f) for f in [*api.findings, *mutation.findings]]
     )
     not_tested = [
         *not_tested,
@@ -603,12 +649,12 @@ def _collect_and_report(
         *test_out.not_tested,
         *_rerun_note(tests.unrun_reasons),
         *api.not_tested,
+        *mutation.not_tested,
     ]
     not_tested = [_mask_not_tested(mask, item) for item in not_tested]
     ctx.store.audit(ACTOR, "run.mask", {"run_id": ctx.run_id, "secret_strings": len(mask)})
 
-    tests_incomplete = any(item.area == "tests" for item in test_out.not_tested)
-    carried = _carried(ctx, findings, outputs, tests_incomplete, api.incomplete)
+    carried = _carried(ctx, findings, outputs, tests_incomplete, api.incomplete, mutation)
     _store_all(ctx, tests, test_out, findings, carried, not_tested)  # stage 9
 
     ctx.store.finish_run(ctx.run_id, RunStatus.FINISHED)  # stage 10
@@ -652,7 +698,7 @@ def _run(
 
     index_path = index_file(paths.index.resolve(), config.project.name)
     scope_path = scope_file(paths.scopes.resolve(), config.project.name)
-    ctx = _Context(store, parts, config, runner, adapter, work_dir, out_dir, run_id, index_path, scope_path)
+    ctx = _Context(store, parts, config, runner, adapter, work_dir, out_dir, run_id, index_path, scope_path, trigger)
     run_secrets = _Secrets()
     try:
         return _collect_and_report(ctx, run_secrets, not_tested, paths.reports)

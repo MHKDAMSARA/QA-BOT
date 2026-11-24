@@ -146,6 +146,21 @@ def _project_path(file_name: str, sources: list[str], root: Path) -> str | None:
     return inside[0] if inside else None
 
 
+def _project_lines(path: Path, project_dir: Path) -> dict[str, dict[int, bool]]:
+    """Project file -> line number -> was the line run?"""
+    reader = _read(path)
+    root = Path(os.path.realpath(project_dir))
+    merged: dict[str, dict[int, bool]] = {}
+    for file_name, lines in reader.files.items():
+        relative = _project_path(file_name, reader.sources, root)
+        if relative is None:
+            continue  # not a file of this project
+        target = merged.setdefault(relative, {})
+        for number, hit in lines.items():
+            target[number] = target.get(number, False) or hit
+    return merged
+
+
 def parse_coverage_xml(path: Path, project_dir: Path) -> list[CoverageFile]:
     """Read ``path`` and return one entry per project file, sorted by path.
 
@@ -157,17 +172,18 @@ def parse_coverage_xml(path: Path, project_dir: Path) -> list[CoverageFile]:
     Raises ``ValueError`` with a simple message if the file has a DOCTYPE,
     is broken, is not a Cobertura file, or cannot be read.
     """
-    reader = _read(path)
-    root = Path(os.path.realpath(project_dir))
-    merged: dict[str, dict[int, bool]] = {}
-    for file_name, lines in reader.files.items():
-        relative = _project_path(file_name, reader.sources, root)
-        if relative is None:
-            continue  # not a file of this project
-        target = merged.setdefault(relative, {})
-        for number, hit in lines.items():
-            target[number] = target.get(number, False) or hit
     return [
         CoverageFile(path=relative, lines_valid=len(lines), lines_covered=sum(lines.values()))
-        for relative, lines in sorted(merged.items())
+        for relative, lines in sorted(_project_lines(path, project_dir).items())
     ]
+
+
+def covered_lines(path: Path, project_dir: Path) -> dict[str, set[int]]:
+    """Project file -> the numbers of the lines that the tests ran.
+
+    The same checks and the same ``ValueError`` as ``parse_coverage_xml``.
+    """
+    return {
+        relative: {number for number, hit in lines.items() if hit}
+        for relative, lines in _project_lines(path, project_dir).items()
+    }

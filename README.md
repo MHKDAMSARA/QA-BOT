@@ -6,9 +6,10 @@ The tool stores the results in one SQLite file and shows you only what is
 new. The full plan, with all phases and safety rules, is in
 [PLAN.md](PLAN.md). This version has the main part of Phase 1 (the daily
 run), Phase 2 (the code index, the fixed questions and the review list),
-the first part of Phase 3 (API tests against a test copy of your app)
-and a first version of the web hub of Phase 4 (runs, review and
-questions from your phone). All of that needs no model and no GPU. If you have a local model
+the first part of Phase 3 (API tests against a test copy of your app),
+a first version of the web hub of Phase 4 (runs, review and questions
+from your phone) and the first part of Phase 5 (the mutation step,
+which finds gaps in your tests). All of that needs no model and no GPU. If you have a local model
 server (Ollama), a model can also write short summaries, give its idea
 about a finding, and pick the question type for a question in your own
 words. The model is OFF until you turn it on.
@@ -495,6 +496,52 @@ report says so. A kept value is hidden in the report like a password.
 - A login with a token in the JSON answer works (see above). A login
   that works with cookies is not there yet.
 
+## The mutation step: find gaps in your tests
+
+Coverage says which lines your tests RUN. It does not say that a test
+would notice a mistake there. The mutation step finds that out. It
+makes one small change to your code, for example `<` becomes `<=`, runs
+your tests, and looks if a test fails. If all tests still pass, no test
+really checks that place. That is a gap in your tests. No model is used.
+
+Turn it on in `qa.toml` (Python projects with pytest only):
+
+```toml
+[mutation]
+enabled = true
+```
+
+It is slow: every change needs one run of your tests. So by default it
+only works in a run that the nightly timer started
+(`qa work --nightly`), and it has a time limit of 20 minutes and tries
+50 changes at most. The report then says how many changes were tried.
+What was not tried waits for another night.
+
+A gap looks like this in the report and in the review list:
+
+```text
+Gap in the tests (reproduced), severity low: mutant.compare in app/calc.py line 5, tool mutation.
+Message: All tests still pass when `>` became `>=` in the function shipping. So no test checks this.
+Code: if weight > 20:
+```
+
+Write a test for that edge. In the next nightly run the change is tried
+again first, and the gap is gone. A gap is never called a bug: your
+code may be right, only no test proves it.
+
+Good to know:
+
+- Only lines that your tests run are changed. Test files are never
+  changed.
+- The changes are made in the clean copy of the commit, and every
+  changed file is put back. Nothing is written into your project.
+- Some changes cannot be noticed by any test, because the changed code
+  does the same thing. Reject such an item in the review list with the
+  reason `intended`.
+- A changed file is run like your tests. Without the container sandbox
+  that is not isolated. Use the step only for code whose tests touch
+  nothing outside their own folder.
+
 ## The web hub
 
 The hub is a small web page for your phone, tablet or laptop. It has
@@ -676,7 +723,16 @@ the clean copy, because the copy is made with `git archive`.
 - The search is keyword search only. There are no embeddings (the plan
   adds them only if keyword search misses things).
 - `qa review` is a set of commands, not yet a screen that you click through.
-- Everything after Phase 2 of the plan.
+- The test-writing loop of Phase 5 (the model writes unit tests). The
+  plan allows it only on a machine with a strong graphics card and with
+  the gVisor sandbox: code that a model wrote must never run in a
+  weaker sandbox. This machine has neither, so the loop is not built
+  and cannot be switched on. Only the first part of Phase 5 is there:
+  the mutation step.
+- The mutation step uses its own small set of changes. The plan names
+  the tools mutmut and cosmic-ray, which know more kinds of change.
+- The options after stop point B of the plan (web UI tests, active
+  security scans, load tests, mobile and desktop apps).
 - `qa doctor` only looks for the tools. It does not start a container.
 
 ## What was tested, and where
@@ -720,6 +776,11 @@ the clean copy, because the copy is made with `git archive`.
   data and its pages were read after a login. Not tried: a real browser
   on a phone, the way through a private network (Tailscale), and "add
   to home screen".
+- The mutation step was tried on Windows 11 in real runs of a tiny
+  project whose tests miss two edges: it found the 4 changes that no
+  test notices, and after better tests were committed, 2 of them were
+  gone. Not tried: a big project (how long a night it needs is not
+  measured), and the container sandbox.
 
 ## Not tested on a real machine yet
 

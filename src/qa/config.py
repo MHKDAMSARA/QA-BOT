@@ -175,6 +175,22 @@ replay = 3
 # Headers that go with every request. A value can come from the environment,
 # but only from a name that starts with QA_TEST_. Default: none.
 # headers = { X-Api-Key = "${QA_TEST_API_KEY}" }
+
+[mutation]
+# The mutation step: it makes one small change to your code (for example "<"
+# becomes "<="), runs the tests, and looks if a test notices. A change that
+# no test notices is a gap in your tests. No model is used.
+# Each change is run like your tests. Without the container sandbox, use this
+# only for code whose tests touch nothing outside their own folder.
+enabled = false
+# It is slow. With true it only runs in a run that the nightly timer started.
+nightly_only = true
+# The time limit of the step in one run, in minutes.
+minutes = 20
+# How many changes are tried in one run at most.
+max_mutants = 50
+# Only files whose path starts with one of these. Default: every file that the tests run.
+paths = []
 """
 
 
