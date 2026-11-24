@@ -135,6 +135,12 @@ def _backup_folders(root: Path) -> list[Path]:
     return sorted(found, key=lambda item: item.name)
 
 
+def newest_backup(root: Path) -> Path | None:
+    """The newest backup in a folder, or None."""
+    found = _backup_folders(root)
+    return found[-1] if found else None
+
+
 def make_backup(
     paths: QaPaths, dest_root: Path | None = None, keep: int = DEFAULT_KEEP, now: datetime | None = None
 ) -> BackupInfo:

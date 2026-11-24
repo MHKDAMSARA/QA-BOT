@@ -1,0 +1,531 @@
+"""The web hub: read runs, do the review and ask questions from a phone or a laptop.
+
+PLAN.md, section 7, Phase 4. Four tabs: Runs, Review, Ask, Status.
+
+Safety rules of the hub:
+
+* It listens on this machine only (127.0.0.1). It has no public port. To
+  reach it from a phone, use your private network (for example
+  "tailscale serve"), and tell the hub its name there with ``--name``.
+* Without a login nothing is shown. A request that changes something
+  must come from a page of the hub and carry the secret value of its
+  session.
+* Every text from tests, scanners, the API and the model is shown as
+  plain text (see qa.hubpages). The pages have no script.
+* The hub shows the scope file. It cannot change it.
+* The hub starts no run and no command by itself. It reads the store,
+  stores your review decisions, asks the fixed questions, and turns the
+  stop switch.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+import sys
+import time
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from http.cookies import CookieError, SimpleCookie
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlencode, urlsplit
+
+from qa import backup as backups
+from qa import chat, hubpages, recipes, review, runqueue
+from qa import scope as scopes
+from qa.config import ConfigError, load_config
+from qa.doctor import collect, render_text
+from qa.hubauth import (
+    COOKIE,
+    SESSION_SECONDS,
+    HubAuthError,
+    LoginGuard,
+    Session,
+    Sessions,
+    TokenCheck,
+    allowed_hosts,
+    allowed_origins,
+    same,
+)
+from qa.hubpages import Safe
+from qa.index import index_file
+from qa.llm import LlmClient, LlmError
+from qa.models import JobStatus, QaConfig, ReviewChoice
+from qa.paths import QaPaths
+from qa.report import render_markdown
+from qa.safe_text import one_line
+from qa.store import Store, StoreError
+
+DEFAULT_PORT = 8765
+MAX_BODY_BYTES = 64 * 1024
+MAX_FIELDS = 30
+RUNS_SHOWN = 10
+REVIEW_SHOWN = 20
+MACHINE_CACHE_S = 300.0
+FAILED_LOGIN_PAUSE_S = 1.0
+HEADERS = {
+    # No script at all, no frame, no form to another site, nothing from another site.
+    "Content-Security-Policy": (
+        "default-src 'none'; style-src 'self'; img-src 'self'; manifest-src 'self'; "
+        "form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
+    ),
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
+    "Referrer-Policy": "same-origin",
+    "Cache-Control": "no-store",
+}
+_STATIC = {
+    "/static/hub.css": ("text/css; charset=utf-8", hubpages.CSS),
+    "/static/manifest.webmanifest": ("application/manifest+json", hubpages.MANIFEST),
+    "/static/icon.svg": ("image/svg+xml", hubpages.ICON),
+}
+
+
+@dataclass
+class Request:
+    method: str
+    path: str
+    query: dict[str, str]
+    headers: dict[str, str]  # names in small letters
+    form: dict[str, str] = field(default_factory=dict)
+
+
+@dataclass
+class Response:
+    status: int = 200
+    body: bytes = b""
+    content_type: str = "text/html; charset=utf-8"
+    headers: dict[str, str] = field(default_factory=dict)
+
+
+def _redirect(path: str, **query: str) -> Response:
+    return Response(303, headers={"Location": path + ("?" + urlencode(query) if query else "")})
+
+
+def _plain(status: int, message: str) -> Response:
+    return Response(status, (message + "\n").encode("utf-8"), "text/plain; charset=utf-8")
+
+
+class Hub:
+    """Answers the requests. One object for the whole life of the server."""
+
+    def __init__(
+        self,
+        paths: QaPaths,
+        port: int = DEFAULT_PORT,
+        names: list[str] | None = None,
+        *,
+        sleep: Callable[[float], None] = time.sleep,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self.paths = paths
+        self.port = port
+        self.names = [name.strip().lower() for name in (names or []) if name.strip()]
+        self.hosts = allowed_hosts(port, self.names)
+        self.origins = allowed_origins(port, self.names)
+        self.tokens = TokenCheck(paths.home)
+        self.sessions = Sessions(clock)
+        self.guard = LoginGuard(clock)
+        self._sleep = sleep
+        self._clock = clock
+        self._machine: tuple[float, str] | None = None
+
+    # ------------------------------------------------------------ requests
+
+    def respond(self, request: Request) -> Response:
+        """The answer to one request. Every check is here, in this order."""
+        if request.headers.get("host", "").lower() not in self.hosts:
+            return _plain(421, "This address is not served.")
+        if request.method not in ("GET", "HEAD", "POST"):
+            return _plain(405, "This method is not allowed.")
+        if request.path in _STATIC and request.method != "POST":
+            kind, content = _STATIC[request.path]
+            return Response(200, content.encode("utf-8"), kind, {"Cache-Control": "max-age=3600"})
+        try:
+            session_id, session = self._session(request)
+        except HubAuthError as err:
+            return _plain(500, str(err))
+        if request.method == "POST" and not self._from_own_page(request):
+            return _plain(403, "This request did not come from a page of the hub.")
+        if request.path == "/login":
+            return self._login(request, session)
+        if session is None:
+            # Without a login nothing is shown, and nothing is done.
+            return _redirect("/login") if request.method != "POST" else _plain(403, "Log in first.")
+        if request.method == "POST":
+            if not same(request.form.get("csrf", ""), session.csrf):
+                return _plain(403, "This form is too old. Open the page again.")
+            return self._post(request, session, session_id)
+        return self._get(request, session)
+
+    def _session(self, request: Request) -> tuple[str, Session | None]:
+        cookie: SimpleCookie = SimpleCookie()
+        try:
+            cookie.load(request.headers.get("cookie", ""))
+        except CookieError:
+            return "", None
+        session_id = cookie[COOKIE].value if COOKIE in cookie else ""
+        return session_id, self.sessions.find(session_id, self.tokens.generation())
+
+    def _from_own_page(self, request: Request) -> bool:
+        origin = request.headers.get("origin", "")
+        if origin:
+            return origin.lower() in self.origins
+        referer = request.headers.get("referer", "").lower()
+        return any(referer.startswith(own + "/") for own in self.origins)
+
+    def _cookie(self, request: Request, session_id: str, max_age: int) -> str:
+        secure = "; Secure" if request.headers.get("host", "").lower().split(":")[0] in self.names else ""
+        return f"{COOKIE}={session_id}; Path=/; HttpOnly; SameSite=Strict; Max-Age={max_age}{secure}"
+
+    # --------------------------------------------------------------- login
+
+    def _login(self, request: Request, session: Session | None) -> Response:
+        if request.method != "POST":
+            if session is not None:
+                return _redirect("/runs")
+            return self._page("Log in", hubpages.login_page())
+        if self.guard.closed():
+            return self._page("Log in", hubpages.login_page("Too many wrong tries. Wait five minutes."), status=429)
+        try:
+            good = self.tokens.matches(request.form.get("token", ""))
+        except HubAuthError as err:
+            return _plain(500, str(err))
+        if not good:
+            self.guard.failed()
+            self._sleep(FAILED_LOGIN_PAUSE_S)
+            return self._page("Log in", hubpages.login_page("This token is not right."), status=403)
+        session_id, _new = self.sessions.start(self.tokens.generation())
+        response = _redirect("/runs")
+        response.headers["Set-Cookie"] = self._cookie(request, session_id, SESSION_SECONDS)
+        return response
+
+    # --------------------------------------------------------------- pages
+
+    def _page(
+        self, title: str, body: Safe, session: Session | None = None, active: str = "", status: int = 200
+    ) -> Response:
+        stopped = session is not None and runqueue.is_stopped(self.paths)
+        csrf = session.csrf if session is not None else ""
+        return Response(status, hubpages.page(title, body, csrf=csrf, active=active, stopped=stopped))
+
+    def _projects(self) -> list[tuple[str, Path, QaConfig | None]]:
+        """(name, folder, config) of every registered project. The config is None when it cannot be read."""
+        found: list[tuple[str, Path, QaConfig | None]] = []
+        try:
+            folders = runqueue.registered(self.paths)
+        except runqueue.QueueError:
+            return []
+        for folder in folders:
+            try:
+                config = load_config(folder)
+                found.append((config.project.name, folder, config))
+            except ConfigError:
+                found.append((folder.name, folder, None))
+        return found
+
+    def _pick(self, wanted: str) -> tuple[str, Path, QaConfig] | None:
+        """The project with this name, or the first one."""
+        usable = [(name, folder, config) for name, folder, config in self._projects() if config is not None]
+        for item in usable:
+            if item[0] == wanted:
+                return item
+        return usable[0] if usable and not wanted else None
+
+    def _get(self, request: Request, session: Session) -> Response:
+        path = request.path
+        if path == "/":
+            return _redirect("/runs")
+        if path == "/runs":
+            return self._page("Runs", self._runs(), session, "/runs")
+        if path.startswith("/runs/") and path[6:].isdigit() and len(path) < 20:
+            return self._run(int(path[6:]), session)
+        if path == "/review":
+            return self._review(request.query.get("project", ""), session, request.query.get("done", ""))
+        if path == "/ask":
+            return self._ask_form(request.query.get("project", ""), session)
+        if path == "/status":
+            return self._status(session, request.query.get("done", ""))
+        return self._page("Not found", hubpages.note("There is no such page.", "warn"), session, status=404)
+
+    def _post(self, request: Request, session: Session, session_id: str) -> Response:
+        path = request.path
+        if path == "/logout":
+            self.sessions.end(session_id)
+            response = _redirect("/login")
+            response.headers["Set-Cookie"] = self._cookie(request, "", 0)
+            return response
+        if path == "/review/decide":
+            return self._decide(request.form)
+        if path == "/ask":
+            return self._ask(request.form, session)
+        if path in ("/status/stop", "/status/resume"):
+            try:
+                runqueue.set_stopped(self.paths, path == "/status/stop")
+            except runqueue.QueueError as err:
+                return _redirect("/status", done=str(err))
+            return _redirect("/status", done="Runs are stopped." if path == "/status/stop" else "Runs are on again.")
+        return _plain(404, "There is no such action.")
+
+    # ---------------------------------------------------------------- runs
+
+    def _runs(self) -> Safe:
+        projects: list[hubpages.ProjectRuns] = []
+        listed = self._projects()
+        if not listed or not self.paths.store.is_file():
+            return hubpages.runs_page([hubpages.ProjectRuns(name, problem="No run yet.") for name, _f, _c in listed])
+        try:
+            with Store.open(self.paths.store) as store:
+                for name, _folder, config in listed:
+                    if config is None:
+                        projects.append(hubpages.ProjectRuns(name, problem="The qa.toml of this project cannot be read."))
+                        continue
+                    rows = []
+                    for run in store.runs_of_project(name, RUNS_SHOWN):
+                        counts = store.build_report(run.id).counts
+                        tests = f"{counts.tests_passed} of {counts.tests_total} passed"
+                        rows.append(
+                            hubpages.RunRow(
+                                run.id, run.started_at, run.commit_sha[:10], run.status.value, tests, counts.findings_new, run.trigger
+                            )
+                        )
+                    projects.append(hubpages.ProjectRuns(name, rows))
+        except (StoreError, sqlite3.Error):
+            return hubpages.note("The store cannot be read.", "warn")
+        return hubpages.runs_page(projects)
+
+    def _run(self, run_id: int, session: Session) -> Response:
+        names = {name for name, _folder, config in self._projects() if config is not None}
+        report = None
+        if self.paths.store.is_file():  # opening a store that is not there would make an empty one
+            try:
+                with Store.open(self.paths.store) as store:
+                    report = store.build_report(run_id)
+            except (KeyError, StoreError, sqlite3.Error):
+                report = None
+        # Only runs of registered projects are shown.
+        if report is None or report.run.project not in names:
+            return self._page("Not found", hubpages.note("There is no such run.", "warn"), session, status=404)
+        return self._page(f"Run {run_id}", hubpages.run_page(render_markdown(report)), session, "/runs")
+
+    # -------------------------------------------------------------- review
+
+    def _review(self, wanted: str, session: Session, message: str = "", problem: str = "") -> Response:
+        picked = self._pick(wanted)
+        names = [name for name, _folder, config in self._projects() if config is not None]
+        if picked is None or not self.paths.store.is_file():
+            body = hubpages.note("There is no project with a run yet.", "warn")
+            return self._page("Review", body, session, "/review")
+        name = picked[0]
+        head, rows, waiting = "", [], 0
+        try:
+            with Store.open(self.paths.store) as store:
+                found = review.build_list(store, name, REVIEW_SHOWN)
+            head = (
+                f"Run {found.run.id}, commit {found.run.commit_sha[:10]}. "
+                f"{found.open_total} item(s) wait for your decision."
+            )
+            rows = [
+                hubpages.ReviewRow(item.item_id, review.describe(item.finding), item.decision is not None)
+                for item in found.items
+            ]
+            waiting = found.waiting
+        except review.ReviewError as err:
+            problem = problem or str(err)
+        except (StoreError, sqlite3.Error):
+            problem = "The store cannot be read."
+        body = hubpages.review_page(
+            name, names, head, rows, waiting, review.REJECT_REASONS, session.csrf, one_line(message, 300), one_line(problem, 300)
+        )
+        return self._page("Review", body, session, "/review")
+
+    def _decide(self, form: dict[str, str]) -> Response:
+        picked = self._pick(form.get("project", ""))
+        if picked is None or not form.get("project") or not self.paths.store.is_file():
+            return _plain(400, "This project is not known.")
+        name = picked[0]
+        try:
+            choice = ReviewChoice(form.get("choice", ""))
+        except ValueError:
+            return _plain(400, "This decision is not known.")
+        reason = form.get("reason", "") if choice is ReviewChoice.REJECT else ""
+        try:
+            with Store.open(self.paths.store) as store:
+                item = review.decide(store, name, form.get("item", ""), choice, reason)
+        except review.ReviewError as err:
+            return _redirect("/review", project=name, done=str(err))
+        except (StoreError, sqlite3.Error):
+            return _redirect("/review", project=name, done="The store cannot be used.")
+        return _redirect("/review", project=name, done=f"Stored: {choice.value} for {item.item_id}.")
+
+    # ----------------------------------------------------------------- ask
+
+    def _questions(self) -> list[tuple[str, str]]:
+        return list(recipes.RECIPES.items())
+
+    def _ask_form(self, wanted: str, session: Session, **shown: str) -> Response:
+        picked = self._pick(wanted)
+        names = [name for name, _folder, config in self._projects() if config is not None]
+        if picked is None:
+            return self._page("Ask", hubpages.note("There is no project yet.", "warn"), session, "/ask")
+        name, _folder, config = picked
+        body = hubpages.ask_page(name, names, self._questions(), config.llm.enabled, session.csrf, **shown)
+        return self._page("Ask", body, session, "/ask")
+
+    def _ask(self, form: dict[str, str], session: Session) -> Response:
+        picked = self._pick(form.get("project", ""))
+        question = form.get("question", "")
+        words = one_line(form.get("words", ""), chat.MAX_QUESTION_CHARS)
+        if picked is None:
+            return _plain(400, "This project is not known.")
+        name, folder, config = picked
+        shown = {"chosen": question, "typed": words}
+        wants_model = question == "auto" or form.get("explain") == "on"
+        if question != "auto" and question not in recipes.RECIPES:
+            return self._ask_form(name, session, problem="Pick a question.", **shown)
+        if not self.paths.store.is_file():
+            return self._ask_form(name, session, problem="There is no run yet.", **shown)
+        client: LlmClient | None = None
+        try:
+            if wants_model:
+                if not config.llm.enabled:
+                    raise LlmError("The local model is OFF for this project.")
+                client = LlmClient(config.llm, self.paths.llm_log)
+            route = chat.pick_recipe(client, words) if question == "auto" and client is not None else chat.Route(
+                recipe=question, argument=words
+            )
+            with Store.open(self.paths.store) as store:
+                context = recipes.Context(store, name, folder, index_file(self.paths.index, name))
+                answer = chat.run_route(context, route)
+            # The store is closed here: the model can take a minute.
+            summary = ""
+            if client is not None and answer.evidence:
+                made = chat.summarize(client, answer, words if question == "auto" else None)
+                summary = chat.render_summary(made) if made is not None else ""
+        except (recipes.AskError, LlmError) as err:
+            return self._ask_form(name, session, problem=one_line(str(err), 400), **shown)
+        except (StoreError, sqlite3.Error):
+            return self._ask_form(name, session, problem="The store cannot be read.", **shown)
+        text = recipes.render_answer(answer, summary_follows=True)
+        return self._ask_form(name, session, answer=text, summary=summary, **shown)
+
+    # -------------------------------------------------------------- status
+
+    def _machine_text(self) -> str:
+        now = self._clock()
+        if self._machine is None or now - self._machine[0] > MACHINE_CACHE_S:
+            self._machine = (now, render_text(collect()))
+        return self._machine[1]
+
+    def _status(self, session: Session, message: str = "") -> Response:
+        queue = [f"{len(runqueue.waiting_notes(self.paths.queue))} note(s) wait for the worker."]
+        if self.paths.store.is_file():
+            try:
+                with Store.open(self.paths.store) as store:
+                    jobs = store.jobs_with_status(JobStatus.QUEUED)
+                queue.append(f"{len(jobs)} run(s) are in the queue.")
+                for job in jobs[:20]:
+                    folder, commit, trigger = runqueue.job_facts(job)
+                    queue.append(f"job {job.id}: {Path(folder).name} commit {commit[:10]} ({trigger})")
+            except (StoreError, sqlite3.Error):
+                queue.append("The store cannot be read.")
+        shown_scopes: list[tuple[str, str]] = []
+        for name, _folder, config in self._projects():
+            if config is None:
+                continue
+            try:
+                shown_scopes.append((name, scopes.describe(scopes.load_scope(scopes.scope_file(self.paths.scopes, name)))))
+            except scopes.ScopeError:
+                shown_scopes.append((name, "This project has no valid scope file. So no API request is sent for it."))
+        newest = backups.newest_backup(backups.default_backups(self.paths))
+        backup_line = f"The newest backup in the tool folder: {newest.name}" if newest else "There is no backup in the tool folder."
+        body = hubpages.status_page(
+            self._machine_text(), queue, shown_scopes, backup_line, runqueue.is_stopped(self.paths), session.csrf, one_line(message, 300)
+        )
+        return self._page("Status", body, session, "/status")
+
+
+# --------------------------------------------------------------------------
+# The server
+# --------------------------------------------------------------------------
+
+
+def _handler(hub: Hub) -> type[BaseHTTPRequestHandler]:
+    class Handler(BaseHTTPRequestHandler):
+        server_version = "qa-hub"
+        sys_version = ""
+
+        def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+            pass  # a request can hold a token: nothing of it is written anywhere
+
+        def _form(self) -> dict[str, str] | None:
+            """The fields of a posted form. None: the request is not a form this hub takes."""
+            kind = self.headers.get("Content-Type", "").split(";")[0].strip().lower()
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+            except ValueError:
+                return None
+            if kind != "application/x-www-form-urlencoded" or not 0 <= length <= MAX_BODY_BYTES:
+                return None
+            try:
+                fields = parse_qs(
+                    self.rfile.read(length).decode("utf-8"), keep_blank_values=True, max_num_fields=MAX_FIELDS
+                )
+            except (ValueError, UnicodeDecodeError):
+                return None
+            return {name: values[-1] for name, values in fields.items()}
+
+        def _answer(self) -> None:
+            parts = urlsplit(self.path)
+            try:
+                query = {name: values[-1] for name, values in parse_qs(parts.query, max_num_fields=MAX_FIELDS).items()}
+            except ValueError:
+                query = {}
+            headers = {name.lower(): value for name, value in self.headers.items()}
+            form: dict[str, str] | None = {}
+            if self.command == "POST":
+                form = self._form()
+            if form is None:
+                response = _plain(400, "This request cannot be read.")
+            else:
+                try:
+                    response = hub.respond(Request(self.command, parts.path, query, headers, form))
+                except Exception as exc:  # noqa: BLE001 - one broken page must not stop the hub
+                    # Only the class name: the text of an unknown error could hold a secret.
+                    print(f"qa hub: a request failed ({type(exc).__name__})", file=sys.stderr)
+                    response = _plain(500, "The hub has a problem with this page.")
+            try:
+                self.send_response(response.status)
+                for name, value in {**HEADERS, **response.headers}.items():
+                    self.send_header(name, value)
+                self.send_header("Content-Type", response.content_type)
+                self.send_header("Content-Length", str(len(response.body)))
+                self.end_headers()
+                if self.command != "HEAD":
+                    self.wfile.write(response.body)
+            except OSError:
+                pass  # the browser did not wait
+
+        do_GET = do_HEAD = do_POST = do_PUT = do_DELETE = do_PATCH = do_OPTIONS = _answer  # noqa: N815
+
+    return Handler
+
+
+def make_server(hub: Hub) -> ThreadingHTTPServer:
+    """The server of the hub. It listens on this machine only."""
+    server = ThreadingHTTPServer(("127.0.0.1", hub.port), _handler(hub))
+    server.daemon_threads = True
+    return server
+
+
+def serve(paths: QaPaths, port: int = DEFAULT_PORT, names: list[str] | None = None) -> None:
+    """Run the hub until it is stopped with Ctrl+C."""
+    hub = Hub(paths, port, names)
+    server = make_server(hub)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+        print("The hub has stopped.", file=sys.stderr)

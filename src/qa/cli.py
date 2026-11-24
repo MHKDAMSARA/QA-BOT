@@ -17,7 +17,7 @@ from typing import Annotated, NoReturn
 import typer
 
 from qa import backup as backups
-from qa import chat, evalset, hook, labels, notify, recipes, review, runqueue, scope
+from qa import chat, evalset, hook, hub, hubauth, labels, notify, recipes, review, runqueue, scope
 from qa.checkout import CheckoutError, commit_id
 from qa.config import ConfigError, load_config, write_default_config
 from qa.doctor import collect, render_text
@@ -73,10 +73,15 @@ scope_app = typer.Typer(
     help="The scope file: the test systems that the tool may send requests to.",
     no_args_is_help=True,
 )
+hub_app = typer.Typer(
+    help="The web hub: runs, review and questions from a phone or a laptop.",
+    no_args_is_help=True,
+)
 app.add_typer(project_app, name="project")
 app.add_typer(hook_app, name="hook")
 app.add_typer(queue_app, name="queue")
 app.add_typer(scope_app, name="scope")
+app.add_typer(hub_app, name="hub")
 
 
 @app.callback()
@@ -459,6 +464,62 @@ def eval_run(project: ProjectOption = Path("."), file: FileOption = None) -> Non
 
 
 # --------------------------------------------------------------------------
+# The web hub, and the stop switch
+# --------------------------------------------------------------------------
+
+
+@hub_app.command("token")
+def hub_token() -> None:
+    """Make a new login token and show it once. The old token stops working on every device."""
+    try:
+        token = hubauth.new_token(default_paths().ensure().home)
+    except hubauth.HubAuthError as err:
+        _stop(str(err))
+    typer.echo("The new login token of the hub. It is shown only now:")
+    typer.echo(token)
+    typer.echo("Type it on the login page of each device. A device that was logged in must log in again.")
+
+
+@hub_app.command("serve")
+def hub_serve(
+    port: Annotated[int, typer.Option("--port", min=1024, max=65535, help="The port on this machine.")] = hub.DEFAULT_PORT,
+    name: Annotated[
+        list[str] | None,
+        typer.Option("--name", help="The name of this machine in your private network, if you reach the hub through it."),
+    ] = None,
+) -> None:
+    """Start the hub. It listens on this machine only. Stop it with Ctrl+C."""
+    paths = default_paths()
+    if not hubauth.hub_file(paths.home).is_file():
+        _stop('There is no login token yet. Use "qa hub token" first.')
+    typer.echo(f"The hub listens on http://127.0.0.1:{port} (this machine only). Stop it with Ctrl+C.")
+    try:
+        hub.serve(paths, port, name or [])
+    except OSError:
+        _stop(f"The hub cannot use port {port}. Another program may use it.")
+
+
+@app.command("stop")
+def stop_command() -> None:
+    """Stop everything: the worker starts no run until you say "qa resume"."""
+    try:
+        runqueue.set_stopped(default_paths(), True)
+    except runqueue.QueueError as err:
+        _stop(str(err))
+    typer.echo('Stopped. No run is started from the queue or at night. A run that works now goes on to its end. Use "qa resume" to turn it on again.')
+
+
+@app.command("resume")
+def resume_command() -> None:
+    """Turn the stop switch off again."""
+    try:
+        runqueue.set_stopped(default_paths(), False)
+    except runqueue.QueueError as err:
+        _stop(str(err))
+    typer.echo("Runs are on again.")
+
+
+# --------------------------------------------------------------------------
 # The scope: which systems may get requests
 # --------------------------------------------------------------------------
 
@@ -665,7 +726,7 @@ def work(
     for problem in problems:
         typer.echo(f"Problem: {problem}")
     exit_code = report.exit_code
-    if nightly and not report.busy and paths.store.is_file():
+    if nightly and not report.busy and not report.stopped and paths.store.is_file():
         try:
             info = backups.make_backup(paths)
             typer.echo(backups.render_backup(info), nl=False)

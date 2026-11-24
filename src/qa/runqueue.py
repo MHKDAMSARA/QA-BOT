@@ -54,6 +54,8 @@ ACTOR = "qa"
 WORKER = "qa-work"
 REGISTRY_NAME = "projects.json"
 LOCK_NAME = "work.lock"
+STOP_NAME = "STOP"  # while this file is there, the worker starts no run
+STOPPED = 'Stopped by you: the stop switch is on. Turn it off with "qa resume", or on the Status page of the hub.'
 PUSH = "push"
 NIGHTLY = "nightly"
 DIED = "The worker stopped before this run ended. It is not started again by itself."
@@ -145,6 +147,32 @@ def _registered_folder(paths: QaPaths, text: str) -> Path | None:
 
 def is_registered(paths: QaPaths, project_dir: Path) -> bool:
     return _registered_folder(paths, str(project_dir)) is not None
+
+
+# --------------------------------------------------------------------------
+# The stop switch ("stop everything")
+# --------------------------------------------------------------------------
+
+
+def stop_file(paths: QaPaths) -> Path:
+    return paths.home / STOP_NAME
+
+
+def is_stopped(paths: QaPaths) -> bool:
+    return stop_file(paths).exists()
+
+
+def set_stopped(paths: QaPaths, stopped: bool) -> None:
+    """Turn the stop switch on or off. While it is on, the worker starts no run."""
+    path = stop_file(paths)
+    try:
+        if stopped:
+            paths.ensure()
+            path.write_text("The worker starts no run while this file is here.\n", encoding="utf-8")
+        else:
+            path.unlink(missing_ok=True)
+    except OSError:
+        raise QueueError(f"The stop switch cannot be changed: {path}") from None
 
 
 # --------------------------------------------------------------------------
@@ -289,6 +317,7 @@ class JobResult(BaseModel):
 
 class WorkReport(BaseModel):
     busy: bool = False  # another worker holds the lock: nothing was done
+    stopped: bool = False  # the stop switch is on: no run, or no further run, was started
     notes_taken: int = 0
     notes_refused: list[str] = Field(default_factory=list)  # "file name: reason"
     duplicates: int = 0
@@ -420,12 +449,18 @@ def work_once(
             report.busy = True
             return report
         registered(paths)  # a broken list stops the pass before anything is changed
+        if is_stopped(paths):
+            report.stopped = True  # notes and jobs stay where they are
+            return report
         with Store.open(paths.store) as store:
             _fail_dead_jobs(store, report)
             _take_notes(store, paths, report)
             if nightly:
                 _add_nightly(store, paths, report)
         while True:
+            if is_stopped(paths):  # the switch was turned on while a run worked
+                report.stopped = True
+                break
             # The store is closed while a run works: the pipeline opens it itself.
             with Store.open(paths.store) as store:
                 job = store.claim_job(WORKER, profile, capabilities)
@@ -472,6 +507,8 @@ def render_work(report: WorkReport) -> str:
             lines.append(f"done    {what}: run {result.run_id}, {new} new item(s).")
     lines += [f"waiting {text}" for text in report.waiting]
     lines += [f"Problem: {one_line(text, 300)}" for text in report.problems]
+    if report.stopped:
+        lines.append(STOPPED)
     if not lines:
         lines.append("The queue is empty. Nothing to do.")
     return "\n".join(lines) + "\n"

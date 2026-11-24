@@ -5,9 +5,10 @@ tests, a coverage tool and security scanners. Code controls every step.
 The tool stores the results in one SQLite file and shows you only what is
 new. The full plan, with all phases and safety rules, is in
 [PLAN.md](PLAN.md). This version has the main part of Phase 1 (the daily
-run), Phase 2 (the code index, the fixed questions and the review list)
-and the first part of Phase 3 (API tests against a test copy of your
-app). All of that needs no model and no GPU. If you have a local model
+run), Phase 2 (the code index, the fixed questions and the review list),
+the first part of Phase 3 (API tests against a test copy of your app)
+and a first version of the web hub of Phase 4 (runs, review and
+questions from your phone). All of that needs no model and no GPU. If you have a local model
 server (Ollama), a model can also write short summaries, give its idea
 about a finding, and pick the question type for a question in your own
 words. The model is OFF until you turn it on.
@@ -174,6 +175,15 @@ Say which test systems may get requests (see "API tests" below):
 ```text
 qa scope init           write a first scope file for this project
 qa scope show           show where the scope file is and what it allows
+```
+
+Use the tool from a phone or a laptop (see "The web hub" below):
+
+```text
+qa hub token            make the login token (shown once)
+qa hub serve            start the web hub on this machine
+qa stop                 stop everything: no new run is started
+qa resume               turn the stop switch off again
 ```
 
 All these commands take `--project PATH` like `qa run`.
@@ -485,6 +495,69 @@ report says so. A kept value is hidden in the report like a password.
 - A login with a token in the JSON answer works (see above). A login
   that works with cookies is not there yet.
 
+## The web hub
+
+The hub is a small web page for your phone, tablet or laptop. It has
+four tabs:
+
+- **Runs**: the last runs of every registered project, and each report.
+- **Review**: the review list, with buttons for accept, later and
+  reject.
+- **Ask**: the nine fixed questions. With a local model also a summary,
+  and a question in your own words.
+- **Status**: the queue, the scope file of every project (to read
+  only), the newest backup, this machine, and the button "Stop
+  everything".
+
+Start it on the machine of the tool:
+
+```text
+qa hub token        make the login token. It is shown once: write it down
+qa hub serve        start the hub. Stop it with Ctrl+C
+```
+
+Then open `http://127.0.0.1:8765` in a browser on the same machine and
+type the token. On a phone you can add the page to the home screen.
+
+**From another device.** The hub listens on its own machine only. It
+never opens a port that another machine can reach. To use it from your
+phone, bring it into your private network with a tool that gives you
+https there. With Tailscale that is its "serve" feature, pointed at
+port 8765. Then start the hub with the name that the device types:
+
+```text
+qa hub serve --name my-pc.my-net.ts.net
+```
+
+Never put the hub on the open internet.
+
+**How it is protected.**
+
+- Without a login nothing is shown and nothing is done. Only a slow
+  hash of the token is stored. Wrong tokens are slowed down, and after
+  5 of them the login is closed for five minutes.
+- A lost phone: run `qa hub token` again. The old token stops working
+  and every device must log in again. A restart of the hub also logs
+  every device out.
+- Every text from tests, scanners, the API and the model is shown as
+  plain text. The pages have no script at all, and the browser is told
+  to run none.
+- An action (a review decision, the stop button) only works from a page
+  of the hub itself, and each form carries a secret value of its
+  session. A request under a wrong host name is refused.
+- The hub shows the scope file but cannot change it. It starts no run
+  and no command. It reads the store, stores your review decisions,
+  asks the questions and turns the stop switch.
+
+**Stop everything.** The button on the Status page, or `qa stop`, turns
+the stop switch on: the worker starts no run from the queue and none at
+night. A run that works at that moment goes on to its end. `qa resume`
+or the button turns it off again.
+
+Not there yet: passkeys (the plan wants them; this version uses the
+token), and the setting that lets a weak machine use the model of
+another machine.
+
 ## Which Python runs the tests (with `backend = "none"`)
 
 Without a sandbox, the test command (`python -m pytest`) is looked up on
@@ -580,7 +653,8 @@ the clean copy, because the copy is made with `git archive`.
   no rights on your repository. For that, the queue folder would have to
   be writable by you and readable by that user, and the tool does not
   set that up.
-- The report page for the phone. Only the push message is there.
+- For the web hub: passkeys, and bringing the hub into your private
+  network (you do that with your own tool, for example Tailscale).
 - For the API tests, these parts of the plan are not there yet: the
   scope proxy and the network wall around the test system, the test
   copy inside a container, Schemathesis for many generated inputs, a
@@ -641,6 +715,11 @@ the clean copy, because the copy is made with `git archive`.
   fix the next run said "2 resolved". Not tried: a target on another
   machine with a real proof file (the tests lead such a target to a
   local stand-in), https, and a real app of yours.
+- The web hub was tried on Windows 11: the tests start a real hub and
+  talk to it like a browser, and `qa hub serve` was started on the demo
+  data and its pages were read after a login. Not tried: a real browser
+  on a phone, the way through a private network (Tailscale), and "add
+  to home screen".
 
 ## Not tested on a real machine yet
 
