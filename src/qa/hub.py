@@ -148,7 +148,7 @@ class Hub:
             return _plain(405, "This method is not allowed.")
         if request.path in _STATIC and request.method != "POST":
             kind, content = _STATIC[request.path]
-            return Response(200, content.encode("utf-8"), kind, {"Cache-Control": "max-age=3600"})
+            return Response(200, content.encode("utf-8"), kind, {"Cache-Control": "no-cache"})
         try:
             session_id, session = self._session(request)
         except HubAuthError as err:

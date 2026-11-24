@@ -14,6 +14,7 @@ plain form.
 
 from __future__ import annotations
 
+import hashlib
 import html
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
@@ -74,7 +75,8 @@ def page(title: str, body: Safe, *, csrf: str = "", active: str = "", stopped: b
         el("meta", charset="utf-8"),
         el("meta", name="viewport", content="width=device-width, initial-scale=1"),
         el("title", f"{title} - {TITLE}"),
-        el("link", rel="stylesheet", href="/static/hub.css"),
+        # The address changes when the style changes, so a browser never shows an old style.
+        el("link", rel="stylesheet", href=f"/static/hub.css?v={style_version()}"),
         el("link", rel="manifest", href="/static/manifest.webmanifest"),
         el("link", rel="icon", href="/static/icon.svg"),
     )
@@ -88,6 +90,10 @@ def page(title: str, body: Safe, *, csrf: str = "", active: str = "", stopped: b
     parts.append(el("main", el("h1", title), body))
     document = "<!doctype html>" + el("html", head, el("body", *parts), lang="en")
     return document.encode("utf-8")
+
+
+def style_version() -> str:
+    return hashlib.sha256(CSS.encode("utf-8")).hexdigest()[:10]
 
 
 def note(message: str, kind: str = "note") -> Safe:
