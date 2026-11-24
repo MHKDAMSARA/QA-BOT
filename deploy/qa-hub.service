@@ -18,6 +18,9 @@ WorkingDirectory=/opt/qa
 ExecStart=/opt/qa/.venv/bin/python -m qa hub serve --public --behind-proxy --name qa.example.com --port 8765
 Restart=on-failure
 RestartSec=5
+# For desktop apps (Docker test machines): take away the # of the next two lines.
+#SupplementaryGroups=docker
+#Environment=DOCKER_CONFIG=/var/lib/qa/.docker
 
 # The hub needs to write only its own folder.
 NoNewPrivileges=true

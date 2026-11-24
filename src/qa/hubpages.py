@@ -1056,6 +1056,10 @@ ol.steps li.failed::before { background: var(--bad); border-color: var(--bad); c
 ol.steps .shot { margin-top: 8px; display: block; width: fit-content; }
 ol.steps .shot img { max-height: 170px; max-width: 100%; width: auto; border: 1px solid var(--line-2); border-radius: 10px; display: block; background: #fff; transition: box-shadow .15s; }
 ol.steps .shot:hover img { box-shadow: var(--sh-2); border-color: var(--blue-200); }
+img.shot-big { display: block; width: 100%; height: auto; border: 1px solid var(--line-2); border-radius: 12px; background: #fff; }
+input[type=file] { width: 100%; padding: 14px; border: 1.5px dashed #b9d4f3; border-radius: 14px; background: #f7fbff; font: inherit; color: var(--ink-2); cursor: pointer; }
+input[type=file]::file-selector-button { margin-right: 14px; padding: 8px 14px; border: 0; border-radius: 10px; background: var(--blue); color: #fff; font: inherit; font-weight: 650; cursor: pointer; }
+.machine p { overflow-wrap: anywhere; }
 ol.repro { margin: 0; padding: 0; list-style: none; counter-reset: r; display: grid; gap: 8px; }
 ol.repro li { counter-increment: r; display: flex; gap: 10px; align-items: center; padding: 8px 10px; border-radius: 12px; background: var(--inset); font-size: 14px; }
 ol.repro li::before { content: counter(r); width: 24px; height: 24px; border-radius: 50%; background: var(--blue); color: #fff; font-size: 12px; font-weight: 700; display: grid; place-items: center; flex: none; }

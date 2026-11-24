@@ -25,6 +25,12 @@ sudo apt install -y git python3 python3-venv chromium caddy
 On Ubuntu the browser package can be `chromium-browser`. The tool finds
 `chromium`, `chromium-browser` and `google-chrome`.
 
+For desktop apps the hub also needs Docker (`sudo apt install -y docker.io`), and the
+user of the hub must be in the `docker` group. Membership of that group is close to root
+on the server, so give it only to the user of the hub. Check it with
+`sudo -u qa /opt/qa/.venv/bin/python -m qa lab check`. One test machine uses up to 2 CPUs
+and 2 GB of memory; only one runs at a time.
+
 ## 2. The tool and its own user
 
 ```sh

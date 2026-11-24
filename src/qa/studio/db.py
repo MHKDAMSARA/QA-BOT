@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any
 
 SCHEMA_VERSION = 1
-KINDS = ("web",)
+KINDS = ("web", "linux", "windows")  # linux and windows: desktop apps in the test machines of qa.lab
 DEVICES = ("desktop", "tablet", "phone")
 CASE_KINDS = ("positive", "negative", "boundary", "layout", "access", "speed")
 PRIORITIES = ("high", "medium", "low")

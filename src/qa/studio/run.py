@@ -40,6 +40,7 @@ class Outcome:
     actual: str
     failed_check: str = ""
     evidence: dict[str, Any] = field(default_factory=dict)
+    blocked: bool = False  # the case could not be tried (another case owns the reason)
 
 
 def short(value: str, limit: int = 40) -> str:
@@ -62,6 +63,17 @@ def describe(step: dict[str, Any]) -> str:
         return f"Tick {label}"
     if action == "click":
         return f"Click “{short(str(step.get('what') or 'the button'))}”"
+    # the steps of desktop apps
+    if action == "wait":
+        return f"Wait {step.get('s')} seconds"
+    if action == "click_text":
+        return f"Click “{short(str(step.get('text')))}”"
+    if action == "type":
+        return f"Type “{short(str(step.get('value', '')))}”"
+    if action == "key":
+        return f"Press {step.get('keys')}"
+    if action == "close":
+        return "Click the close button of the window"
     return str(action)
 
 
@@ -86,11 +98,22 @@ def bug_title(case: Case, check: str, actual: str) -> str:
         "logged_in": "Login with the test account does not work",
         "not_logged_in": "Login works with a wrong password",
         "step": f"{case.title}: a step cannot be done",
+        # desktop apps
+        "window_shown": "The app does not start: it shows no window",
+        "window_title": "The window has no title",
+        "no_error_window": f"{case.title}: an error window opens",
+        "still_running": case.title.replace("keeps running for", "stops within").replace("keeps running", "stops (crash)"),
+        "closed": "The app does not close with the close button",
     }
     return short(titles.get(check, case.title), 90)
 
 
 class Runner:
+    # An error of this kind ends the whole run (the browser or the test machine is gone).
+    FATAL: tuple[type[Exception], ...] = (devtools.BrowserError,)
+    FATAL_WORDS = "The browser stopped"
+    SEVERE = ("opens", "no_script_errors", "not_logged_in", "window_shown", "still_running", "no_error_window")
+
     def __init__(self, studio: Studio, shots: Path, *, should_stop: Callable[[int], bool] = lambda _run: False,
                  executable: str | None = None, browse_factory: Callable[[str], Browse] | None = None) -> None:
         self.studio = studio
@@ -111,7 +134,7 @@ class Runner:
         studio.say(project.id, "start", f"Run {run.number} started: {len(cases)} test cases on {', '.join(run.devices)}.", run.id)
         passed_everywhere: dict[int, bool] = {case.id: True for case in cases}
         try:
-            with self._factory(project.url) as browse:
+            with self._open(project) as browse:
                 for case, device, result in jobs:
                     if self.should_stop(run.id):
                         raise RunStopped
@@ -122,7 +145,7 @@ class Runner:
                         continue
                     try:
                         state = self._one(browse, project, run, case, device, result.id)
-                    except devtools.BrowserError:
+                    except self.FATAL:
                         raise
                     except Exception as err:  # noqa: BLE001 - one broken case must not stop the run
                         state = "failed"
@@ -136,9 +159,9 @@ class Runner:
             studio.set_run_state(run.id, "stopped", "Stopped by you.")
             studio.say(project.id, "stop", "The run was stopped. The results so far are kept.", run.id)
             return
-        except devtools.BrowserError as err:
+        except self.FATAL as err:
             studio.set_run_state(run.id, "failed", str(err))
-            studio.say(project.id, "fail", f"The browser stopped: {err}", run.id)
+            studio.say(project.id, "fail", f"{self.FATAL_WORDS}: {err}", run.id)
             return
         for case in cases:
             if passed_everywhere.get(case.id):
@@ -151,6 +174,10 @@ class Runner:
         studio.say(project.id, "done", f"Run {run.number} is done: {counts['passed']} passed, {counts['failed']} failed, "
                    f"{counts['skipped']} not run.", run.id)
 
+    def _open(self, project: Project) -> Any:
+        """What the cases of a run share: here one browser for the whole run."""
+        return self._factory(project.url)
+
     # ------------------------------------------------------------- one case
 
     def _one(self, browse: Browse, project: Project, run: Run, case: Case, device: str, result_id: int) -> str:
@@ -160,6 +187,10 @@ class Runner:
         studio.say(project.id, "case", f"{case.code} on {device}: {case.title}", run.id)
         outcome = self._attempt(browse, project, run, case, device, result_id)
         tries = 1
+        if outcome.blocked:
+            studio.finish_result(result_id, "blocked", outcome.actual, _ms(started), tries, outcome.evidence)
+            studio.say(project.id, "fail", f"{case.code} is blocked: {short(outcome.actual, 160)}", run.id)
+            return "blocked"
         if not outcome.ok:
             studio.say(project.id, "retry", f"{case.code} failed: {short(outcome.actual, 120)} Running it again to be sure.", run.id)
             second = self._attempt(browse, project, run, case, device, result_id)
@@ -174,7 +205,7 @@ class Runner:
             studio.finish_result(result_id, "passed", outcome.actual, _ms(started), tries, outcome.evidence)
             studio.say(project.id, "pass", f"{case.code} passed.", run.id)
             return "passed"
-        severity = "high" if outcome.failed_check in ("opens", "no_script_errors", "not_logged_in") else case.priority
+        severity = "high" if outcome.failed_check in self.SEVERE else case.priority
         bug, new = studio.file_bug(project.id, title=bug_title(case, outcome.failed_check, outcome.actual), severity=severity,
                                    case_id=case.id, run_id=run.id, device=device, expected=case.expected,
                                    actual=outcome.actual, fingerprint=fingerprint(case, outcome.failed_check))

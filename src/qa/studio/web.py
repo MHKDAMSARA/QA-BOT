@@ -24,7 +24,10 @@ from typing import Any
 from qa import hubpages
 from qa.browsercheck import find_browser
 from qa.hubpages import Safe, el, join
+from qa.lab.machines import APP_FILES, TEMPLATES, Lab, template_for
 from qa.studio import xlsx
+from qa.studio.desktop import app_file
+from qa.upload import safe_name
 from qa.studio.icons import art, icon
 from qa.studio.db import BUG_STATES, DEVICES, Bug, Case, Project, Result, Run, Studio, StudioError
 from qa.studio.run import describe
@@ -160,10 +163,13 @@ def model_server(base_url: str, timeout: float = 2.0) -> list[str] | None:
 
 class StudioWeb:
     def __init__(self, studio: Studio, worker: Worker, folder: Path, *, model: str = "",
-                 model_url: str = "http://127.0.0.1:11434", machine: Callable[[], dict[str, Any]] | None = None) -> None:
+                 model_url: str = "http://127.0.0.1:11434", machine: Callable[[], dict[str, Any]] | None = None,
+                 lab: Lab | None = None, uploads: Path | None = None) -> None:
         self.studio = studio
         self.worker = worker
         self.folder = folder
+        self.lab = lab
+        self.uploads = uploads or folder / "uploads"
         self.model = model
         self.model_url = model_url
         self._machine = machine
@@ -184,7 +190,7 @@ class StudioWeb:
             if path == "/":
                 return self._home(csrf, query.get("done", ""))
             if path == "/test/new":
-                return self._new(csrf)
+                return self._new(csrf, kind=query.get("kind", ""))
             if path == "/bugs":
                 return self._bugs(csrf, query.get("show", "open"))
             if path == "/machines":
@@ -193,6 +199,11 @@ class StudioWeb:
                 return self._project(int(m[1]), csrf, query.get("done", ""))
             if m := re.fullmatch(rf"/p/{_ID}/pages", path):
                 return self._pages(int(m[1]), csrf)
+            if m := re.fullmatch(rf"/p/{_ID}/screen\.jpg", path):
+                picture = self.folder / "shots" / "apps" / f"{int(m[1])}.jpg"
+                if picture.is_file():
+                    return Answer(200, picture.read_bytes(), "image/jpeg", {"Cache-Control": "no-cache"})
+                return Answer(404, b"There is no picture.", "text/plain; charset=utf-8")
             if m := re.fullmatch(rf"/run/{_ID}", path):
                 return self._run(int(m[1]), csrf)
             if m := re.fullmatch(rf"/run/{_ID}/r/{_ID}", path):
@@ -227,6 +238,8 @@ class StudioWeb:
                 project = self.studio.project(int(m[1]))
                 for run in self.studio.runs(project.id, limit=100000):
                     shutil.rmtree(self.folder / "shots" / str(run.id), ignore_errors=True)
+                shutil.rmtree(self.folder / "apps" / str(project.id), ignore_errors=True)
+                (self.folder / "shots" / "apps" / f"{project.id}.jpg").unlink(missing_ok=True)
                 self.studio.delete_project(project.id)
                 return redirect("/?done=" + urllib.parse.quote("The project was deleted."))
             if m := re.fullmatch(rf"/run/{_ID}/stop", path):
@@ -273,7 +286,7 @@ class StudioWeb:
                 ran = counts.get("passed", 0) + counts.get("failed", 0)
                 line = f"{len(self.studio.cases(project.id))} test cases · " + (f"run {last.number} · {when(last.started_at or last.created_at)}" if last else "no run yet")
                 rows.append(el("a",
-                               el("span", icon("globe"), class_="icon-tile"),
+                               el("span", icon("globe" if project.kind == "web" else "window"), class_="icon-tile"),
                                el("div", el("b", project.name), el("span", line, class_="small"),
                                   el("progress", value=str(counts.get("passed", 0)), max=str(max(1, ran))) if ran else Safe(""), class_="grow"),
                                el("div", el("span", f"{round(100 * counts['passed'] / ran)}%" if ran else "-"),
@@ -303,22 +316,29 @@ class StudioWeb:
 
     def _types(self) -> Safe:
         browser = bool(self.machine()["browser"])
+        docker = self.lab.ready() if self.lab is not None else False
 
-        def card(kind: str, title: str, text: str, ready: bool, why: str, go: str) -> Safe:
+        def card(kind: str, title: str, text: str, ready: bool, why: str, go: str, href: str, note: str) -> Safe:
             state = pill("ready", "Ready") if ready else pill("off", why)
             inner = [el("div", art(kind), class_="art"), el("div", el("b", title), state, class_="row"), el("p", text),
-                     el("span", go, icon("arrow"), class_="go") if ready else el("span", "Comes with the Linux server (Docker)", class_="small")]
-            return el("a", *inner, href="/test/new", class_="type") if ready else el("div", *inner, class_="type off")
+                     el("span", go, icon("arrow"), class_="go") if ready else el("span", note, class_="small")]
+            return el("a", *inner, href=href, class_="type") if ready else el("div", *inner, class_="type off")
         return el("div",
-                  card("web", "Web app", "Websites and web apps, on desktop, tablet and phone screens.", browser, "No browser", "Test a web app"),
-                  card("tablet", "Tablet", "Web apps at tablet size (820 × 1180). Pick the tablet screen in a new test.", browser, "No browser", "Test on a tablet"),
-                  card("mobile", "Mobile app", "Android apps (.apk), installed on Android in a container.", False, "Needs Docker", ""),
-                  card("desktop", "Desktop app", "Linux programs, and Windows programs in Wine, in a container.", False, "Needs Docker", ""),
+                  card("web", "Web app", "Websites and web apps, on desktop, tablet and phone screens.", browser, "No browser",
+                       "Test a web app", "/test/new", "Install Edge, Chrome or Chromium"),
+                  card("tablet", "Tablet", "Web apps at tablet size (820 × 1180). Pick the tablet screen in a new test.", browser,
+                       "No browser", "Test on a tablet", "/test/new", "Install Edge, Chrome or Chromium"),
+                  card("mobile", "Mobile app", "Android apps (.apk), installed on Android in a container.", False, "Needs Android",
+                       "", "", "Needs Android in Docker on a Linux server"),
+                  card("desktop", "Desktop app", "Linux programs, and Windows programs (.exe) in Wine, in a sealed test machine.",
+                       docker, "Needs Docker", "Test a desktop app", "/test/new?kind=desktop", "Start Docker to test desktop apps"),
                   class_="types")
 
     # ------------------------------------------------------------- new test
 
-    def _new(self, csrf: str, problem: str = "", values: dict[str, str] | None = None) -> Answer:
+    def _new(self, csrf: str, problem: str = "", values: dict[str, str] | None = None, *, kind: str = "") -> Answer:
+        if kind == "desktop":
+            return self._new_desktop(csrf, problem, values)
         v = values or {}
         devices = set(v.get("devices", "desktop,phone").split(","))
         sizes = {"desktop": "1366 × 900", "tablet": "820 × 1180", "phone": "390 × 844"}
@@ -361,7 +381,66 @@ class StudioWeb:
         return self._page("New test", body, csrf, "/", heading("New test", back=("Projects", "/"),
                                                                 sub="QA Bot reads your app first and writes the test plan. Nothing runs before you start a run."))
 
+    def _new_desktop(self, csrf: str, problem: str = "", values: dict[str, str] | None = None) -> Answer:
+        v = values or {}
+        check = self.lab.check() if self.lab is not None else {"server": {}, "why": "This hub has no test lab."}
+
+        def part(n: int, title: str, ic: str, *children: object) -> Safe:
+            return el("section", el("div", el("h2", el("span", icon(ic), class_="icon-tile"), f"{n}. {title}"), class_="card-head"), *children, class_="panel")
+        docker = el("p", "Docker is ready: " + ", ".join(f"{k} {v}" for k, v in check["server"].items() if v), class_="note") if check["server"] else \
+            el("p", f"Desktop apps run in Docker test machines, and Docker cannot be used now: {check['why']}", class_="warn")
+        body = join([
+            el("p", problem, class_="warn") if problem else Safe(""),
+            docker,
+            hubpages.form("/test/new", csrf,
+                el("input", type="hidden", name="kind", value="desktop"),
+                part(1, "Your app", "window",
+                     el("label", "The app file", for_="app"),
+                     el("input", type="file", name="app", id="app", required=True, accept=",".join(e for k in APP_FILES.values() for e in k)),
+                     el("p", f"A Windows program ({', '.join(APP_FILES['windows'])}) runs in Wine; a Linux program "
+                             f"({', '.join(APP_FILES['linux'])}) runs as it is. At most 400 MB.", class_="hint"),
+                     el("label", "Name (optional)", for_="name"),
+                     el("input", type="text", name="name", id="name", value=v.get("name", ""), maxlength="60")),
+                part(2, "Tell QA Bot about your app", "sparkle",
+                     el("label", "What does the app do?", for_="about"),
+                     el("textarea", v.get("about", ""), name="about", id="about", maxlength="2000",
+                        placeholder="For example: a contact book. You add a person with a name and an email, and save it."),
+                     el("p", "Write it the way you would tell a new QA engineer.", class_="hint")),
+                part(3, "Where it runs", "shield",
+                     el("p", "Every test case starts a new test machine: Linux with a 1280 × 800 screen, no network, at most 2 CPUs and "
+                             "2 GB of memory, and a user without rights. The app cannot reach this computer or the internet, and the machine "
+                             "is deleted after the test. QA Bot reads the screen with OCR and clicks like a person.", class_="hint")),
+                el("div", el("button", icon("play"), "Start the app and write the test plan", type="submit", class_="primary",
+                             disabled=not check["server"]), class_="actions-row"),
+                enctype="multipart/form-data",
+            ),
+        ])
+        return self._page("New test", body, csrf, "/", heading("New test: a desktop app", back=("Projects", "/"), tile="window",
+                                                                sub="QA Bot starts your app in a sealed test machine, reads its screen and writes the test plan."))
+
+    def _create_desktop(self, form: dict[str, str], csrf: str) -> Answer:
+        values = {"name": form.get("name", "")[:60], "about": form.get("about", "")[:2000]}
+        sent = Path(form.get("_upload", ""))
+        name = safe_name(form.get("_upload_name", ""))
+        if not form.get("_upload") or sent.resolve().parent != self.uploads.resolve() or not sent.is_file():
+            return self._new_desktop(csrf, "Choose the file of your app.", values)
+        template = template_for(name)
+        if template is None:
+            return self._new_desktop(csrf, f"QA Bot cannot run a {Path(name).suffix or 'file without an ending'}. "
+                                           f"Send one of: {', '.join(e for k in APP_FILES.values() for e in k)}.", values)
+        if sent.stat().st_size == 0:
+            return self._new_desktop(csrf, "The file is empty.", values)
+        project = self.studio.add_project(name=values["name"].strip() or Path(name).stem[:60], url=f"app:{name}",
+                                          description=values["about"].strip(), devices=["desktop"], may_change=True, kind=template.name)
+        target = app_file(self.folder, project)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(sent), target)
+        self.worker.prepare(project.id)
+        return redirect(f"/p/{project.id}")
+
     def _create(self, form: dict[str, str], csrf: str) -> Answer:
+        if form.get("kind") == "desktop" or form.get("_upload"):
+            return self._create_desktop(form, csrf)
         values = {"url": form.get("url", "")[:500], "name": form.get("name", "")[:60], "about": form.get("about", "")[:2000],
                   "user": form.get("user", "")[:200], "may_change": form.get("may_change", ""),
                   "devices": ",".join(d for d in DEVICES if form.get(f"device_{d}"))}
@@ -394,9 +473,13 @@ class StudioWeb:
             hubpages.form(f"/p/{project.id}/delete", csrf, el("button", icon("trash"), "Delete", type="submit", class_="danger"), class_="inline",
                           data_confirm=f"Delete {project.name}, with its runs, pictures and bugs?"),
         ]
-        sub = join([el("a", project.url, href=project.url, rel="noreferrer noopener", target="_blank"), " · ", pill(project.state), " · ",
-                    pill("info", "Sends forms") if project.may_change else pill("off", "Read-only")])
-        head = heading(project.name, sub=sub, back=("Projects", "/"), actions=actions, tile="globe")
+        if project.kind == "web":
+            sub = join([el("a", project.url, href=project.url, rel="noreferrer noopener", target="_blank"), " · ", pill(project.state), " · ",
+                        pill("info", "Sends forms") if project.may_change else pill("off", "Read-only")])
+        else:
+            sub = join([el("span", project.url.removeprefix("app:"), class_="code"), " · ", pill(project.state), " · ",
+                        pill("info", TEMPLATES[project.kind].title)])
+        head = heading(project.name, sub=sub, back=("Projects", "/"), actions=actions, tile="globe" if project.kind == "web" else "window")
         parts: list[Safe] = [el("p", done[:200], class_="note") if done else Safe("")]
         if busy or project.state == "failed" or not cases:
             parts.append(el("section",
@@ -407,7 +490,7 @@ class StudioWeb:
         pages = len(self.studio.pages(project.id))
         parts.append(el("div",
                         el("div", el("b", str(len(cases))), el("span", "test cases"), class_="stat"),
-                        el("div", el("b", str(pages)), el("span", "pages read"), class_="stat"),
+                        el("div", el("b", str(pages)), el("span", "pages read" if project.kind == "web" else "screens read"), class_="stat"),
                         el("div", el("b", str(len(runs))), el("span", "runs"), class_="stat"),
                         el("div", el("b", str(len(bugs))), el("span", "open bugs"), class_="stat bad" if bugs else "stat"),
                         class_="stats"))
@@ -425,7 +508,8 @@ class StudioWeb:
             parts.append(el("section",
                             el("div", el("h2", el("span", icon("grid"), class_="icon-tile"), "Test cases"),
                                el("div", el("span", f"{sum(c.source == 'rule' for c in cases)} from the QA rules · {sum(c.source == 'ai' for c in cases)} from the AI model",
-                                            class_="small"), el("a", icon("eye"), "Pages read", href=f"/p/{project.id}/pages", class_="btn small soft"), class_="actions-row"),
+                                            class_="small"), el("a", icon("eye"), "Pages read" if project.kind == "web" else "Screen read", href=f"/p/{project.id}/pages",
+                                                 class_="btn small soft"), class_="actions-row"),
                                class_="card-head"),
                             tools, sheet, class_="panel"))
         if runs:
@@ -482,6 +566,8 @@ class StudioWeb:
 
     def _pages(self, project_id: int, csrf: str) -> Answer:
         project = self.studio.project(project_id)
+        if project.kind != "web":
+            return self._screen(project, csrf)
         rows = []
         for url, title, snap in self.studio.pages(project.id):
             forms = snap.get("forms") or []
@@ -494,6 +580,27 @@ class StudioWeb:
                                                        el("th", "Links", class_="num"), el("th", "Headings"))), el("tbody", *rows)), class_="table-box")
         return self._page("Pages read", body, csrf, "/", heading("Pages read", back=(project.name, f"/p/{project.id}"),
                                                                   sub="What QA Bot found when it read the app (only by opening pages, never by sending forms)."))
+
+    def _screen(self, project: Project, csrf: str) -> Answer:
+        found = self.studio.pages(project.id)
+        data = found[0][2] if found else {}
+        picture = self.folder / "shots" / "apps" / f"{project.id}.jpg"
+        shot = el("a", el("img", src=f"/p/{project.id}/screen.jpg", alt="The first screen of the app", class_="shot-big"),
+                  href=f"/p/{project.id}/screen.jpg", target="_blank") if picture.is_file() else el("p", "No picture.", class_="faint")
+        facts = el("dl",
+                   el("dt", "Window"), el("dd", data.get("title") or "-"),
+                   el("dt", "Buttons"), el("dd", ", ".join(data.get("buttons") or []) or "-"),
+                   el("dt", "Fields"), el("dd", ", ".join(data.get("fields") or []) or "-"),
+                   el("dt", "Windows"), el("dd", str(len(data.get("windows") or []))),
+                   class_="kv")
+        body = el("div",
+                  el("section", el("div", el("h2", "The first screen"), class_="card-head"), shot, class_="panel"),
+                  el("div", el("section", el("div", el("h2", "What QA Bot found"), class_="card-head"), facts, class_="panel"),
+                     el("section", el("div", el("h2", "Text on the screen (OCR)"), class_="card-head"),
+                        el("pre", "\n".join(data.get("lines") or []) or data.get("log") or "-"), class_="panel")),
+                  class_="grid-2")
+        return self._page("Screen read", body, csrf, "/", heading("Screen read", back=(project.name, f"/p/{project.id}"),
+                                                                   sub="What QA Bot saw when it started the app in a test machine."))
 
     def _start(self, project_id: int, form: dict[str, str]) -> Answer:
         project = self.studio.project(project_id)
@@ -658,7 +765,16 @@ class StudioWeb:
     def _evidence(self, evidence: dict[str, Any]) -> Safe:
         rows = []
         names = {"script_errors": "Script errors", "failed_files": "Files that could not be loaded", "sent": "Data sent",
-                 "answers": "Answers of the server", "blocked": "Blocked by the network guard"}
+                 "answers": "Answers of the server", "blocked": "Blocked by the network guard",
+                 "log": "What the app wrote", "windows": "Windows on the screen", "screen_text": "Text on the screen (OCR)"}
+        if "screen_text" in evidence:
+            rows = [el("p", str(evidence.get("machine", "")), class_="small")]
+            for key in ("log", "windows", "screen_text"):
+                values = evidence.get(key) or []
+                if values:
+                    rows.append(el("div", el("h3", names[key]), el("pre", "\n".join(str(v) for v in values))))
+            return el("section", el("div", el("h2", el("span", icon("window"), class_="icon-tile"), "What the test machine saw"),
+                                    class_="card-head"), *rows, class_="panel")
         for key, label in names.items():
             values = evidence.get(key) or []
             if values:
@@ -772,7 +888,8 @@ class StudioWeb:
                                el("select", *[el("option", STATE_WORDS[s], value=s, selected=s == bug.state) for s in BUG_STATES], name="state",
                                   aria_label="State"),
                                el("button", "Change", type="submit", class_="soft"), class_="row")
-        repro = el("ol", *[el("li", describe(step)) for step in case.steps], class_="repro") if case else el("p", "-")
+        start = [f"Start {project.url.removeprefix('app:')} in a fresh {TEMPLATES[project.kind].title} test machine"] if project.kind != "web" else []
+        repro = el("ol", *[el("li", text) for text in start + [describe(step) for step in case.steps]], class_="repro") if case else el("p", "-")
         facts = el("dl",
                    el("dt", "App"), el("dd", el("a", project.name, href=f"/p/{project.id}")),
                    el("dt", "Test case"), el("dd", f"{case.code} · {case.title}" if case else "-"),
@@ -804,7 +921,7 @@ class StudioWeb:
         disk = shutil.disk_usage(self.folder) if self.folder.exists() else None
         return {"browser": find_browser() or "", "memory": memory, "disk_free_gb": disk.free / 1024**3 if disk else None,
                 "cpus": os.cpu_count() or 0, "models": model_server(self.model_url), "adb": shutil.which("adb") or "",
-                "docker": shutil.which("docker") or ""}
+                "docker": shutil.which("docker") or "", "lab": self.lab.check() if self.lab is not None else None}
 
     def _machines(self, csrf: str) -> Answer:
         m = self.machine()
@@ -822,10 +939,11 @@ class StudioWeb:
              + ". The fixed QA rules work without a model."),
             ("Worker", "box", "running" if self.worker.busy else "ready", "Busy" if self.worker.busy else "Idle",
              f"Now: {self.worker.busy}" if self.worker.busy else f"{self.worker.waiting()} job(s) waiting. One job runs at a time, so a small server is not filled up."),
-            ("Android apps", "phone", "ready" if m["adb"] else "off", "Ready" if m["adb"] else "Not on this machine",
-             ("adb found: " + m["adb"]) if m["adb"] else "Needs Android in Docker (redroid) on a Linux server."),
-            ("Desktop apps", "window", "off", "Not on this machine", "Needs a Linux test machine (Xvfb, Wine) in Docker."),
-            ("Docker", "box", "ready" if m["docker"] else "off", "Found" if m["docker"] else "Not found", m["docker"] or "Docker runs the Android and desktop test machines."),
+            ("Android apps", "phone", "off", "Not on this machine",
+             "Not built yet. It needs Android in Docker (redroid), which needs the binder module of a Linux kernel"
+             + (": this Docker has it." if (m.get("lab") or {}).get("binder") else
+                ": this Docker does not have it." if (m.get("lab") or {}).get("binder") is False else ".")),
+            *self._lab_cards(m.get("lab"), m["docker"]),
         ]
         grid = el("div", *[el("section", el("div", el("span", icon(ic), class_="icon-tile" + ("" if state in ("ready", "running") else " off")),
                                                pill(state, label), class_="row"),
@@ -835,6 +953,23 @@ class StudioWeb:
                        "things, use a 3B model (for example qwen2.5:3b).", class_="small")
         return self._page("Machines", join([grid, note]), csrf, "/machines",
                           heading("Machines", sub="What this computer can test now. Every value is read from this machine.", tile="lab"))
+
+    @staticmethod
+    def _lab_cards(lab: dict[str, Any] | None, docker: str) -> list[tuple[str, str, str, str, str]]:
+        if not lab or not lab.get("server"):
+            why = (lab or {}).get("why") or "Docker runs the test machines of desktop apps."
+            return [("Desktop apps", "window", "off", "Needs Docker", "Linux programs, and Windows programs in Wine, each in a fresh test machine."),
+                    ("Docker", "box", "off" if not docker else "failed", "Not found" if not docker else "Not running", why)]
+        server, images = lab["server"], lab.get("images") or {}
+        built = [TEMPLATES[name].title for name, ok in images.items() if ok]
+        missing = [TEMPLATES[name].title for name, ok in images.items() if not ok]
+        machines = ("Built: " + ", ".join(built) + ". " if built else "") + \
+            ("Built on first use: " + ", ".join(missing) + "." if missing else "")
+        facts = f"Docker {server.get('version', '')} · {server.get('os', '')}/{server.get('arch', '')}" + \
+            (f" · kernel {server['kernel']}" if server.get("kernel") else "") + \
+            (f" · {server['cpus']} CPUs, {server['memory_gb']} GB for Docker" if server.get("cpus") else "")
+        return [("Desktop apps", "window", "ready", "Ready", "Linux programs, and Windows programs in Wine. " + machines),
+                ("Docker", "box", "ready", "Running", facts)]
 
     # ------------------------------------------------------------------ api
 

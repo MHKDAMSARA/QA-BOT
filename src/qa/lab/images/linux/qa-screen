@@ -1,0 +1,194 @@
+#!/usr/bin/env python3
+"""qa-screen: how QA Bot sees and uses the screen of a test machine.
+
+QA Bot runs it with `docker exec`. Each command does one thing and prints one answer:
+
+  ready               wait until the screen works
+  install FILE        install a .deb package (run as root); prints the program it starts
+  start KIND FILE     start the app under test (KIND: linux or windows)
+  windows             the visible windows, as JSON
+  look                the windows and the words on the screen (OCR), as JSON
+  shot                a JPEG picture of the screen
+  click X Y           a left click at X, Y
+  type TEXT           type the text
+  key KEYS            press keys, for example Return or ctrl+s
+  close WINDOW        ask a window to close, like its close button
+  alive               "yes" while the app runs
+  log                 the last lines that the app wrote
+"""
+
+import json
+import os
+import re
+import shlex
+import subprocess
+import sys
+import time
+
+os.environ.setdefault("DISPLAY", ":99")
+PID_FILE = "/tmp/qa-app.pid"
+LOG_FILE = "/tmp/qa-app.log"
+CMD_FILE = "/tmp/qa-app.cmd"
+SCALE = 2  # the picture is made twice as big for the OCR, which then reads small text better
+
+
+def run(args, data=None, timeout=30):
+    return subprocess.run(args, input=data, capture_output=True, timeout=timeout)
+
+
+def ready():
+    for _ in range(100):
+        if run(["xdpyinfo"]).returncode == 0:
+            print("yes")
+            return
+        time.sleep(0.1)
+    sys.exit("The screen of the test machine did not start.")
+
+
+def install(path):
+    done = run(["dpkg", "--install", path], timeout=600)
+    if done.returncode != 0:
+        lines = [line for line in done.stderr.decode("utf-8", "replace").splitlines() if line.strip()]
+        sys.exit("The package could not be installed: " + " ".join(lines[-4:])[:600])
+    package = run(["dpkg-deb", "--field", path, "Package"]).stdout.decode().strip()
+    files = run(["dpkg", "--listfiles", package]).stdout.decode("utf-8", "replace").splitlines()
+    command = []
+    for name in files:
+        if "/applications/" in name and name.endswith(".desktop") and os.path.isfile(name):
+            for line in open(name, encoding="utf-8", errors="replace"):
+                if line.startswith("Exec="):
+                    command = [part for part in shlex.split(line[5:].strip()) if not part.startswith("%")]
+                    break
+        if command:
+            break
+    if not command:
+        programs = [n for n in files if re.match(r"^/usr/(local/)?(s?bin|games)/[^/]+$", n) and os.path.isfile(n)]
+        command = programs[:1]
+    if not command:
+        sys.exit("The package was installed, but it has no program to start.")
+    with open(CMD_FILE, "w", encoding="utf-8") as handle:
+        json.dump(command, handle)
+    os.chmod(CMD_FILE, 0o644)
+    print(" ".join(command))
+
+
+def start(kind, path):
+    env = dict(os.environ)
+    lower = path.lower()
+    if kind == "windows":
+        env.update(WINEDEBUG="-all", WINEDLLOVERRIDES="mscoree,mshtml=")
+        command = ["wine", "msiexec", "/i", path] if lower.endswith(".msi") else ["wine", path]
+    elif lower.endswith(".deb"):
+        with open(CMD_FILE, encoding="utf-8") as handle:
+            command = json.load(handle)
+    elif lower.endswith(".py"):
+        command = ["python3", path]
+    elif lower.endswith(".sh"):
+        command = ["sh", path]
+    else:
+        if lower.endswith(".appimage"):
+            env["APPIMAGE_EXTRACT_AND_RUN"] = "1"  # no FUSE in a container
+        command = [path]
+    with open(LOG_FILE, "ab") as log:
+        process = subprocess.Popen(command, cwd=os.path.dirname(path) or "/home/tester", env=env, stdout=log, stderr=log,
+                                   stdin=subprocess.DEVNULL, start_new_session=True)
+    with open(PID_FILE, "w", encoding="utf-8") as handle:
+        handle.write(str(process.pid))
+    print(process.pid)
+
+
+def windows():
+    ids = run(["xdotool", "search", "--onlyvisible", "--name", "."]).stdout.decode().split()
+    found = []
+    for wid in ids[:80]:
+        title = run(["xdotool", "getwindowname", wid]).stdout.decode("utf-8", "replace").strip()
+        geometry = {}
+        for line in run(["xdotool", "getwindowgeometry", "--shell", wid]).stdout.decode().splitlines():
+            if "=" in line:
+                key, value = line.split("=", 1)
+                geometry[key] = value
+        try:
+            x, y, w, h = (int(geometry.get(k, "0")) for k in ("X", "Y", "WIDTH", "HEIGHT"))
+        except ValueError:
+            continue
+        if w < 30 or h < 20 or title.lower() in ("fluxbox",):
+            continue
+        found.append({"id": wid, "title": title[:200], "x": x, "y": y, "w": w, "h": h})
+    return found
+
+
+def screen_size():
+    out = run(["xdpyinfo"]).stdout.decode("utf-8", "replace")
+    match = re.search(r"dimensions:\s+(\d+)x(\d+)", out)
+    return [int(match[1]), int(match[2])] if match else [0, 0]
+
+
+def words():
+    picture = run(["import", "-silent", "-window", "root", "-colorspace", "Gray", "-resize", f"{SCALE * 100}%", "png:-"]).stdout
+    out = run(["tesseract", "stdin", "stdout", "--psm", "11", "-l", "eng", "tsv"], data=picture, timeout=120).stdout
+    found = []
+    for row in out.decode("utf-8", "replace").splitlines()[1:]:
+        cols = row.split("\t")
+        if len(cols) < 12 or cols[0] != "5":
+            continue
+        text = cols[11].strip()
+        try:
+            confidence = float(cols[10])
+            left, top, width, height = (int(c) // SCALE for c in cols[6:10])
+        except ValueError:
+            continue
+        if not text or confidence < 45:
+            continue
+        found.append({"text": text[:100], "x": left, "y": top, "w": width, "h": height, "conf": round(confidence)})
+    return found[:3000]
+
+
+def alive():
+    try:
+        pid = int(open(PID_FILE, encoding="utf-8").read().strip())
+        state = open(f"/proc/{pid}/stat", encoding="utf-8").read().rsplit(")", 1)[1].split()[0]
+    except (OSError, ValueError, IndexError):
+        return False
+    return state != "Z"
+
+
+def main(argv):
+    if not argv:
+        sys.exit(__doc__)
+    command, args = argv[0], argv[1:]
+    if command == "ready":
+        ready()
+    elif command == "install" and len(args) == 1:
+        install(args[0])
+    elif command == "start" and len(args) == 2 and args[0] in ("linux", "windows"):
+        start(args[0], args[1])
+    elif command == "windows":
+        print(json.dumps({"screen": screen_size(), "windows": windows()}))
+    elif command == "look":
+        print(json.dumps({"screen": screen_size(), "windows": windows(), "words": words()}))
+    elif command == "shot":
+        sys.stdout.buffer.write(run(["import", "-silent", "-window", "root", "-quality", "72", "jpg:-"]).stdout)
+    elif command == "click" and len(args) == 2 and all(a.isdigit() for a in args):
+        run(["xdotool", "mousemove", "--sync", args[0], args[1], "click", "1"])
+    elif command == "type" and len(args) == 1:
+        run(["xdotool", "type", "--delay", "40", "--", args[0]], timeout=120)
+    elif command == "key" and len(args) == 1 and re.fullmatch(r"[A-Za-z0-9_+]{1,40}", args[0]):
+        run(["xdotool", "key", "--clearmodifiers", "--", args[0]])
+    elif command == "close" and len(args) == 1 and args[0].isdigit():
+        run(["wmctrl", "-i", "-c", args[0]])
+    elif command == "alive":
+        print("yes" if alive() else "no")
+    elif command == "log":
+        try:
+            with open(LOG_FILE, "rb") as handle:
+                handle.seek(0, 2)
+                handle.seek(max(0, handle.tell() - 4000))
+                sys.stdout.buffer.write(handle.read())
+        except OSError:
+            pass
+    else:
+        sys.exit("qa-screen: this command is not known.")
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

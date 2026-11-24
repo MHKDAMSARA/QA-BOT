@@ -1,8 +1,10 @@
 """The background worker of the AI QA engineer: one job at a time.
 
-A job is "prepare" (explore the app, then write the test cases) or "run" (run the
-cases). Only one browser and one model call are busy at a time, so a small server
-(for example a VPS with 12 GB that also runs other things) is not filled up.
+A job is "prepare" (read the app, then write the test cases) or "run" (run the
+cases). Only one browser, one test machine and one model call are busy at a time, so
+a small server (for example a VPS with 12 GB that also runs other things) is not
+filled up. Web apps are read and run in the browser; desktop apps in the test
+machines of the lab (Docker).
 """
 
 from __future__ import annotations
@@ -11,12 +13,17 @@ import queue
 import threading
 import traceback
 from collections.abc import Callable
+from contextlib import AbstractContextManager
 from pathlib import Path
 
 from qa import devtools
+from qa.lab.docker import LabError
+from qa.lab.machines import Lab
+from qa.lab.screen import Machine
 from qa.studio import plan
 from qa.studio.browse import Browse
 from qa.studio.db import Case, Project, Studio
+from qa.studio.desktop import DesktopRunner, app_file, read_app, template_of
 from qa.studio.explore import explore
 from qa.studio.run import Runner
 
@@ -25,11 +32,15 @@ Planner = Callable[[Studio, Project, list[dict]], int]  # adds the model's cases
 
 class Worker:
     def __init__(self, studio: Studio, folder: Path, *, ai_planner: Planner | None = None,
-                 browse_factory: Callable[[str], Browse] | None = None) -> None:
+                 browse_factory: Callable[[str], Browse] | None = None, lab: Lab | None = None,
+                 machine_factory: Callable[[Project], AbstractContextManager[Machine]] | None = None) -> None:
         self.studio = studio
+        self.folder = folder
         self.shots = folder / "shots"
         self.ai_planner = ai_planner
+        self.lab = lab
         self._factory = browse_factory or (lambda url: Browse(url))
+        self._machine_factory = machine_factory
         self._jobs: queue.Queue[tuple[str, int]] = queue.Queue()
         self._stop: set[int] = set()
         self._thread: threading.Thread | None = None
@@ -70,6 +81,9 @@ class Worker:
                 elif kind == "run":
                     if item in self._stop:
                         self.studio.set_run_state(item, "stopped", "Stopped before it started.")
+                    elif self.studio.project(self.studio.run(item).project_id).kind != "web":
+                        DesktopRunner(self.studio, self.shots, machine=self.machine,
+                                      should_stop=lambda run_id: run_id in self._stop).run(item)
                     else:
                         Runner(self.studio, self.shots, should_stop=lambda run_id: run_id in self._stop,
                                browse_factory=self._factory).run(item)
@@ -90,9 +104,20 @@ class Worker:
             run = self.studio.run(item)
             self.studio.say(run.project_id, "fail", f"The run stopped: {text}", item)
 
+    def machine(self, project: Project) -> AbstractContextManager[Machine]:
+        """A fresh test machine with the app of a desktop project in it."""
+        if self._machine_factory is not None:
+            return self._machine_factory(project)
+        if self.lab is None:
+            raise LabError("This hub has no test lab.")
+        return Machine(self.lab.docker, template_of(project), app_file(self.folder, project))
+
     def _prepare(self, project_id: int) -> None:
         studio = self.studio
         project = studio.project(project_id)
+        if project.kind != "web":
+            self._prepare_desktop(project)
+            return
 
         def say(text: str) -> None:
             studio.say(project_id, "explore", text)
@@ -115,7 +140,21 @@ class Worker:
             studio.save_page(project_id, str(page["url"]), str(page.get("title") or ""), page)
         studio.set_project_state(project_id, "planning", "Writing the test cases.")
         login = (project.login_user, project.login_secret) if project.login_user else None
-        drafts = plan.rule_cases(pages, login)
+        self._keep(project_id, plan.rule_cases(pages, login))
+        if self.ai_planner is not None:
+            try:
+                added = self.ai_planner(studio, project, pages)
+                studio.say(project_id, "plan", f"The model added {added} test cases from your description." if added
+                           else "The model added no test cases.")
+            except Exception as err:  # noqa: BLE001 - the rule cases are still there
+                studio.say(project_id, "fail", f"The model could not add cases: {err}")
+        studio.set_project_state(project_id, "ready", "")
+        studio.say(project_id, "ready", "The test plan is ready. Check the cases, then start a run.")
+
+
+    def _keep(self, project_id: int, drafts: list[plan.Draft]) -> None:
+        """Save the rule cases (a case that is there already keeps its number and history)."""
+        studio = self.studio
         kept: set[int] = set()
         new = 0
         for draft in drafts:
@@ -126,15 +165,33 @@ class Worker:
         studio.say(project_id, "plan", f"Wrote {len(drafts)} test cases from the fixed QA rules"
                    + (f" ({new} new)" if new != len(drafts) else "")
                    + (f"; {retired} are no longer in the app and were retired." if retired else "."))
-        if self.ai_planner is not None:
-            try:
-                added = self.ai_planner(studio, project, pages)
-                studio.say(project_id, "plan", f"The model added {added} test cases from your description." if added
-                           else "The model added no test cases.")
-            except Exception as err:  # noqa: BLE001 - the rule cases are still there
-                studio.say(project_id, "fail", f"The model could not add cases: {err}")
-        studio.set_project_state(project_id, "ready", "")
-        studio.say(project_id, "ready", "The test plan is ready. Check the cases, then start a run.")
+
+    def _prepare_desktop(self, project: Project) -> None:
+        studio = self.studio
+
+        def say(text: str) -> None:
+            studio.say(project.id, "explore", text)
+
+        studio.set_project_state(project.id, "exploring", "Starting the app in a test machine.")
+        if self._machine_factory is None:
+            check = self.lab.check(fresh=True) if self.lab is not None else {"server": {}, "why": "This hub has no test lab."}
+            if not check["server"]:
+                why = check["why"] or "Docker does not answer."
+                studio.set_project_state(project.id, "failed", why)
+                say(f"Desktop apps run in Docker test machines, and Docker cannot be used: {why}")
+                return
+        try:
+            if self.lab is not None and self._machine_factory is None:
+                self.lab.ensure(template_of(project), say)
+            drafts = read_app(studio, project, self.machine, self.shots, say)
+        except LabError as err:
+            studio.set_project_state(project.id, "failed", str(err))
+            say(f"The test machine could not be used: {err}")
+            return
+        studio.set_project_state(project.id, "planning", "Writing the test cases.")
+        self._keep(project.id, drafts)
+        studio.set_project_state(project.id, "ready", "")
+        studio.say(project.id, "ready", "The test plan is ready. Check the cases, then start a run.")
 
 
 def save_draft(studio: Studio, project_id: int, draft: plan.Draft) -> tuple[Case, bool]:

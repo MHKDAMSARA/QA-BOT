@@ -103,6 +103,34 @@ is not there is dropped.
 - **Few dependencies.** Only pydantic and typer. The browser driver, the web server and
   the Excel writer use only the Python standard library.
 
+## Desktop apps (Docker)
+
+QA Bot also tests desktop programs: Linux programs (`.AppImage`, `.deb`, `.py` and
+others) and Windows programs (`.exe`, `.msi`) in Wine. Upload the file on **New test →
+Desktop app**. Every test case gets a fresh Docker container (`qa/lab`) with:
+
+- a virtual 1280 × 800 screen (Xvfb) and a small window manager,
+- no network, at most 2 CPUs, 2 GB of memory and 512 processes, no extra rights,
+  and a user without rights for the app,
+- `qa-screen`, a small helper that lists the windows, reads the words on the screen with
+  Tesseract OCR, takes pictures, and clicks and types with xdotool.
+
+QA Bot reads the first screen of the app and writes the cases of every desktop app (it
+starts, fits the screen, keeps running, has a title, closes with its close button), one
+case for every safe button on the screen, and an empty-form case when there are fields.
+A crash, an error window or a form that takes empty fields becomes a bug, with a picture
+of every step and the last lines the app wrote.
+
+```bash
+python -m qa lab check            # is Docker there, which machines are built, can Android run
+python -m qa lab build linux      # optional: the machine is also built on first use
+python -m qa lab build windows    # the Wine machine (about 1.5 GB)
+```
+
+On Windows this needs Docker Desktop with WSL 2. The test app `tests/desktop_app.py` has
+two known faults (a crash on Help, a form that takes empty fields), and
+`tests/test_lab.py` checks that exactly those two are found.
+
 ## On a small server
 
 Only one job runs at a time, with one browser. A 3B model needs about 2.5 GB of memory
@@ -112,9 +140,14 @@ the memory, the model server, and whether Android or Docker are there.
 
 ## Not built yet
 
-- **Android and desktop apps.** The plan is Android in Docker (redroid) and Linux or
-  Windows (Wine) desktop apps in Docker, on a Linux server. iPhone, iPad and Mac apps need
-  a Mac, so they are not planned.
+- **Android apps.** The plan is Android in Docker (redroid) on a Linux server whose kernel
+  has the binder module (`qa lab check` tells). iPhone, iPad and Mac apps need a Mac, so
+  they are not planned.
+- **Desktop apps, more of them.** The model does not write desktop cases yet; the cases
+  come from the fixed rules. Typing into fields is not planned by the rules yet. Wine is not
+  Windows: big .NET (WPF) programs and games may not run. A `.deb` package gets no extra
+  packages (the machine has no network); the common libraries of desktop apps (GTK 3, NSS)
+  are in the machine.
 - **Complex widgets.** The rules read standard HTML forms. For custom widgets (date
   pickers, sliders), the cases come from the model as far as it can see them on the page.
 

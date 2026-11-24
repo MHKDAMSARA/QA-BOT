@@ -40,7 +40,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 from qa import backup as backups
-from qa import chat, hubpages, recipes, review, runqueue
+from qa import chat, hubpages, recipes, review, runqueue, upload
 from qa import scope as scopes
 from qa.checkout import CheckoutError, commit_id
 from qa.config import ConfigError, load_config
@@ -60,6 +60,7 @@ from qa.hubauth import (
 )
 from qa.hubpages import Safe
 from qa.index import index_file
+from qa.lab.machines import Lab
 from qa.llm import LlmClient, LlmError
 from qa.models import FindingKind, JobStatus, LlmConfig, ProofLevel, QaConfig, ReviewChoice
 from qa.paths import QaPaths
@@ -77,6 +78,8 @@ DEFAULT_PORT = 8765
 MAX_BODY_BYTES = 64 * 1024  # a bigger form is refused
 MAX_DRAIN_BYTES = 1024 * 1024  # a body up to this size is read before it is refused
 MAX_FIELDS = 30
+MAX_UPLOAD_BYTES = 400 * 1024 * 1024  # the app file of a desktop test
+UPLOAD_PATHS = ("/test/new",)  # the only pages that take a file
 RUNS_SHOWN = 10
 REVIEW_SHOWN = 20
 MACHINE_CACHE_S = 300.0
@@ -168,14 +171,32 @@ class Hub:
         folder = paths.home / "studio"
         self.studio = Studio(folder / "studio.sqlite")
         self.studio.end_unfinished()
+        self.lab = Lab()
+        self.uploads = folder / "uploads"
+        for left in self.uploads.glob("upload-*.part"):  # an upload that a stop of the hub cut off
+            left.unlink(missing_ok=True)
         planner = None
         if model:
             config = LlmConfig(enabled=True, model=model, context_tokens=4096, prompt_tokens=1500, max_output_tokens=700, timeout_s=900)
             planner = studio_ai.make_planner(LlmClient(config, paths.llm_log))
-        self.studio_worker = Worker(self.studio, folder, ai_planner=planner)
-        self.studio_web = StudioWeb(self.studio, self.studio_worker, folder, model=model)
+        self.studio_worker = Worker(self.studio, folder, ai_planner=planner, lab=self.lab)
+        self.studio_web = StudioWeb(self.studio, self.studio_worker, folder, model=model, lab=self.lab, uploads=self.uploads)
 
     # ------------------------------------------------------------ requests
+
+    def may_upload(self, path: str, headers: dict[str, str]) -> bool:
+        """A file may be sent only to a page that takes one, from a page of the hub, by a device that is logged in.
+
+        This is checked before the body is read, so nobody else can fill the disk.
+        """
+        if path not in UPLOAD_PATHS or headers.get("host", "").lower() not in self.hosts:
+            return False
+        request = Request("POST", path, {}, headers)
+        try:
+            _session_id, session = self._session(request)
+        except HubAuthError:
+            return False
+        return session is not None and self._from_own_page(request)
 
     def respond(self, request: Request) -> Response:
         """The answer to one request. Every check is here, in this order."""
@@ -719,6 +740,8 @@ def _handler(hub: Hub) -> type[BaseHTTPRequestHandler]:
                 length = int(self.headers.get("Content-Length", "0"))
             except ValueError:
                 return None
+            if kind == "multipart/form-data":
+                return self._upload(length)
             if not 0 <= length <= MAX_DRAIN_BYTES:
                 return None
             # A body that will be refused is still read first. If the hub closed
@@ -734,7 +757,27 @@ def _handler(hub: Hub) -> type[BaseHTTPRequestHandler]:
                 fields = parse_qs(raw.decode("utf-8"), keep_blank_values=True, max_num_fields=MAX_FIELDS)
             except (ValueError, UnicodeDecodeError):
                 return None
-            return {name: values[-1] for name, values in fields.items()}
+            # A name that starts with "_" is set only by the hub (the path of an upload).
+            return {name: values[-1] for name, values in fields.items() if not name.startswith("_")}
+
+        def _upload(self, length: int) -> dict[str, str] | None:
+            """A form with one file. It is read only for a logged-in device (see Hub.may_upload)."""
+            headers = {name.lower(): value for name, value in self.headers.items()}
+            boundary = upload.boundary_of(self.headers.get("Content-Type", ""))
+            path = urlsplit(self.path).path
+            if boundary is None or not 0 < length <= MAX_UPLOAD_BYTES + MAX_BODY_BYTES or not hub.may_upload(path, headers):
+                self.close_connection = True  # the body is not read
+                return None
+            try:
+                fields, sent = upload.read_form(self.rfile, length, boundary, hub.uploads, max_file=MAX_UPLOAD_BYTES,
+                                                max_fields=MAX_FIELDS)
+            except (upload.UploadError, OSError):
+                self.close_connection = True
+                return None
+            form = {name: value for name, value in fields.items() if not name.startswith("_")}
+            if sent is not None:
+                form["_upload"], form["_upload_name"] = str(sent[1]), sent[0]
+            return form
 
         def _answer(self) -> None:
             parts = urlsplit(self.path)
@@ -759,6 +802,9 @@ def _handler(hub: Hub) -> type[BaseHTTPRequestHandler]:
                     # Only the class name: the text of an unknown error could hold a secret.
                     print(f"qa hub: a request failed ({type(exc).__name__})", file=sys.stderr)
                     response = _plain(500, "The hub has a problem with this page.")
+                finally:
+                    if form.get("_upload"):
+                        Path(form["_upload"]).unlink(missing_ok=True)  # the page took a copy, or refused it
             try:
                 self.send_response(response.status)
                 for name, value in {**HEADERS, **response.headers}.items():

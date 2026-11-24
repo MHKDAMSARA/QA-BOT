@@ -1,3 +1,5 @@
 # Shell scripts run on Linux or in WSL. They must keep Unix line ends,
 # also in a checkout on Windows.
 *.sh text eol=lf
+# The files of the Docker test machines run on Linux: keep their line ends as LF.
+src/qa/lab/images/** text eol=lf

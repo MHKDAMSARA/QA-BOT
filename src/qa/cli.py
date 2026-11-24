@@ -82,6 +82,11 @@ app.add_typer(hook_app, name="hook")
 app.add_typer(queue_app, name="queue")
 app.add_typer(scope_app, name="scope")
 app.add_typer(hub_app, name="hub")
+lab_app = typer.Typer(
+    help="The test lab: fresh Docker test machines for desktop apps (Linux, and Windows programs in Wine).",
+    no_args_is_help=True,
+)
+app.add_typer(lab_app, name="lab")
 
 
 @app.callback()
@@ -514,6 +519,50 @@ def eval_run(project: ProjectOption = Path("."), file: FileOption = None) -> Non
     if card.stopped:
         raise typer.Exit(code=EXIT_FAILED)
     raise typer.Exit(code=0 if card.passed else 1)
+
+
+# --------------------------------------------------------------------------
+# The test lab
+# --------------------------------------------------------------------------
+
+
+@lab_app.command("check")
+def lab_check() -> None:
+    """Show what the test lab of this machine can run: Docker, the machines, Android."""
+    from qa.lab.machines import TEMPLATES, Lab
+
+    found = Lab().check(fresh=True)
+    if not found["cli"]:
+        typer.echo("Docker: not installed. Desktop apps need Docker (Docker Desktop on Windows, docker.io on Linux).")
+        raise typer.Exit(1)
+    if not found["server"]:
+        typer.echo(f"Docker: installed ({found['cli']}), but it cannot be used: {found['why']}")
+        raise typer.Exit(1)
+    server = found["server"]
+    typer.echo(f"Docker: {server.get('version')} on {server.get('os')}/{server.get('arch')}, kernel {server.get('kernel', '?')}, "
+               f"{server.get('cpus', '?')} CPUs, {server.get('memory_gb', '?')} GB")
+    for name, ok in found["images"].items():
+        typer.echo(f"Machine {TEMPLATES[name].title}: {'built' if ok else 'not built yet (qa lab build ' + name + ')'}")
+    binder = found["binder"]
+    typer.echo("Android (redroid): " + ("possible, the kernel has binder" if binder else
+                                       "not possible here, the kernel has no binder" if binder is False else "unknown (build the Linux machine first)"))
+
+
+@lab_app.command("build")
+def lab_build(
+    machine: Annotated[str, typer.Argument(help="linux or windows (windows also builds linux).")] = "linux",
+) -> None:
+    """Build a test machine now (it is also built on first use). This takes a few minutes."""
+    from qa.lab.docker import LabError
+    from qa.lab.machines import TEMPLATES, Lab
+
+    if machine not in TEMPLATES:
+        _stop(f"There is no machine {machine!r}. Choose one of: {', '.join(TEMPLATES)}.")
+    try:
+        Lab().ensure(TEMPLATES[machine], typer.echo)
+    except LabError as err:
+        _stop(str(err))
+    typer.echo(f"The {TEMPLATES[machine].title} machine is ready.")
 
 
 # --------------------------------------------------------------------------
