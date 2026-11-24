@@ -968,9 +968,13 @@ class Store:
 
     def _queued_jobs(self) -> list[Job]:
         """All QUEUED jobs, oldest first."""
+        return self.jobs_with_status(JobStatus.QUEUED)
+
+    def jobs_with_status(self, status: JobStatus) -> list[Job]:
+        """All jobs with this status, oldest first."""
         rows = self._conn.execute(
             "SELECT * FROM jobs WHERE status = ? ORDER BY id",
-            (JobStatus.QUEUED.value,),
+            (JobStatus(status).value,),
         ).fetchall()
         return [_job(row) for row in rows]
 

@@ -8,8 +8,18 @@ from pathlib import Path
 
 import pytest
 
+from tests.fake_ollama import FakeOllama
+
 # Windows error "A required privilege is not held by the client".
 _WINDOWS_NO_PRIVILEGE = 1314
+
+
+@pytest.fixture
+def ollama() -> Iterator[FakeOllama]:
+    """A stand-in for the model server, on 127.0.0.1. No real model is used in the tests."""
+    server = FakeOllama().start()
+    yield server
+    server.stop()
 
 
 @pytest.fixture(autouse=True)

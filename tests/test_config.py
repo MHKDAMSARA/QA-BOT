@@ -12,7 +12,15 @@ from qa.config import (
     load_config,
     write_default_config,
 )
-from qa.models import ProjectConfig, QaConfig, SandboxConfig, ScannersConfig, TestsConfig
+from qa.models import (
+    LlmConfig,
+    NotifyConfig,
+    ProjectConfig,
+    QaConfig,
+    SandboxConfig,
+    ScannersConfig,
+    TestsConfig,
+)
 
 
 def _write(tmp_path: Path, text: str) -> Path:
@@ -71,8 +79,26 @@ def test_unknown_key_is_named(tmp_path: Path) -> None:
 
 
 def test_unknown_section_is_named(tmp_path: Path) -> None:
-    _write(tmp_path, '[project]\nname = "shop"\n[llm]\nmodel = "x"\n')
-    assert "has an unknown key: llm." in _error(tmp_path)
+    _write(tmp_path, '[project]\nname = "shop"\n[cloud]\nmodel = "x"\n')
+    assert "has an unknown key: cloud." in _error(tmp_path)
+
+
+def test_the_local_model_is_off_until_the_file_turns_it_on(tmp_path: Path) -> None:
+    _write(tmp_path, '[project]\nname = "shop"\n')
+    assert load_config(tmp_path).llm == LlmConfig() and not LlmConfig().enabled
+    _write(tmp_path, '[project]\nname = "shop"\n[llm]\nenabled = true\nmodel = "qwen2.5-coder:7b"\nprompt_tokens = 900\n')
+    llm = load_config(tmp_path).llm
+    assert llm.enabled and llm.model == "qwen2.5-coder:7b" and llm.prompt_tokens == 900
+    assert llm.base_url == "http://127.0.0.1:11434" and llm.context_tokens == 4096
+
+
+def test_a_window_that_is_too_short_for_the_evidence_is_refused(tmp_path: Path) -> None:
+    _write(tmp_path, '[project]\nname = "shop"\n[llm]\ncontext_tokens = 2048\nprompt_tokens = 1500\n')
+    message = _error(tmp_path)
+    assert "has a wrong value for the key llm" in message and "context_tokens must be at least" in message
+    _write(tmp_path, '[project]\nname = "shop"\n[llm]\napi_key = "hunter2-very-long"\n')
+    message = _error(tmp_path)
+    assert "has an unknown key: llm.api_key." in message and "hunter2" not in message
 
 
 def test_missing_required_key(tmp_path: Path) -> None:
@@ -104,7 +130,7 @@ def test_template_loads_and_shows_the_real_defaults(tmp_path: Path) -> None:
 
 def test_template_shows_every_option() -> None:
     text = default_config_text("shop")
-    for model in (ProjectConfig, TestsConfig, ScannersConfig, SandboxConfig):
+    for model in (ProjectConfig, TestsConfig, ScannersConfig, SandboxConfig, LlmConfig, NotifyConfig):
         for field in model.model_fields:
             assert f"{field} = " in text or f"[scanners.{field}]" in text, field
 

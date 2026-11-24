@@ -149,6 +149,14 @@ def clean_checkout(repo_dir: Path, commit: str, dest_dir: Path) -> str:
     return sha
 
 
+def commit_id(repo_dir: Path, commit: str) -> str:
+    """The full ID of a commit name such as "HEAD". Raises ``CheckoutError``."""
+    _check_commit_text(commit)
+    repo_dir = repo_dir.resolve()
+    _check_repository(repo_dir)
+    return _resolve_commit(repo_dir, commit)
+
+
 def is_commit_id(text: str) -> bool:
     """True for a full commit ID: 40 or 64 small hex characters."""
     return _SHA.fullmatch(text) is not None

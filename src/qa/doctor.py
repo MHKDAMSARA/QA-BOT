@@ -1,8 +1,9 @@
 """qa doctor, first version: look at this machine and say what is possible.
 
 This version only LOOKS. It checks that a tool is on PATH; it does not start
-the tool. It measures no model speed (that comes in Phase 2). So the profile
-is a first guess, and ON means "possible on this machine", nothing more.
+the tool. It measures no model speed ("qa model check" does that, see
+qa.modelcheck). So the profile is a first guess, and ON means "possible on
+this machine", nothing more.
 
 Every look at the machine goes through a Probes object, so tests can
 describe a fake machine. Probe output is untrusted: only numbers are read
@@ -59,7 +60,10 @@ SANDBOX_NEEDS_LINUX = (
     "sandbox: none is the only choice here, not isolated."
 )
 
-NOT_MEASURED = "This profile is a first guess from the hardware. Nothing is measured yet."
+NOT_MEASURED = (
+    "This profile is a first guess from the hardware. Nothing is measured yet. "
+    'To measure the local model of a project, use "qa model check".'
+)
 NVIDIA_ONLY = "Only NVIDIA cards are detected in this version."
 ON_MEANING = (
     "ON means: possible on this machine. Tools are only looked up on PATH, they are not started."

@@ -119,6 +119,35 @@ gvisor = "auto"
 memory = "2g"
 cpus = 2.0
 pids_limit = 512
+
+[llm]
+# The local model. It is only used by "qa ask ... --explain", "qa ask auto"
+# and "qa model check". With enabled = false no model is asked anything.
+enabled = false
+# The kind of model server. Only "ollama" is known in this version.
+backend = "ollama"
+# The model server. It must run on this computer: another address is refused.
+base_url = "http://127.0.0.1:11434"
+# Name of the model in the server, for example "qwen2.5-coder:7b". Default: not set.
+model = ""
+# The window (in tokens) that the server must use. A prompt that does not
+# fit is refused. It is never sent in a cut form.
+# It must be at least prompt_tokens + max_output_tokens + 700.
+context_tokens = 4096
+# How much evidence (in tokens) the model gets with one question. Less is faster.
+prompt_tokens = 1500
+# The longest answer of the model, in tokens.
+max_output_tokens = 250
+# Time limit for one answer, in seconds.
+timeout_s = 900
+
+[notify]
+# A push message to your phone when a queued or nightly run ends (ntfy).
+# It says only "QA run finished: N new item(s)". It names no project, no
+# file and no finding. Write the address of your topic here, for example
+# "https://ntfy.sh/a-long-secret-name". An access token is read from the
+# environment variable QA_NTFY_TOKEN. Default: not set, nothing is sent.
+ntfy_url = ""
 """
 
 

@@ -609,6 +609,22 @@ def find_symbols(path: Path, name: str, limit: int = 10) -> list[Symbol]:
     return [Symbol(**dict(row)) for row in rows]
 
 
+def code_at(path: Path, file_path: str, line: int) -> list[Hit]:
+    """The stored piece of the file ``file_path`` that holds the line ``line``."""
+    conn = _connect(path, create=False)
+    with closing(conn):
+        try:
+            rows = conn.execute(
+                "SELECT path, symbol, kind, start_line, end_line, text, 0.0 AS score FROM chunks"
+                " WHERE path = ? AND CAST(start_line AS INTEGER) <= ? AND CAST(end_line AS INTEGER) >= ?"
+                " ORDER BY CAST(start_line AS INTEGER) DESC LIMIT 1",
+                (file_path, line, line),
+            ).fetchall()
+        except sqlite3.Error:
+            raise CodeIndexError(f"The code index file cannot be read: {path}") from None
+    return [_hit(row) for row in rows]
+
+
 def symbol_code(path: Path, file_path: str, name: str, limit: int = 2) -> list[Hit]:
     """The stored text of the function ``name`` in the file ``file_path``."""
     conn = _connect(path, create=False)

@@ -7,10 +7,10 @@ This is the base of the chat (PLAN.md, section 7, Phase 2, "Chat v1"):
   history, pieces of the code index. Every piece gets a label: S1, S2, ...
 * When there is no evidence, the code says so. Nothing is guessed.
 
-In this version no model is connected, so the answer IS the evidence.
-Later a local model may pick the recipe and write a short summary that
-points to the labels. The model will never fetch evidence itself, and
-code will check every label that it uses.
+Without a model, the answer IS the evidence. With a local model
+(qa.chat), the model may pick the recipe and write a short summary that
+points to the labels. The model never fetches evidence itself, and code
+checks every label that it uses.
 
 Every recipe only reads. Text from tests, scanners, git and code is
 untrusted: it is made safe for the terminal before it becomes evidence.
@@ -58,7 +58,7 @@ MAX_EVIDENCE = 20
 MAX_NAMES = 15  # test names listed in one piece of evidence
 GIT_LINES = 30
 NO_EVIDENCE = "No evidence was found. So nothing can be said about this question."
-EVIDENCE_ONLY = "This is evidence only. No model is connected, so there is no summary."
+EVIDENCE_ONLY = "This is evidence only. Add --explain to get a short summary from the local model."
 
 _FAILED = (TestOutcome.FAILED, TestOutcome.ERROR)
 _TEST_KINDS = (FindingKind.TEST_FAILURE, FindingKind.FLAKY_TEST)
@@ -114,8 +114,12 @@ def _answer(recipe: str, question: str, pack: _Pack, notes: Sequence[str] = ()) 
     return Answer(recipe=recipe, question=question, evidence=pack.items, notes=all_notes)
 
 
-def render_answer(answer: Answer) -> str:
-    """The answer as plain text for the terminal."""
+def render_answer(answer: Answer, summary_follows: bool = False) -> str:
+    """The answer as plain text for the terminal.
+
+    ``summary_follows``: a summary of the model is printed after it, so
+    the last line "this is evidence only" is left out.
+    """
     lines = [f"Question: {answer.question}", ""]
     if not answer.evidence:
         lines += [NO_EVIDENCE, ""]
@@ -124,7 +128,7 @@ def render_answer(answer: Answer) -> str:
         lines += [f"     {text}" for text in item.text.splitlines() or [""]]
         lines.append("")
     lines += [f"Note: {note}" for note in answer.notes]
-    if answer.evidence:
+    if answer.evidence and not summary_follows:
         lines.append(EVIDENCE_ONLY)
     return "\n".join(lines).rstrip("\n") + "\n"
 
@@ -485,6 +489,44 @@ def not_tested(ctx: Context, run_id: int | None = None) -> Answer:
     for item in items:
         pack.add(f"run {run.id}, not tested", f"{one_line(item.area, 80)}: {one_line(item.reason, 400)}")
     return _answer("not-tested", f"What was not tested in run {run.id}?", pack)
+
+
+def about_finding(ctx: Context, finding: StoredFinding, run_id: int | None = None) -> Answer:
+    """The evidence for one finding: what the tool reported, other findings
+    of the same rule, and the code at that place.
+
+    This is not a question of the fixed list. The labels of the model use it."""
+    run = _pick_run(ctx, run_id)
+    short = finding.fingerprint[:8]
+    pack = _Pack()
+    notes: list[str] = []
+    pack.add(
+        f"run {run.id}, finding {short}",
+        "\n".join([*describe(finding), f"First seen in run {finding.first_run_id}."]),
+    )
+    same = [
+        other
+        for other in ctx.store.findings_for_run(run.id)
+        if other.fingerprint != finding.fingerprint and other.tool == finding.tool and other.rule_id == finding.rule_id
+    ]
+    if same:
+        places = ", ".join(
+            one_line(other.path, 120) + (f" line {other.line}" if other.line is not None else "")
+            for other in same[:MAX_NAMES]
+        )
+        pack.add(f"run {run.id}, findings", f"The same rule reports {len(same)} more finding(s) in this run: {places}.")
+    # For a secret, no code is shown: that line is the place of the secret.
+    if finding.kind is not FindingKind.SECRET and finding.path and finding.line is not None:
+        problem = _index_problem(ctx, run)
+        if problem:
+            notes.append(f"{problem} So no code is shown.")
+        else:
+            try:
+                for hit in index.code_at(ctx.index_path, finding.path.replace("\\", "/"), finding.line):
+                    pack.add(_hit_source(hit), hit.text)
+            except index.CodeIndexError as err:
+                notes.append(f"{err} So no code is shown.")
+    return _answer("finding", f"What does the finding {short} say?", pack, notes)
 
 
 def code(ctx: Context, words: str, top: int = 6, run_id: int | None = None) -> Answer:

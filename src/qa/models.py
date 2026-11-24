@@ -13,7 +13,7 @@ from __future__ import annotations
 from enum import StrEnum
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 # --------------------------------------------------------------------------
 # Enums
@@ -298,6 +298,49 @@ class SandboxConfig(BaseModel):
     pids_limit: int = 512
 
 
+# Room in the window for the fixed part of a prompt and for the question.
+PROMPT_RESERVE_TOKENS = 700
+
+
+class LlmConfig(BaseModel):
+    """The local model (PLAN.md, section 7, Phase 2). Off by default."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = False
+    # Only "ollama" is known in this version.
+    backend: Literal["ollama"] = "ollama"
+    # The model server. It must be on this machine: another address is refused.
+    base_url: str = "http://127.0.0.1:11434"
+    model: str = ""  # for example "qwen2.5-coder:7b"
+    # The window that the server must use. A prompt that does not fit is
+    # refused. It is never sent in a cut form.
+    context_tokens: int = Field(default=4096, ge=1024, le=262144)
+    # How much evidence the model gets with one question. Less is faster.
+    prompt_tokens: int = Field(default=1500, ge=200, le=200000)
+    max_output_tokens: int = Field(default=250, ge=16, le=8192)
+    timeout_s: int = Field(default=900, ge=1, le=86400)
+
+    @model_validator(mode="after")
+    def _evidence_fits_the_window(self) -> LlmConfig:
+        needed = self.prompt_tokens + self.max_output_tokens + PROMPT_RESERVE_TOKENS
+        if needed > self.context_tokens:
+            raise ValueError(
+                "context_tokens must be at least prompt_tokens + max_output_tokens + "
+                f"{PROMPT_RESERVE_TOKENS} (that is {needed} here)"
+            )
+        return self
+
+
+class NotifyConfig(BaseModel):
+    """A push message when a queued or nightly run ends. Off until an address is set."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    # The address of your ntfy topic, for example "https://ntfy.sh/a-long-secret-name".
+    ntfy_url: str = ""
+
+
 class QaConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -305,6 +348,8 @@ class QaConfig(BaseModel):
     tests: TestsConfig = Field(default_factory=TestsConfig)
     scanners: ScannersConfig = Field(default_factory=ScannersConfig)
     sandbox: SandboxConfig = Field(default_factory=SandboxConfig)
+    llm: LlmConfig = Field(default_factory=LlmConfig)
+    notify: NotifyConfig = Field(default_factory=NotifyConfig)
 
 
 # --------------------------------------------------------------------------
