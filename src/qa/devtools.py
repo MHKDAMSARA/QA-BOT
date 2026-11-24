@@ -10,7 +10,9 @@ a WebSocket and asks for a few things:
 * how long the page needed to load,
 * the page as its scripts built it, and a picture of it.
 
-Nothing else is asked: no click, no typing, no form.
+The website check asks nothing else: no click, no typing, no form. The AI QA
+engineer (qa.studio.browse) uses the same client to click and type, in an app
+that the owner allowed, with its own network guard.
 
 The WebSocket client and the protocol client are small and written here,
 so nothing has to be installed. Only one page is driven at a time.
@@ -31,7 +33,7 @@ import subprocess
 import tempfile
 import time
 import urllib.parse
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -163,6 +165,24 @@ class Protocol:
         self._next = 0
         self.session = ""
         self.events: list[dict[str, Any]] = []
+        # Sees every event first. When it gives True, the event is handled and not kept.
+        # It may use send(), never call() (that would wait inside a wait).
+        self.on_event: Callable[[dict[str, Any]], bool] | None = None
+
+    def _keep(self, message: dict[str, Any]) -> None:
+        if "method" not in message:
+            return  # the answer to a call that nobody waits for
+        if self.on_event is not None and self.on_event(message):
+            return
+        self.events.append(message)
+
+    def send(self, method: str, params: dict[str, Any] | None = None, *, page: bool = True) -> None:
+        """Send a call and do not wait: its answer is dropped."""
+        self._next += 1
+        message: dict[str, Any] = {"id": self._next, "method": method, "params": params or {}}
+        if page and self.session:
+            message["sessionId"] = self.session
+        self._ws.send(json.dumps(message))
 
     def _read(self, deadline: float) -> dict[str, Any]:
         left = deadline - time.monotonic()
@@ -174,7 +194,8 @@ class Protocol:
 
     def call(self, method: str, params: dict[str, Any] | None = None, *, timeout: float = PAGE_TIMEOUT_S, page: bool = True) -> dict[str, Any]:
         self._next += 1
-        message: dict[str, Any] = {"id": self._next, "method": method, "params": params or {}}
+        mine = self._next  # on_event may send while this call waits, and that changes _next
+        message: dict[str, Any] = {"id": mine, "method": method, "params": params or {}}
         if page and self.session:
             message["sessionId"] = self.session
         self._ws.send(json.dumps(message))
@@ -184,13 +205,12 @@ class Protocol:
                 answer = self._read(deadline)
             except (TimeoutError, socket.timeout):
                 raise BrowserError(f"The browser did not answer in time ({method}).") from None
-            if answer.get("id") == self._next:
+            if answer.get("id") == mine:
                 if "error" in answer:
                     raise BrowserError(f"The browser refused {method}.")
                 result = answer.get("result")
                 return result if isinstance(result, dict) else {}
-            if "method" in answer:
-                self.events.append(answer)
+            self._keep(answer)
 
     def wait_for(self, method: str, seconds: float) -> bool:
         """Wait for one event. True when it came."""
@@ -199,7 +219,7 @@ class Protocol:
             if any(event.get("method") == method for event in self.events):
                 return True
             try:
-                self.events.append(self._read(deadline))
+                self._keep(self._read(deadline))
             except (TimeoutError, socket.timeout):
                 return False
 
@@ -208,7 +228,7 @@ class Protocol:
         deadline = time.monotonic() + seconds
         while True:
             try:
-                self.events.append(self._read(deadline))
+                self._keep(self._read(deadline))
             except (TimeoutError, socket.timeout):
                 return
 

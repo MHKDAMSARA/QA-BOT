@@ -1,6 +1,7 @@
-"""The web hub: read runs, do the review and ask questions from a phone or a laptop.
+"""The web hub: the AI QA engineer, the website audit and the code checks, in a browser.
 
-PLAN.md, section 7, Phase 4. Four tabs: Runs, Review, Ask, Status.
+The AI QA engineer (qa.studio.web) has the home page: projects, test cases, runs, bugs.
+The code checks (PLAN.md, section 7, Phase 4) keep their pages: Overview, Runs, Review, Ask, Status.
 
 Safety rules of the hub:
 
@@ -11,7 +12,9 @@ Safety rules of the hub:
   must come from a page of the hub and carry the secret value of its
   session.
 * Every text from tests, scanners, the API and the model is shown as
-  plain text (see qa.hubpages). The pages have no script.
+  plain text (see qa.hubpages). The pages of the code checks have no
+  script. The pages of the AI QA engineer load one script file of the
+  tool and nothing else (their answers carry their own policy).
 * The hub shows the scope file. It cannot change it.
 * The hub can start one thing: the button "Run all checks now" puts a run
   of a registered project into the queue and lets the worker run it.
@@ -58,12 +61,17 @@ from qa.hubauth import (
 from qa.hubpages import Safe
 from qa.index import index_file
 from qa.llm import LlmClient, LlmError
-from qa.models import FindingKind, JobStatus, ProofLevel, QaConfig, ReviewChoice
+from qa.models import FindingKind, JobStatus, LlmConfig, ProofLevel, QaConfig, ReviewChoice
 from qa.paths import QaPaths
 from qa.publiccheck import PublicChecker, PublicError, PublicReport
 from qa.report import render_markdown
 from qa.safe_text import one_line
 from qa.store import Store, StoreError
+from qa.studio import ai as studio_ai
+from qa.studio import assets as studio_assets
+from qa.studio.db import Studio
+from qa.studio.web import Answer, StudioWeb
+from qa.studio.worker import Worker
 
 DEFAULT_PORT = 8765
 MAX_BODY_BYTES = 64 * 1024  # a bigger form is refused
@@ -88,6 +96,7 @@ _STATIC = {
     "/static/hub.css": ("text/css; charset=utf-8", hubpages.CSS),
     "/static/manifest.webmanifest": ("application/manifest+json", hubpages.MANIFEST),
     "/static/icon.svg": ("image/svg+xml", hubpages.ICON),
+    "/static/app.js": ("text/javascript; charset=utf-8", studio_assets.APP_JS),
 }
 
 
@@ -111,6 +120,10 @@ class Response:
 
 def _redirect(path: str, **query: str) -> Response:
     return Response(303, headers={"Location": path + ("?" + urlencode(query) if query else "")})
+
+
+def _from_answer(answer: Answer) -> Response:
+    return Response(answer.status, answer.body, answer.content_type, answer.headers)
 
 
 def _plain(status: int, message: str) -> Response:
@@ -151,6 +164,16 @@ class Hub:
         self._sleep = sleep
         self._clock = clock
         self._machine: tuple[float, str] | None = None
+        # The AI QA engineer: its data, its background worker (one job at a time) and its pages.
+        folder = paths.home / "studio"
+        self.studio = Studio(folder / "studio.sqlite")
+        self.studio.end_unfinished()
+        planner = None
+        if model:
+            config = LlmConfig(enabled=True, model=model, context_tokens=4096, prompt_tokens=1500, max_output_tokens=700, timeout_s=900)
+            planner = studio_ai.make_planner(LlmClient(config, paths.llm_log))
+        self.studio_worker = Worker(self.studio, folder, ai_planner=planner)
+        self.studio_web = StudioWeb(self.studio, self.studio_worker, folder, model=model)
 
     # ------------------------------------------------------------ requests
 
@@ -180,7 +203,13 @@ class Hub:
         if request.method == "POST":
             if not same(request.form.get("csrf", ""), session.csrf):
                 return _plain(403, "This form is too old. Open the page again.")
+            answer = self.studio_web.post(request.path, request.form, session.csrf)
+            if answer is not None:
+                return _from_answer(answer)
             return self._post(request, session, session_id)
+        answer = self.studio_web.get(request.path, request.query, session.csrf)
+        if answer is not None:
+            return _from_answer(answer)
         return self._get(request, session)
 
     # ------------------------------------------------------ website check
@@ -301,7 +330,7 @@ class Hub:
     def _login(self, request: Request, session: Session | None) -> Response:
         if request.method != "POST":
             if session is not None:
-                return _redirect("/dashboard")
+                return _redirect("/")
             return self._page("Log in", hubpages.login_page())
         if self.guard.closed():
             return self._page("Log in", hubpages.login_page("Too many wrong tries. Wait five minutes."), status=429)
@@ -314,7 +343,7 @@ class Hub:
             self._sleep(FAILED_LOGIN_PAUSE_S)
             return self._page("Log in", hubpages.login_page("This token is not right."), status=403)
         session_id, _new = self.sessions.start(self.tokens.generation())
-        response = _redirect("/dashboard")
+        response = _redirect("/")
         response.headers["Set-Cookie"] = self._cookie(request, session_id, SESSION_SECONDS)
         return response
 

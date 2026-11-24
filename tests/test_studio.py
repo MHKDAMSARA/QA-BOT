@@ -1,0 +1,299 @@
+"""The AI QA engineer (qa.studio): data, rules, guard, Excel, the model's answers, pages, and a real run."""
+
+from __future__ import annotations
+
+import io
+import json
+import socket
+import zipfile
+from pathlib import Path
+
+import pytest
+
+from qa.browsercheck import find_browser
+from qa.studio import ai, plan, xlsx
+from qa.studio.browse import Browse, Guard
+from qa.studio.db import Studio, StudioError
+from qa.studio.explore import explore, worth_opening
+from qa.studio.run import Runner, bug_title, describe
+from qa.studio.web import check_url
+from qa.studio.worker import Worker, add_draft
+from tests import studio_app
+
+CONTACT_PAGE = {
+    "url": "http://127.0.0.1:9/contact", "title": "Contact | Shop", "headings": ["Contact us"], "links": [],
+    "forms": [{"sel": "form", "method": "post", "action": "/contact", "submit": {"sel": "#send", "text": "Send"},
+               "fields": [{"sel": "#name", "tag": "input", "type": "text", "name": "name", "label": "Name", "required": True},
+                          {"sel": "#email", "tag": "input", "type": "email", "name": "email", "label": "Email", "required": True},
+                          {"sel": "#msg", "tag": "textarea", "type": "textarea", "name": "message", "label": "Message", "maxlength": 50}]}],
+}
+LOGIN_PAGE = {
+    "url": "http://127.0.0.1:9/login", "title": "Log in", "headings": [], "links": [],
+    "forms": [{"sel": "form", "method": "post", "action": "/login", "submit": {"sel": "#go", "text": "Log in"},
+               "fields": [{"sel": "#user", "tag": "input", "type": "text", "name": "user", "label": "User name", "required": True},
+                          {"sel": "#pw", "tag": "input", "type": "password", "name": "password", "label": "Password", "required": True}]}],
+}
+
+
+def _studio(tmp_path: Path) -> Studio:
+    return Studio(tmp_path / "studio.sqlite")
+
+
+# ---- data ---------------------------------------------------------------------
+
+
+def test_cases_runs_and_bugs_are_stored_and_a_bug_is_filed_once(tmp_path: Path) -> None:
+    studio = _studio(tmp_path)
+    project = studio.add_project(name="Shop", url="http://x/", description="", devices=["phone", "nothing"], may_change=False)
+    assert project.devices == ["phone"] and not project.may_change and project.state == "new"
+    case = studio.add_case(project.id, feature="Contact", title="Send empty", kind="negative", priority="high", page_url="http://x/",
+                           steps=[{"do": "open", "url": "http://x/"}], checks=[{"check": "rejected"}], expected="Refused.")
+    assert case.code == "TC-01"
+    with pytest.raises(StudioError):
+        studio.add_case(project.id, feature="x", title="x", kind="odd", priority="high", page_url="", steps=[], checks=[], expected="")
+    run = studio.add_run(project.id, ["phone"])
+    assert run.number == 1 and run.state == "queued"
+    first, new = studio.file_bug(project.id, title="A", severity="high", case_id=case.id, run_id=run.id, device="phone",
+                                 expected="e", actual="a", fingerprint="f")
+    again, new_again = studio.file_bug(project.id, title="A", severity="high", case_id=case.id, run_id=run.id, device="phone",
+                                       expected="e", actual="a2", fingerprint="f")
+    assert new and not new_again and first.id == again.id and again.code == "BUG-1"
+    closed = studio.close_fixed(project.id, "f", run.id)
+    assert closed is not None and studio.bug(first.id).state == "closed"
+    assert studio.end_unfinished() == 1 and studio.run(run.id).state == "stopped"
+
+
+def test_a_case_edit_is_checked(tmp_path: Path) -> None:
+    studio = _studio(tmp_path)
+    project = studio.add_project(name="Shop", url="http://x/", description="", devices=["desktop"], may_change=False)
+    case = studio.add_case(project.id, feature="F", title="T", kind="positive", priority="low", page_url="", steps=[], checks=[], expected="E")
+    assert studio.update_case(case.id, title="  New title  ", priority="medium").title == "New title"
+    for bad in ({"priority": "urgent"}, {"title": "   "}, {"steps": "[]"}):
+        with pytest.raises(StudioError):
+            studio.update_case(case.id, **bad)
+    assert not studio.update_case(case.id, enabled=False).enabled
+
+
+# ---- the rules ----------------------------------------------------------------
+
+
+def test_the_rules_write_what_a_qa_engineer_checks_in_a_form() -> None:
+    drafts = plan.form_cases(CONTACT_PAGE["forms"][0], CONTACT_PAGE, None)
+    titles = [d.title for d in drafts]
+    assert titles == [
+        "Contact form with valid data",
+        "Contact form with Name empty is refused",
+        "Contact form with Email empty is refused",
+        "Contact form with a wrong email is refused",
+        "Message takes at most 50 characters",
+    ]
+    valid, empty_name = drafts[0], drafts[1]
+    assert valid.changes_data and valid.checks == [{"check": "accepted"}]
+    assert {"do": "fill", "sel": "#email", "value": "qa.tester+2@example.com", "field": "Email"} in valid.steps
+    assert {"do": "fill", "sel": "#name", "value": "", "field": "Name"} in empty_name.steps and "Name = (empty)" in empty_name.test_data
+    limit = drafts[-1]
+    assert not limit.changes_data and limit.checks[0] == {"check": "max_length", "sel": "#msg", "max": 50, "field": "Message"}
+
+
+def test_a_login_gets_a_wrong_password_case_and_the_password_is_never_written() -> None:
+    drafts = plan.form_cases(LOGIN_PAGE["forms"][0], LOGIN_PAGE, ("tester", "Very-Secret-1"))
+    assert [d.title for d in drafts] == ["Log in with the test account", "Log in with a wrong password is refused"]
+    good = drafts[0]
+    assert {"do": "secret", "sel": "#pw", "field": "Password"} in good.steps
+    assert "Very-Secret-1" not in json.dumps([d.__dict__ for d in drafts]) and "(the test password)" in good.test_data
+    assert drafts[1].checks == [{"check": "rejected"}, {"check": "not_logged_in"}]
+
+
+def test_page_cases_and_names() -> None:
+    page = {**CONTACT_PAGE, "links": [{"href": "http://127.0.0.1:9/", "text": "Home"}], "noAlt": []}
+    titles = [d.title for d in plan.page_cases(page, first=True)]
+    assert titles[:3] == ["Open Contact", "Contact fits the screen", "Links on Contact work"]
+    assert plan.page_name({"title": "", "url": "http://x/about-us"}) == "About us"
+    assert describe({"do": "fill", "value": "", "field": "Email"}) == "Leave Email empty"
+    assert describe({"do": "secret", "field": "Password"}) == "Type the test password in Password"
+
+
+# ---- the guard and exploring ------------------------------------------------------
+
+
+def test_the_guard_keeps_a_tested_page_away_from_this_machine_and_the_private_network() -> None:
+    def resolve(host: str, _port: object) -> list[tuple]:
+        table = {"cdn.example": "93.184.216.34", "inside.example": "10.0.0.5", "metadata.example": "169.254.169.254"}
+        return [(socket.AF_INET, 0, 0, "", (table[host], 0))]
+
+    public = Guard("https://shop.example/", resolve)
+    assert public.allows("https://shop.example/a") and public.allows("https://cdn.example/x.js") and public.allows("data:,x")
+    for url in ("http://127.0.0.1:11434/api/tags", "http://localhost:8765/", "https://inside.example/", "http://metadata.example/",
+                "http://[::1]/", "http://192.168.1.1/"):
+        assert not public.allows(url), url
+    local = Guard("http://127.0.0.1:3000/", resolve)
+    assert local.allows("http://127.0.0.1:3000/page") and not local.allows("http://127.0.0.1:8765/") and local.allows("https://cdn.example/")
+    assert len(local.blocked) == 1
+
+
+def test_exploring_skips_what_looks_like_a_change() -> None:
+    start = "http://x/"
+    assert worth_opening("http://x/shop", "Shop", start)
+    for url, text in (("http://x/logout", ""), ("http://x/a", "Delete account"), ("http://x/menu.pdf", ""), ("http://y/", "")):
+        assert not worth_opening(url, text, start)
+
+
+def test_an_address_is_checked() -> None:
+    assert check_url("my-app.example") == "https://my-app.example/"
+    assert check_url("http://localhost:3000/shop?x=1#top") == "http://localhost:3000/shop?x=1"
+    assert check_url("localhost:3000") == "http://localhost:3000/"
+    for bad in ("javascript:alert(1)", "ftp://x/", "http://user:pw@x/", ""):
+        with pytest.raises(StudioError):
+            check_url(bad)
+
+
+# ---- Excel ----------------------------------------------------------------------
+
+
+def test_the_excel_file_is_a_real_workbook() -> None:
+    sheet = xlsx.Sheet("Test run", ["ID", "Result"], [8, 10], results_column=1)
+    sheet.add("TC-01", "Passed")
+    sheet.add("TC-02 <x>", "Failed")
+    data = xlsx.workbook([sheet])
+    with zipfile.ZipFile(io.BytesIO(data)) as z:
+        names = set(z.namelist())
+        assert {"[Content_Types].xml", "xl/workbook.xml", "xl/styles.xml", "xl/worksheets/sheet1.xml"} <= names
+        text = z.read("xl/worksheets/sheet1.xml").decode("utf-8")
+    assert "TC-02 &lt;x&gt;" in text and 'state="frozen"' in text and "<autoFilter" in text and "Passed,Failed,Blocked,Not run" in text
+
+
+# ---- the model's answers ------------------------------------------------------------
+
+
+def test_a_case_of_the_model_must_use_real_elements() -> None:
+    items = ai.elements(CONTACT_PAGE)
+    assert [e["kind"] for e in items] == ["field", "field", "field", "submit"]
+    good = ai.AiCase(title="Short message is refused", kind="boundary", priority="low", expected="Refused",
+                     steps=[ai.AiStep(do="fill", element=3, value="x" * 20), ai.AiStep(do="click", element=4)],
+                     checks=[ai.AiCheck(check="rejected")])
+    draft = ai.to_draft(good, CONTACT_PAGE, items, "Contact")
+    assert draft is not None and draft.source == "ai" and draft.changes_data
+    assert draft.steps[0] == {"do": "open", "url": CONTACT_PAGE["url"]} and draft.steps[-1]["sel"] == CONTACT_PAGE["forms"][0]["submit"]["sel"]
+    for steps in ([ai.AiStep(do="fill", element=9, value="x")], [ai.AiStep(do="tick", element=1)], [ai.AiStep(do="click", element=1)]):
+        bad = good.model_copy(update={"steps": steps})
+        assert ai.to_draft(bad, CONTACT_PAGE, items, "Contact") is None
+    no_click = good.model_copy(update={"steps": [ai.AiStep(do="fill", element=1, value="a")]})
+    assert ai.to_draft(no_click, CONTACT_PAGE, items, "Contact") is None  # "rejected" needs a click
+    assert "Very-Secret" not in ai.prompt(_project_stub(), CONTACT_PAGE, items, [])
+
+
+def _project_stub():  # noqa: ANN202
+    from qa.studio.db import Project
+
+    return Project(1, "Shop", "web", "http://x/", "A shop", "tester", "Very-Secret", True, ["desktop"], "ready", "", "")
+
+
+# ---- the pages ----------------------------------------------------------------------
+
+
+def test_the_pages_show_real_data_only_and_an_empty_start(tmp_path: Path) -> None:
+    from qa.studio.web import StudioWeb
+
+    studio = _studio(tmp_path)
+    worker = Worker(studio, tmp_path)
+    jobs: list[int] = []
+    worker.prepare = lambda project_id: jobs.append(project_id)  # type: ignore[method-assign]
+    web = StudioWeb(studio, worker, tmp_path, machine=lambda: {"browser": "edge", "memory": (16.0, 5.0), "disk_free_gb": 100.0,
+                                                               "cpus": 4, "models": [], "adb": "", "docker": ""})
+    home = web.get("/", {}, "c")
+    assert home is not None and b"Test your first app" in home.body and b"<script src=\"/static/app.js" in home.body
+    answer = web.post("/test/new", {"url": "javascript:alert(1)", "about": "<b>x</b>"}, "c")
+    assert answer is not None and b"Give a web address" in answer.body and b"&lt;b&gt;x&lt;/b&gt;" in answer.body
+    answer = web.post("/test/new", {"url": "http://127.0.0.1:3000", "name": "<script>", "device_phone": "1", "secret": "pw"}, "c")
+    assert answer is not None and answer.status == 303 and jobs == [1]
+    project = studio.project(1)
+    assert project.devices == ["phone"] and project.login_secret == "pw" and not project.may_change
+    page = web.get("/p/1", {}, "c")
+    assert page is not None and b"&lt;script&gt;" in page.body and b"<script>" not in page.body and b"pw" not in page.body
+    case = studio.add_case(1, feature="F", title="T", kind="positive", priority="low", page_url="", steps=[], checks=[], expected="E")
+    edited = web.post(f"/api/case/{case.id}", {"field": "priority", "value": "HIGH"}, "c")
+    assert edited is not None and json.loads(edited.body) == {"ok": True, "value": "high"}
+    refused = web.post(f"/api/case/{case.id}", {"field": "steps", "value": "[]"}, "c")
+    assert refused is not None and refused.status == 400
+    assert web.get("/shot/1/../../x.jpg", {}, "c") is None and web.get("/run/99", {}, "c").status == 404  # type: ignore[union-attr]
+    machines = web.get("/machines", {}, "c")
+    assert machines is not None and b"16.0 GB memory" in machines.body and b"Not on this machine" in machines.body
+
+
+# ---- a real run in a real browser -----------------------------------------------------
+
+
+@pytest.mark.skipif(find_browser() is None, reason="needs Edge, Chrome or Chromium")
+def test_a_real_run_finds_the_faults_of_the_test_app(tmp_path: Path) -> None:
+    server, url = studio_app.start()
+    try:
+        studio = _studio(tmp_path)
+        project = studio.add_project(name="Test shop", url=url, description="", devices=["desktop"], may_change=True,
+                                     login_user=studio_app.USER, login_secret=studio_app.PASSWORD)
+        with Browse(url) as browse:
+            pages = explore(browse, url)
+        assert [p["title"] for p in pages] == ["Shop | Home", "Contact", "Log in"]  # the 404 page is not a page
+        for draft in plan.rule_cases(pages, (studio_app.USER, studio_app.PASSWORD)):
+            add_draft(studio, project.id, draft)
+        run = studio.add_run(project.id, ["desktop"])
+        Runner(studio, tmp_path / "shots").run(run.id)
+        cases = {c.id: c for c in studio.cases(project.id)}
+        failed = sorted(cases[r.case_id].title for r in studio.results(run.id) if r.state == "failed")
+        assert failed == [
+            "Contact form with Email empty is refused",
+            "Contact form with Name empty is refused",
+            "Contact form with a wrong email is refused",
+            "Links on Shop work",
+            "Pictures on Shop have alt text",
+        ]
+        passed = {cases[r.case_id].title for r in studio.results(run.id) if r.state == "passed"}
+        assert {"Log in with the test account", "Log in with a wrong password is refused", "Message takes at most 50 characters",
+                "Contact form with valid data"} <= passed
+        bugs = studio.bugs(project.id)
+        assert len(bugs) == 5 and studio.run(run.id).state == "done"
+        assert any(b.title == "Contact form with Name empty is accepted" and b.severity == "high" for b in bugs)
+        steps = studio.steps(next(r.id for r in studio.results(run.id) if r.bug_id))
+        assert steps and all((tmp_path / "shots" / s.picture).is_file() for s in steps if s.picture)
+        assert bug_title(cases[bugs[0].case_id], "rejected", "") .endswith("is accepted")
+    finally:
+        server.shutdown()
+
+
+def test_the_model_chooses_the_inputs_and_code_decides_the_result() -> None:
+    items = ai.elements(CONTACT_PAGE)
+    page = {**CONTACT_PAGE, "summary": "Contact us Name Email Message Send"}
+    guessed = ai.AiCase(title="Valid message is sent", kind="positive", priority="high", expected="Sent",
+                        steps=[ai.AiStep(do="fill", element=1, value="Ann"), ai.AiStep(do="click", element=4)],
+                        checks=[ai.AiCheck(check="text_visible", text="Message sent successfully")])
+    assert ai.to_draft(guessed, page, items, "Contact").checks == [{"check": "accepted"}]  # type: ignore[union-attr]
+    seen = guessed.model_copy(update={"checks": [ai.AiCheck(check="text_visible", text="Contact us")]})
+    assert ai.to_draft(seen, page, items, "Contact").checks == [{"check": "text_visible", "text": "Contact us"}]  # type: ignore[union-attr]
+    long = ai.AiCase(title="Too long message", kind="boundary", priority="low", expected="Refused",
+                     steps=[ai.AiStep(do="fill", element=3, value="LONG:300"), ai.AiStep(do="click", element=4)],
+                     checks=[ai.AiCheck(check="rejected")])
+    draft = ai.to_draft(long, page, items, "Contact")
+    assert draft is not None and len(draft.steps[1]["value"]) == 300 and len(draft.steps) == 2 and not draft.changes_data
+    assert draft.checks == [{"check": "max_length", "sel": "#msg", "max": 50, "field": "Message"}]  # cutting at the limit is right
+    assert ai.similar("Contact form with invalid email format is refused", "Contact form with a wrong email is refused")
+    assert not ai.similar("Log in with an empty password", "Log in with a wrong password is refused")
+
+
+def test_reading_the_app_again_keeps_ids_history_and_your_choices(tmp_path: Path) -> None:
+    studio = _studio(tmp_path)
+    project = studio.add_project(name="Shop", url="http://x/", description="", devices=["desktop"], may_change=True)
+    drafts = plan.form_cases(CONTACT_PAGE["forms"][0], CONTACT_PAGE, None)
+    first = [studio.save_case(project.id, source="rule", **_fields(d))[0] for d in drafts]
+    run = studio.add_run(project.id, ["desktop"])
+    result = studio.add_result(run.id, first[1].id, "desktop")
+    studio.update_case(first[0].id, enabled=False)  # you turned one case off
+    again = [studio.save_case(project.id, source="rule", **_fields(d)) for d in drafts[:3]]  # the email field is gone now
+    assert [c.id for c, _new in again] == [c.id for c in first[:3]] and not any(new for _c, new in again)
+    assert studio.retire_cases(project.id, "rule", {c.id for c, _new in again}) == 2
+    assert [c.code for c in studio.cases(project.id)] == ["TC-01", "TC-02", "TC-03"]
+    assert len(studio.cases(project.id, retired=True)) == 5 and not studio.case(first[0].id).enabled
+    assert studio.result(result.id).case_id == first[1].id  # the old run keeps its result
+
+
+def _fields(draft: plan.Draft) -> dict:
+    return {k: getattr(draft, k) for k in ("feature", "title", "kind", "priority", "page_url", "steps", "checks", "expected",
+                                           "test_data", "changes_data")}

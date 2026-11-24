@@ -1,7 +1,7 @@
 [project]
 name = "qa-pipeline"
 version = "0.1.0"
-description = "Local QA pipeline: proven tools check, a local LLM explains, you review."
+description = "QA Bot: an AI QA engineer for web apps, and code checks, that run on your own machine."
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [

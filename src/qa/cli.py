@@ -546,9 +546,9 @@ def hub_serve(
     behind_proxy: Annotated[
         bool, typer.Option("--behind-proxy", help="The hub runs behind a web server (for example Caddy) on this machine.")
     ] = False,
-    model: Annotated[str, typer.Option("--model", help="A local model for the summary of a website check, for example qwen2.5:1.5b.")] = "",
+    model: Annotated[str, typer.Option("--model", help="A local model (Ollama) that adds test cases from your description of an app and writes the summary of a website check, for example qwen2.5:3b.")] = "",
 ) -> None:
-    """Start the hub. It listens on this machine only. Stop it with Ctrl+C."""
+    """Start the hub: the AI QA engineer, the website audit and the code checks. It listens on this machine only. Stop it with Ctrl+C."""
     paths = default_paths()
     if not hubauth.hub_file(paths.home).is_file():
         _stop('There is no login token yet. Use "qa hub token" first.')

@@ -1,13 +1,16 @@
 # Put the hub on a VPS
 
-This guide puts the web hub on a Linux server (a VPS), so anyone can open
-it, give the address of a website, and get an audit report. It was
-written for Ubuntu or Debian. It was not yet tried on a real VPS.
+This guide puts the web hub on a Linux server (a VPS). You log in and use
+the AI QA engineer (projects, test runs, bugs) and the code checks; a visitor
+without a login can give the address of a website and get a read-only audit
+report. It was written for Ubuntu or Debian. It was not yet tried on a real VPS.
 
 What you need:
 
-- a VPS with Ubuntu 22.04 or newer (or Debian 12), 1 CPU and 2 GB RAM are
-  enough without a model, 8 GB with a small local model,
+- a VPS with Ubuntu 22.04 or newer (or Debian 12). Without a model, 1 CPU
+  and 2 GB of free memory are enough (one test run uses one browser, about
+  0.5 GB). With a 3B model, plan about 3 GB more. On a 12 GB server that also
+  runs other services, a 3B model fits; a 7B model (about 5 GB) is tight,
 - a domain name that points to the VPS (an A record), for example
   `qa.example.com`,
 - ports 80 and 443 open. Port 8765 stays closed: only Caddy talks to the hub.
@@ -50,18 +53,20 @@ Open `https://qa.example.com`. Caddy gets the certificate by itself.
 
 ## 4. A small local model (optional)
 
-With 8 GB RAM or more:
+With about 3 GB of free memory:
 
 ```sh
 curl -fsSL https://ollama.com/install.sh | sh
-ollama pull qwen2.5:1.5b
+ollama pull qwen2.5:3b
 ```
 
-Then add `--model qwen2.5:1.5b` to the `ExecStart` line of the service,
+Then add `--model qwen2.5:3b` to the `ExecStart` line of the service,
 and `sudo systemctl daemon-reload && sudo systemctl restart qa-hub`.
-The model writes a short summary on top of each report, and turns the
-description of a site into words to look for. Without it everything else
-works the same.
+The model adds test cases from your description of an app, writes a short
+summary on top of each audit report, and turns the description of a site
+into words to look for. Without it the fixed QA rules still write and run a
+full test plan. Ollama unloads a model 5 minutes after its last use, so the
+memory is free again between runs.
 
 ## What a visitor can and cannot do
 
@@ -72,7 +77,7 @@ works the same.
   pages, slowly. The robots.txt of the site is obeyed.
 - 3 checks per hour per visitor, one check at a time.
 - A report is shown only by its random link, and removed after a day.
-- Everything else (dashboard, runs, review, status) needs your login.
+- Everything else (projects, test runs, bugs, code checks) needs your login.
 
 ## Updates
 

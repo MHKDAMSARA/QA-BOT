@@ -17,6 +17,7 @@ from typer.testing import CliRunner
 
 from qa import hubauth, runqueue
 from qa.cli import app
+from qa.studio.web import STUDIO_CSP
 from qa.hub import HEADERS, Hub, make_server
 from qa.models import FindingKind, ProofLevel, Severity, TestOutcome
 from qa.paths import QaPaths
@@ -92,7 +93,7 @@ class Browser:
 
     def login(self, token: str) -> None:
         status, headers, _text = self.post("/login", {"token": token})
-        assert status == 303 and headers["location"] == "/dashboard", status
+        assert status == 303 and headers["location"] == "/", status
 
 
 class World:
@@ -156,7 +157,7 @@ def test_without_a_login_there_is_nothing(world: World) -> None:
     assert "demo" not in text and "sql-rule" not in text  # the login page says nothing about your projects
     status, headers, text = browser.get("/static/hub.css")
     assert status == 200 and headers["content-type"].startswith("text/css") and "font-family" in text
-    assert json.loads(browser.get("/static/manifest.webmanifest")[2])["start_url"] == "/dashboard"
+    assert json.loads(browser.get("/static/manifest.webmanifest")[2])["start_url"] == "/"
 
 
 def test_a_wrong_token_is_slow_and_many_wrong_tokens_close_the_login(world: World) -> None:
@@ -182,7 +183,7 @@ def test_a_login_gives_a_cookie_that_a_script_cannot_read(world: World) -> None:
     assert status == 303 and cookie.startswith("qa_hub=")
     assert "HttpOnly" in cookie and "SameSite=Strict" in cookie and "Path=/" in cookie and "Secure" not in cookie
     assert world.token not in cookie
-    assert browser.get("/login")[1]["location"] == "/dashboard"  # already logged in
+    assert browser.get("/login")[1]["location"] == "/"  # already logged in
 
 
 def test_every_answer_has_the_safety_headers(world: World) -> None:
@@ -192,7 +193,12 @@ def test_every_answer_has_the_safety_headers(world: World) -> None:
         for name, value in HEADERS.items():
             if name == "Cache-Control" and path.startswith("/static/"):
                 continue
+            if name == "Content-Security-Policy" and path == "/":
+                # The pages of the AI QA engineer: the one script file of the tool, and nothing else.
+                assert headers[name.lower()] == STUDIO_CSP, path
+                continue
             assert headers[name.lower()] == value, (path, name)
+    assert "default-src 'none'" in STUDIO_CSP and "script-src 'self';" in STUDIO_CSP and "unsafe" not in STUDIO_CSP
     policy = HEADERS["Content-Security-Policy"]
     assert "default-src 'none'" in policy and "script-src" not in policy and "frame-ancestors 'none'" in policy
     for path in ("/runs", "/review", "/ask", "/status"):
@@ -269,7 +275,7 @@ def test_the_name_in_your_private_network(tmp_path: Path) -> None:
 
 def test_the_dashboard_shows_the_numbers_of_the_newest_run(world: World) -> None:
     browser = world.browser()
-    assert browser.get("/")[1]["location"] == "/dashboard"
+    assert browser.get("/")[0] == 200  # the home page of the AI QA engineer
     status, _headers, text = browser.get("/dashboard")
     assert status == 200 and "demo" in text and "secret-other-project" not in text
     assert "<b>1/2</b><span>tests passed</span>" in text and "needs a look" in text

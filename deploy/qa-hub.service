@@ -14,7 +14,7 @@ Environment=QA_HOME=/var/lib/qa
 WorkingDirectory=/opt/qa
 # --public: visitors without a login may use the website check (and only that).
 # --behind-proxy: Caddy on this machine gives the address of the visitor.
-# Add --model qwen2.5:1.5b when Ollama runs on this machine (see README.md).
+# Add --model qwen2.5:3b when Ollama runs on this machine (see README.md).
 ExecStart=/opt/qa/.venv/bin/python -m qa hub serve --public --behind-proxy --name qa.example.com --port 8765
 Restart=on-failure
 RestartSec=5

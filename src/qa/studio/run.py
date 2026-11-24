@@ -1,0 +1,387 @@
+"""Run the test cases of a project in a real browser, the way a QA engineer does them by hand.
+
+For every case on every device of the run: forget cookies, do the steps, take a picture
+after each step, then do the checks. A case that fails is run once more: when it passes
+the second time it is marked as flaky, not as a bug. A case that fails twice gets a bug
+with its steps, the expected and the actual result, and the pictures. A bug whose check
+passes again in a later run is closed.
+
+The checks have fixed meanings and are decided by code, never by the model.
+"""
+
+from __future__ import annotations
+
+import re
+import shutil
+import time
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from qa import devtools
+from qa.studio.browse import Browse, StepProblem
+from qa.studio.db import Case, Project, Run, Studio
+
+_ERROR_WORDS = re.compile(
+    r"required|invalid|not valid|please (?:enter|fill|provide|select|choose|use)|is wrong|incorrect|error|"
+    r"must be|must contain|can't be blank|cannot be (?:blank|empty)|too short|too long|not match|doesn't match|failed",
+    re.I,
+)
+
+
+class RunStopped(Exception):
+    """The owner stopped the run."""
+
+
+@dataclass
+class Outcome:
+    ok: bool
+    actual: str
+    failed_check: str = ""
+    evidence: dict[str, Any] = field(default_factory=dict)
+
+
+def short(value: str, limit: int = 40) -> str:
+    return value if len(value) <= limit else value[: limit - 1] + "…"
+
+
+def describe(step: dict[str, Any]) -> str:
+    """The step in words, as a QA engineer writes it."""
+    action, label = step.get("do"), str(step.get("field") or "the field")
+    if action == "open":
+        return f"Open {step.get('url')}"
+    if action == "fill":
+        value = str(step.get("value", ""))
+        return f"Leave {label} empty" if not value else f"Type “{short(value)}” in {label}"
+    if action == "secret":
+        return f"Type the test password in {label}"
+    if action == "choose":
+        return f"Choose “{short(str(step.get('value', '')))}” in {label}"
+    if action == "tick":
+        return f"Tick {label}"
+    if action == "click":
+        return f"Click “{short(str(step.get('what') or 'the button'))}”"
+    return str(action)
+
+
+def fingerprint(case: Case, check: str) -> str:
+    return f"case:{case.id}:{check}"
+
+
+def bug_title(case: Case, check: str, actual: str) -> str:
+    """A short title that says what is wrong."""
+    titles = {
+        "rejected": case.title.replace(" is refused", " is accepted"),
+        "accepted": f"{case.feature}: valid data is not accepted",
+        "opens": f"{case.feature} does not open",
+        "no_script_errors": f"Script error on {case.feature}",
+        "no_broken_files": f"Missing files on {case.feature}",
+        "fits_screen": f"{case.feature} is wider than the screen",
+        "links_ok": f"Broken links on {case.feature}",
+        "images_alt": f"Pictures without alt text on {case.feature}",
+        "fields_labelled": f"Fields without a label on {case.feature}",
+        "fast": f"{case.feature} loads slowly",
+        "max_length": case.title.replace("takes at most", "takes more than"),
+        "logged_in": "Login with the test account does not work",
+        "not_logged_in": "Login works with a wrong password",
+        "step": f"{case.title}: a step cannot be done",
+    }
+    return short(titles.get(check, case.title), 90)
+
+
+class Runner:
+    def __init__(self, studio: Studio, shots: Path, *, should_stop: Callable[[int], bool] = lambda _run: False,
+                 executable: str | None = None, browse_factory: Callable[[str], Browse] | None = None) -> None:
+        self.studio = studio
+        self.shots = shots
+        self.should_stop = should_stop
+        self._factory = browse_factory or (lambda url: Browse(url, executable=executable))
+
+    # ------------------------------------------------------------------ run
+
+    def run(self, run_id: int) -> None:
+        studio = self.studio
+        run = studio.run(run_id)
+        project = studio.project(run.project_id)
+        cases = studio.cases(project.id, enabled_only=True)
+        shutil.rmtree(self.shots / str(run.id), ignore_errors=True)  # pictures of an older run with the same id
+        jobs = [(case, device, studio.add_result(run.id, case.id, device)) for device in run.devices for case in cases]
+        studio.set_run_state(run.id, "running")
+        studio.say(project.id, "start", f"Run {run.number} started: {len(cases)} test cases on {', '.join(run.devices)}.", run.id)
+        passed_everywhere: dict[int, bool] = {case.id: True for case in cases}
+        try:
+            with self._factory(project.url) as browse:
+                for case, device, result in jobs:
+                    if self.should_stop(run.id):
+                        raise RunStopped
+                    if case.changes_data and not project.may_change:
+                        studio.finish_result(result.id, "skipped", "Not run: this case sends a form, and sending forms is off "
+                                             "for this app (it was not confirmed as yours).", 0, 0)
+                        passed_everywhere[case.id] = False
+                        continue
+                    try:
+                        state = self._one(browse, project, run, case, device, result.id)
+                    except devtools.BrowserError:
+                        raise
+                    except Exception as err:  # noqa: BLE001 - one broken case must not stop the run
+                        state = "failed"
+                        studio.finish_result(result.id, "blocked", f"QA Bot could not run this case: {err or type(err).__name__}", 0, 0)
+                        studio.say(project.id, "fail", f"{case.code} could not be run: {err or type(err).__name__}", run.id)
+                    passed_everywhere[case.id] = passed_everywhere[case.id] and state == "passed"
+        except RunStopped:
+            for _case, _device, result in jobs:
+                if studio.result(result.id).state in ("waiting", "running"):
+                    studio.finish_result(result.id, "skipped", "Not run: the run was stopped.", 0, 0)
+            studio.set_run_state(run.id, "stopped", "Stopped by you.")
+            studio.say(project.id, "stop", "The run was stopped. The results so far are kept.", run.id)
+            return
+        except devtools.BrowserError as err:
+            studio.set_run_state(run.id, "failed", str(err))
+            studio.say(project.id, "fail", f"The browser stopped: {err}", run.id)
+            return
+        for case in cases:
+            if passed_everywhere.get(case.id):
+                for check in case.checks:
+                    closed = studio.close_fixed(project.id, fingerprint(case, check["check"]), run.id)
+                    if closed is not None:
+                        studio.say(project.id, "pass", f"{closed.code} is fixed: {case.code} passes again. It was closed.", run.id)
+        counts = studio.counts(run.id)
+        studio.set_run_state(run.id, "done")
+        studio.say(project.id, "done", f"Run {run.number} is done: {counts['passed']} passed, {counts['failed']} failed, "
+                   f"{counts['skipped']} not run.", run.id)
+
+    # ------------------------------------------------------------- one case
+
+    def _one(self, browse: Browse, project: Project, run: Run, case: Case, device: str, result_id: int) -> str:
+        studio = self.studio
+        started = time.monotonic()
+        studio.set_result_state(result_id, "running")
+        studio.say(project.id, "case", f"{case.code} on {device}: {case.title}", run.id)
+        outcome = self._attempt(browse, project, run, case, device, result_id)
+        tries = 1
+        if not outcome.ok:
+            studio.say(project.id, "retry", f"{case.code} failed: {short(outcome.actual, 120)} Running it again to be sure.", run.id)
+            second = self._attempt(browse, project, run, case, device, result_id)
+            tries = 2
+            if second.ok:
+                note = f"Passed on the second try. The first try failed: {outcome.actual}"
+                studio.finish_result(result_id, "passed", note, _ms(started), tries, {**second.evidence, "flaky": True})
+                studio.say(project.id, "flaky", f"{case.code} passed on the second try. It is marked as flaky.", run.id)
+                return "passed"
+            outcome = second
+        if outcome.ok:
+            studio.finish_result(result_id, "passed", outcome.actual, _ms(started), tries, outcome.evidence)
+            studio.say(project.id, "pass", f"{case.code} passed.", run.id)
+            return "passed"
+        severity = "high" if outcome.failed_check in ("opens", "no_script_errors", "not_logged_in") else case.priority
+        bug, new = studio.file_bug(project.id, title=bug_title(case, outcome.failed_check, outcome.actual), severity=severity,
+                                   case_id=case.id, run_id=run.id, device=device, expected=case.expected,
+                                   actual=outcome.actual, fingerprint=fingerprint(case, outcome.failed_check))
+        studio.finish_result(result_id, "failed", outcome.actual, _ms(started), tries, outcome.evidence, bug.id)
+        if new:
+            studio.say(project.id, "bug", f"Bug {bug.code} ({bug.severity}): {bug.title}", run.id)
+        else:
+            studio.say(project.id, "bug", f"{case.code} failed again: it is {bug.code}.", run.id)
+        return "failed"
+
+    def _save(self, run: Run, result_id: int, n: int, picture: bytes) -> str:
+        if not picture:
+            return ""
+        folder = self.shots / str(run.id)
+        folder.mkdir(parents=True, exist_ok=True)
+        name = f"{result_id}-{n}.jpg"
+        (folder / name).write_bytes(picture)
+        return f"{run.id}/{name}"
+
+    def _attempt(self, browse: Browse, project: Project, run: Run, case: Case, device: str, result_id: int) -> Outcome:
+        studio = self.studio
+        studio.clear_steps(result_id)
+        browse.use_device(device)
+        browse.fresh()
+        browse.mark()
+        before: dict[str, Any] | None = None
+        sent_before = docs_before = 0
+        last = 0
+        for n, step in enumerate(case.steps, start=1):
+            last = n
+            text = describe(step)
+            try:
+                action = step.get("do")
+                if action == "open":
+                    browse.goto(str(step["url"]))
+                elif action == "fill":
+                    browse.fill(str(step["sel"]), str(step.get("value", "")))
+                elif action == "secret":
+                    browse.fill(str(step["sel"]), project.login_secret)
+                elif action == "choose":
+                    browse.choose(str(step["sel"]), str(step.get("value", "")))
+                elif action in ("tick", "click"):
+                    if action == "click":
+                        before = browse.state()
+                        browse._pump()
+                        sent_before = len(browse.traffic.sent)
+                        docs_before = len(browse.traffic.documents)
+                    browse.click(str(step["sel"]))
+                else:
+                    raise StepProblem(f"The step {action!r} is not known.")
+            except StepProblem as problem:
+                picture = self._safe_picture(browse)
+                studio.add_step(result_id, n, f"{text}: {problem}", "failed", self._save(run, result_id, n, picture))
+                return Outcome(False, f"{text}: {problem}", "step", self._evidence(browse))
+            studio.add_step(result_id, n, text, "done", self._save(run, result_id, n, self._safe_picture(browse)))
+        browse._pump(0.2)
+        state = browse.state()
+        failures: list[tuple[str, str]] = []
+        notes: list[str] = []
+        for check in case.checks:
+            try:
+                ok, actual = self._check(check, browse, state, before, sent_before, docs_before)
+            except StepProblem as problem:
+                ok, actual = False, f"The check could not be done: {problem}"
+            if not ok:
+                failures.append((str(check.get("check")), actual))
+            elif actual:
+                notes.append(actual)
+        picture = self._save(run, result_id, last + 1, self._safe_picture(browse))
+        if failures:
+            studio.add_step(result_id, last + 1, f"Check: {case.expected}", "failed", picture)
+            return Outcome(False, " ".join(actual for _check, actual in failures), failures[0][0], self._evidence(browse))
+        studio.add_step(result_id, last + 1, f"Check: {case.expected}", "passed", picture)
+        return Outcome(True, " ".join(notes) or "As expected.", evidence=self._evidence(browse))
+
+    @staticmethod
+    def _safe_picture(browse: Browse) -> bytes:
+        try:
+            return browse.picture()
+        except devtools.BrowserError:
+            return b""
+
+    @staticmethod
+    def _evidence(browse: Browse) -> dict[str, Any]:
+        traffic = browse.traffic
+        return {
+            "url": "",
+            "script_errors": traffic.script_errors[:10],
+            "failed_files": traffic.failed[:10],
+            "sent": traffic.sent[-10:],
+            "answers": [f"{name} → {status}" for name, status in traffic.answers[-12:]],
+            "blocked": browse.guard.blocked[-10:],
+        }
+
+    # ---------------------------------------------------------------- checks
+
+    def _check(self, check: dict[str, Any], browse: Browse, state: dict[str, Any], before: dict[str, Any] | None,
+               sent_before: int, docs_before: int = 0) -> tuple[bool, str]:
+        """(passed, the actual result in words)."""
+        name = check.get("check")
+        traffic = browse.traffic
+        if name == "opens":
+            status = traffic.documents[-1][1] if traffic.documents else 200
+            if str(state.get("url", "")).startswith("chrome-error://") or status >= 400:
+                return False, f"The page answered with status {status}." if status >= 400 else "The page could not be opened."
+            return True, ""
+        if name == "no_script_errors":
+            if traffic.script_errors:
+                return False, f"Script error: {traffic.script_errors[0]}" + (f" (and {len(traffic.script_errors) - 1} more)" if len(traffic.script_errors) > 1 else "")
+            return True, ""
+        if name == "no_broken_files":
+            if traffic.failed:
+                return False, f"{len(traffic.failed)} file{'s' if len(traffic.failed) > 1 else ''} could not be loaded: {traffic.failed[0]}"
+            return True, ""
+        if name == "fits_screen":
+            width, screen = int(state.get("width", 0)), int(state.get("screen", 0))
+            if screen and width > screen + 4:
+                return False, f"The page is {width} px wide on a {screen} px screen, so it scrolls sideways."
+            return True, ""
+        if name == "links_ok":
+            broken = [(url, status) for url, status in browse.same_site_links() if status == 0 or status >= 400]
+            if broken:
+                url, status = broken[0]
+                return False, f"{len(broken)} broken link{'s' if len(broken) > 1 else ''}: {url} answers {status or 'nothing'}."
+            return True, ""
+        if name == "images_alt":
+            missing = browse.snapshot().get("noAlt") or []
+            if missing:
+                return False, f"{len(missing)} picture{'s have' if len(missing) > 1 else ' has'} no alt text, for example {short(str(missing[0]), 80)}."
+            return True, ""
+        if name == "fields_labelled":
+            missing = browse.snapshot().get("unlabelled") or []
+            if missing:
+                return False, f"{len(missing)} field{'s have' if len(missing) > 1 else ' has'} no label, for example {short(str(missing[0]), 60)}."
+            return True, ""
+        if name == "fast":
+            took, limit = int(state.get("loadMs", 0)), int(check.get("ms", 3000))
+            if took and took > limit:
+                return False, f"The page needed {took / 1000:.1f} seconds to load (the limit is {limit / 1000:.0f} seconds)."
+            if not took:
+                return True, ""
+            return True, f"It loaded in {took} ms." if took < 1000 else f"It loaded in {took / 1000:.1f} s."
+        if name == "max_length":
+            value = browse.value_of(str(check["sel"]))
+            limit = int(check["max"])
+            if len(value) > limit:
+                return False, f"{check.get('field', 'The field')} took {len(value)} characters (the limit is {limit})."
+            return True, ""
+        if name in ("accepted", "rejected"):
+            return self._form_check(name, browse, state, before or {}, sent_before, docs_before)
+        if name in ("logged_in", "not_logged_in"):
+            visible = browse.evaluate("[...document.querySelectorAll('input[type=password]')].filter(e => e.offsetParent !== null).length")
+            moved = before is not None and state.get("url") != before.get("url")
+            logged_in = not visible or (moved and not visible)
+            if name == "logged_in":
+                return (True, "") if logged_in else (False, "The login form is still on the page after logging in.")
+            return (False, "With a wrong password the login form went away: the user was logged in.") if not visible and moved else (True, "")
+        if name == "text_visible":
+            wanted = str(check.get("text", ""))
+            found = wanted.lower() in str(state.get("text", "")).lower()
+            return (True, "") if found else (False, f"The text “{short(wanted, 60)}” is not on the page.")
+        if name == "text_absent":
+            wanted = str(check.get("text", ""))
+            found = wanted.lower() in str(state.get("text", "")).lower()
+            return (False, f"The text “{short(wanted, 60)}” is on the page.") if found else (True, "")
+        if name == "url_contains":
+            wanted = str(check.get("text", ""))
+            return (True, "") if wanted in str(state.get("url", "")) else (False, f"The address is {state.get('url')}, not one with “{wanted}”.")
+        return False, f"The check {name!r} is not known."
+
+    @staticmethod
+    def _form_check(name: str, browse: Browse, state: dict[str, Any], before: dict[str, Any], sent_before: int,
+                    docs_before: int) -> tuple[bool, str]:
+        traffic = browse.traffic
+        sent = traffic.sent[sent_before:]
+        crashed = [(answer, status) for answer, status in traffic.answers if status >= 500]
+        refused = [(answer, status) for answer, status in traffic.answers if 400 <= status < 500 and not answer.startswith("GET ")]
+        old_text, new_text = str(before.get("text", "")), str(state.get("text", ""))
+        new_words = len(_ERROR_WORDS.findall(new_text)) > len(_ERROR_WORDS.findall(old_text))
+        alerts = [a for a in state.get("alerts") or [] if a not in (before.get("alerts") or [])]
+        new_page = len(traffic.documents) > docs_before
+        # On a new page, empty fields of a fresh form are not a sign of anything.
+        invalid = [] if new_page else state.get("invalid") or []
+        signs = bool(invalid or alerts or new_words or int(state.get("ariaInvalid", 0)) > int(before.get("ariaInvalid", 0)))
+        moved = bool(before) and state.get("url") != before.get("url")
+        if name == "rejected":
+            if crashed:
+                return False, f"The server crashed instead of refusing the data ({crashed[-1][0]} answered {crashed[-1][1]})."
+            if signs or refused:
+                message = alerts[0] if alerts else invalid[0] if invalid else "the page shows an error message"
+                return True, f"Refused: {short(message, 120)}."
+            if not sent and not moved:
+                return True, "The form was not sent (no message was shown)."
+            what = sent[-1] if sent else "the form"
+            return False, f"The form was sent ({what}) and the page shows no error message."
+        if crashed:
+            return False, f"The server answered {crashed[-1][1]} (an error) to {crashed[-1][0]}."
+        if traffic.script_errors:
+            return False, f"Script error after sending: {traffic.script_errors[-1]}"
+        if invalid:
+            return False, f"The form refused valid data: {short(invalid[0], 120)}."
+        if alerts:
+            return False, f"The page shows an error: {short(alerts[0], 120)}."
+        if not sent and not moved and new_text == old_text:
+            return False, "Nothing happened after sending: no request, no new page and no message."
+        return True, ""
+
+
+def _ms(started: float) -> int:
+    return int((time.monotonic() - started) * 1000)
