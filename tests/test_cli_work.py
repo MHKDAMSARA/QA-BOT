@@ -182,6 +182,21 @@ def test_scope_commands_and_the_scope_file_in_a_backup(home: Path, project: Path
     assert code == 0 and f"scope/{scope_file.name}" in output
 
 
+def test_auto_does_everything_for_one_project(home: Path, project: Path) -> None:
+    (project / "qa.toml").unlink()  # a project that the tool has never seen
+    code, output = _qa("auto", str(project))
+    # The template asks for the container sandbox. The tool never turns it off by itself.
+    assert code == 2 and "Step 1: settings written" in output
+    (project / "qa.toml").unlink()
+    code, output = _qa("auto", str(project), "--no-sandbox")
+    assert code in (0, 1), output
+    assert 'backend = "none"' in (project / "qa.toml").read_text(encoding="utf-8")
+    assert "Step 2: the project is on the list" in output and "Step 4: the report: " in output
+    assert _qa("project", "list") == (0, f"{project}\n")
+    code, output = _qa("auto", str(project))
+    assert "Step 1: settings found" in output and "Step 4: the report: " in output
+
+
 def test_help_shows_the_new_commands() -> None:
     code, output = _qa("--help")
     assert code == 0

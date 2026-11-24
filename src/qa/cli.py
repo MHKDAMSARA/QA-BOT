@@ -163,6 +163,55 @@ def run(
     raise typer.Exit(code=result.exit_code)
 
 
+@app.command("auto")
+def auto_command(
+    path: Annotated[Path, typer.Argument(help="The project folder (a git repository).")] = Path("."),
+    no_sandbox: Annotated[
+        bool,
+        typer.Option(
+            "--no-sandbox",
+            help="When a new qa.toml is written: run directly on this machine, not isolated. Needed on Windows.",
+        ),
+    ] = False,
+) -> None:
+    """Do everything for one project: settings if they are missing, the full run, and the report."""
+    folder = path.resolve()
+    paths = default_paths()
+    config_file = folder / "qa.toml"
+    if not config_file.exists():
+        try:
+            write_default_config(folder, folder.name)
+            if no_sandbox:
+                # You said so with --no-sandbox. The tool never makes this choice by itself.
+                text = config_file.read_text(encoding="utf-8")
+                config_file.write_text(text.replace('backend = "podman"', 'backend = "none"', 1), encoding="utf-8")
+        except (ConfigError, OSError) as err:
+            _stop(str(err))
+        typer.echo(f"Step 1: settings written: {config_file}")
+    else:
+        typer.echo(f"Step 1: settings found: {config_file}")
+    try:
+        runqueue.register(paths, folder)
+        typer.echo("Step 2: the project is on the list for the dashboard, the queue and the nightly run.")
+    except runqueue.QueueError as err:
+        _stop(str(err))
+    typer.echo("Step 3: tests, scanners and every check that qa.toml turns on. This can take some minutes.")
+    try:
+        result = run_pipeline(folder, paths)
+    except KeyboardInterrupt:
+        _stop("The run was stopped.")
+    except Exception as exc:  # noqa: BLE001
+        _stop(f"The run failed with an unexpected error ({type(exc).__name__}).")
+    if result.summary:
+        typer.echo(result.summary, nl=False)
+    if result.message:
+        typer.echo(result.message, err=True)
+    if result.html_path is not None:
+        typer.echo(f"Step 4: the report: {result.html_path}")
+        typer.echo('See everything on the dashboard: "qa hub serve", then open http://127.0.0.1:8765')
+    raise typer.Exit(code=result.exit_code)
+
+
 def _load_report(store: Store, project: Path, run_id: int | None) -> RunReport:
     if run_id is not None:
         try:

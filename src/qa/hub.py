@@ -50,7 +50,7 @@ from qa.hubauth import (
 from qa.hubpages import Safe
 from qa.index import index_file
 from qa.llm import LlmClient, LlmError
-from qa.models import JobStatus, QaConfig, ReviewChoice
+from qa.models import FindingKind, JobStatus, ProofLevel, QaConfig, ReviewChoice
 from qa.paths import QaPaths
 from qa.report import render_markdown
 from qa.safe_text import one_line
@@ -184,7 +184,7 @@ class Hub:
     def _login(self, request: Request, session: Session | None) -> Response:
         if request.method != "POST":
             if session is not None:
-                return _redirect("/runs")
+                return _redirect("/dashboard")
             return self._page("Log in", hubpages.login_page())
         if self.guard.closed():
             return self._page("Log in", hubpages.login_page("Too many wrong tries. Wait five minutes."), status=429)
@@ -197,7 +197,7 @@ class Hub:
             self._sleep(FAILED_LOGIN_PAUSE_S)
             return self._page("Log in", hubpages.login_page("This token is not right."), status=403)
         session_id, _new = self.sessions.start(self.tokens.generation())
-        response = _redirect("/runs")
+        response = _redirect("/dashboard")
         response.headers["Set-Cookie"] = self._cookie(request, session_id, SESSION_SECONDS)
         return response
 
@@ -236,7 +236,9 @@ class Hub:
     def _get(self, request: Request, session: Session) -> Response:
         path = request.path
         if path == "/":
-            return _redirect("/runs")
+            return _redirect("/dashboard")
+        if path == "/dashboard":
+            return self._page("Dashboard", self._dashboard(), session, "/dashboard")
         if path == "/runs":
             return self._page("Runs", self._runs(), session, "/runs")
         if path.startswith("/runs/") and path[6:].isdigit() and len(path) < 20:
@@ -267,6 +269,58 @@ class Hub:
                 return _redirect("/status", done=str(err))
             return _redirect("/status", done="Runs are stopped." if path == "/status/stop" else "Runs are on again.")
         return _plain(404, "There is no such action.")
+
+    # ----------------------------------------------------------- dashboard
+
+    def _dashboard(self) -> Safe:
+        """One card per project, with the numbers of its newest run. Every number comes from the store."""
+        cards: list[hubpages.ProjectCard] = []
+        listed = self._projects()
+        has_store = self.paths.store.is_file()
+        try:
+            for name, _folder, config in listed:
+                if config is None:
+                    cards.append(hubpages.ProjectCard(name, problem="The qa.toml of this project cannot be read."))
+                    continue
+                if not has_store:
+                    cards.append(hubpages.ProjectCard(name, problem="No run yet."))
+                    continue
+                with Store.open(self.paths.store) as store:
+                    run = store.last_run(name)
+                    if run is None:
+                        cards.append(hubpages.ProjectCard(name, problem="No finished run yet."))
+                        continue
+                    report = store.build_report(run.id)
+                    seen = store.findings_for_run(run.id)
+                    waiting = review.build_list(store, name, 1).open_total
+                    green = store.is_green(run.id)
+                counts = report.counts
+                coverage = "not measured"
+                if counts.lines_valid > 0:
+                    coverage = f"{counts.lines_covered * 100 // counts.lines_valid}%"
+                proven = (ProofLevel.REPRODUCED, ProofLevel.CONFIRMED)
+                cards.append(
+                    hubpages.ProjectCard(
+                        name,
+                        run_id=run.id,
+                        started=run.started_at,
+                        commit=run.commit_sha[:10],
+                        green=green,
+                        tests_passed=counts.tests_passed,
+                        tests_total=counts.tests_total,
+                        tests_failed=counts.tests_failed + counts.tests_error,
+                        coverage=coverage,
+                        new=counts.findings_new,
+                        waiting=waiting,
+                        bugs=sum(1 for f in seen if f.kind is not FindingKind.MUTANT and f.proof_level in proven),
+                        gaps=sum(1 for f in seen if f.kind is FindingKind.MUTANT),
+                        not_tested=len(report.not_tested),
+                        kinds=sorted((kind.replace("_", " "), number) for kind, number in counts.by_kind.items()),
+                    )
+                )
+        except (StoreError, sqlite3.Error, review.ReviewError):
+            return hubpages.note("The store cannot be read.", "warn")
+        return hubpages.dashboard_page(cards, runqueue.is_stopped(self.paths))
 
     # ---------------------------------------------------------------- runs
 

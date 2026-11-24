@@ -85,6 +85,22 @@ On Windows use `python -m qa ...` (see "On Windows" below).
 
 ## Commands
 
+The short way: one command does everything for one project. It writes
+`qa.toml` if it is missing, puts the project on the list, runs every
+check that is turned on, and says where the report is:
+
+```text
+qa auto ~/code/my-project
+qa auto D:\code\my-project --no-sandbox      (Windows: there is no container sandbox)
+```
+
+`--no-sandbox` only matters when a new `qa.toml` is written. Then the
+commands run directly on your machine. The tool never makes that choice
+by itself. After that, `qa hub serve` shows a dashboard with the numbers
+of every project.
+
+The single steps:
+
 Write a `qa.toml` template into a project (an existing file is never changed):
 
 ```text
@@ -545,8 +561,11 @@ Good to know:
 ## The web hub
 
 The hub is a small web page for your phone, tablet or laptop. It has
-four tabs:
+these tabs:
 
+- **Dashboard**: one card per project with the numbers of its newest
+  run: tests passed, coverage, bugs with proof, gaps in the tests, items
+  that wait for you, and areas that were not tested.
 - **Runs**: the last runs of every registered project, and each report.
 - **Review**: the review list, with buttons for accept, later and
   reject.

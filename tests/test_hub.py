@@ -92,7 +92,7 @@ class Browser:
 
     def login(self, token: str) -> None:
         status, headers, _text = self.post("/login", {"token": token})
-        assert status == 303 and headers["location"] == "/runs", status
+        assert status == 303 and headers["location"] == "/dashboard", status
 
 
 class World:
@@ -156,7 +156,7 @@ def test_without_a_login_there_is_nothing(world: World) -> None:
     assert "demo" not in text and "sql-rule" not in text  # the login page says nothing about your projects
     status, headers, text = browser.get("/static/hub.css")
     assert status == 200 and headers["content-type"].startswith("text/css") and "font-family" in text
-    assert json.loads(browser.get("/static/manifest.webmanifest")[2])["start_url"] == "/runs"
+    assert json.loads(browser.get("/static/manifest.webmanifest")[2])["start_url"] == "/dashboard"
 
 
 def test_a_wrong_token_is_slow_and_many_wrong_tokens_close_the_login(world: World) -> None:
@@ -182,7 +182,7 @@ def test_a_login_gives_a_cookie_that_a_script_cannot_read(world: World) -> None:
     assert status == 303 and cookie.startswith("qa_hub=")
     assert "HttpOnly" in cookie and "SameSite=Strict" in cookie and "Path=/" in cookie and "Secure" not in cookie
     assert world.token not in cookie
-    assert browser.get("/login")[1]["location"] == "/runs"  # already logged in
+    assert browser.get("/login")[1]["location"] == "/dashboard"  # already logged in
 
 
 def test_every_answer_has_the_safety_headers(world: World) -> None:
@@ -265,6 +265,19 @@ def test_the_name_in_your_private_network(tmp_path: Path) -> None:
 
 
 # ---- the pages ---------------------------------------------------------------
+
+
+def test_the_dashboard_shows_the_numbers_of_the_newest_run(world: World) -> None:
+    browser = world.browser()
+    assert browser.get("/")[1]["location"] == "/dashboard"
+    status, _headers, text = browser.get("/dashboard")
+    assert status == 200 and "demo" in text and "secret-other-project" not in text
+    assert "<b>1/2</b><span>tests passed</span>" in text and "needs a look" in text
+    assert "<b>1</b><span>bugs with proof</span>" in text  # the reproduced test failure
+    assert "<b>2</b><span>wait for your decision</span>" in text
+    assert 'href="/runs/1"' in text and 'href="/review?project=demo"' in text
+    assert "<script" not in text.lower() and " style=" not in text
+    assert world.browser(logged_in=False).get("/dashboard")[0] == 303
 
 
 def test_runs_are_listed_and_a_report_is_plain_text(world: World) -> None:

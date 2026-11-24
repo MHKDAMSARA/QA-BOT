@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 from urllib.parse import urlencode
 
 TITLE = "QA hub"
-TABS = (("Runs", "/runs"), ("Review", "/review"), ("Ask", "/ask"), ("Status", "/status"))
+TABS = (("Dashboard", "/dashboard"), ("Runs", "/runs"), ("Review", "/review"), ("Ask", "/ask"), ("Status", "/status"))
 _VOID = frozenset({"input", "br", "meta", "link", "hr"})
 
 
@@ -137,6 +137,75 @@ class ProjectRuns:
     name: str
     rows: list[RunRow] = field(default_factory=list)
     problem: str = ""
+
+@dataclass
+class ProjectCard:
+    """The numbers of the newest run of one project, for the dashboard."""
+
+    name: str
+    problem: str = ""
+    run_id: int = 0
+    started: str = ""
+    commit: str = ""
+    green: bool = False
+    tests_passed: int = 0
+    tests_total: int = 0
+    tests_failed: int = 0
+    coverage: str = "not measured"
+    new: int = 0
+    waiting: int = 0  # items that wait for your decision
+    bugs: int = 0  # reproduced or confirmed problems, without gaps in the tests
+    gaps: int = 0  # gaps in the tests
+    not_tested: int = 0
+    kinds: list[tuple[str, int]] = field(default_factory=list)
+
+
+def _tile(number: object, label: str, kind: str = "") -> Safe:
+    return el("div", el("b", str(number)), el("span", label), class_=f"tile {kind}".strip())
+
+
+def dashboard_page(cards: Sequence[ProjectCard], stopped: bool) -> Safe:
+    if not cards:
+        return note('No project yet. On the machine of the tool, use "qa auto" in a project folder.')
+    parts: list[object] = []
+    for card in cards:
+        if card.problem:
+            parts.append(el("section", el("h2", card.name), note(card.problem, "warn"), class_="card"))
+            continue
+        state = el("span", "all tests pass" if card.green else "needs a look", class_="pill good" if card.green else "pill bad")
+        tiles = el(
+            "div",
+            _tile(f"{card.tests_passed}/{card.tests_total}", "tests passed", "good" if card.tests_failed == 0 else "bad"),
+            _tile(card.coverage, "of the code is run by tests"),
+            _tile(card.bugs, "bugs with proof", "bad" if card.bugs else "good"),
+            _tile(card.gaps, "gaps in the tests", "warn" if card.gaps else "good"),
+            _tile(card.waiting, "wait for your decision", "warn" if card.waiting else "good"),
+            _tile(card.new, "new in this run", "bad" if card.new else "good"),
+            _tile(card.not_tested, "areas not tested", "warn" if card.not_tested else "good"),
+            class_="tiles",
+        )
+        kinds = ", ".join(f"{number} {name}" for name, number in card.kinds) or "none"
+        parts.append(
+            el(
+                "section",
+                el("h2", card.name, " ", state),
+                el("p", f"Run {card.run_id}, commit {card.commit}, started {card.started}.", class_="small"),
+                tiles,
+                el("p", f"Findings by kind: {kinds}.", class_="small"),
+                el(
+                    "p",
+                    link("Full report", f"/runs/{card.run_id}"),
+                    " | ",
+                    link("Review the items", "/review", project=card.name),
+                    " | ",
+                    link("Ask a question", "/ask", project=card.name),
+                ),
+                class_="card",
+            )
+        )
+    if stopped:
+        parts.append(note("Runs are stopped. Turn them on again on the Status page.", "warn"))
+    return join(parts)
 
 
 def runs_page(projects: Sequence[ProjectRuns]) -> Safe:
@@ -300,50 +369,77 @@ def status_page(
 
 
 CSS = """\
-:root { color-scheme: light dark; }
-body { font-family: system-ui, sans-serif; margin: 0; line-height: 1.4; }
-nav { display: flex; flex-wrap: wrap; gap: .3em; align-items: center; padding: .5em; border-bottom: 1px solid #8884; }
-main { padding: .8em; max-width: 60em; margin: 0 auto; }
-h1 { font-size: 1.4em; margin: .2em 0 .6em; }
-h2 { font-size: 1.1em; margin: 1.2em 0 .3em; }
+:root {
+  --ice: #eaf5fb; --ice-deep: #d3eaf6; --line: #cfe3ee; --white: #ffffff;
+  --ink: #17303d; --soft: #5b7785; --blue: #2b8cc4; --blue-dark: #1f6f9e;
+  --good: #1f9d6b; --bad: #d64545; --warn: #c98a12;
+}
+* { box-sizing: border-box; }
+body { font-family: "Segoe UI", system-ui, -apple-system, sans-serif; margin: 0; line-height: 1.5;
+  background: var(--ice); color: var(--ink); }
+nav { display: flex; flex-wrap: wrap; gap: .25em; align-items: center; padding: .6em 1em;
+  background: var(--white); border-bottom: 1px solid var(--line); position: sticky; top: 0; }
+main { padding: 1.2em 1em 3em; max-width: 64em; margin: 0 auto; }
+h1 { font-size: 1.5em; font-weight: 600; margin: .2em 0 .8em; }
+h2 { font-size: 1.1em; font-weight: 600; margin: 1.4em 0 .4em; }
 h3 { font-size: 1em; margin: .8em 0 .2em; }
-a.tab { padding: .5em .8em; border-radius: .4em; text-decoration: none; }
-a.tab.on { background: #8883; font-weight: bold; }
-pre { white-space: pre-wrap; overflow-wrap: anywhere; background: #8881; padding: .6em; border-radius: .4em; margin: .3em 0; }
-table { border-collapse: collapse; width: 100%; }
-th, td { text-align: left; padding: .3em .5em; border-bottom: 1px solid #8884; }
-td.new { font-weight: bold; }
+a { color: var(--blue-dark); }
+a.tab { padding: .45em .9em; border-radius: 999px; text-decoration: none; color: var(--soft); font-weight: 500; }
+a.tab.on { background: var(--ice-deep); color: var(--blue-dark); }
+pre { white-space: pre-wrap; overflow-wrap: anywhere; background: var(--white); border: 1px solid var(--line);
+  padding: .8em 1em; border-radius: 12px; margin: .4em 0; font-size: .92em; }
+table { border-collapse: collapse; width: 100%; background: var(--white); border: 1px solid var(--line);
+  border-radius: 12px; overflow: hidden; }
+th, td { text-align: left; padding: .55em .8em; border-bottom: 1px solid var(--line); }
+th { color: var(--soft); font-weight: 500; font-size: .9em; background: #f6fbfe; }
+tr:last-child td { border-bottom: 0; }
+td.new { font-weight: 700; color: var(--bad); }
 form { margin: .5em 0; }
 form.inline { margin: 0 0 0 auto; }
 form.row { display: flex; flex-wrap: wrap; gap: .4em; align-items: center; }
-label { display: block; margin: .6em 0 .2em; }
+label { display: block; margin: .7em 0 .25em; color: var(--soft); font-size: .92em; }
 label.check { display: flex; gap: .4em; align-items: baseline; }
-input[type=text], input[type=password], select { font-size: 1em; padding: .5em; width: 100%; box-sizing: border-box; }
+input[type=text], input[type=password], select { font-size: 1em; padding: .6em .8em; width: 100%;
+  border: 1px solid var(--line); border-radius: 10px; background: var(--white); color: var(--ink); }
 form.row select { width: auto; }
-button { font-size: 1em; padding: .6em 1em; margin: .3em 0; border-radius: .4em; border: 1px solid #8888; cursor: pointer; }
-button.quiet { background: transparent; }
-button.danger { border-color: #b00; color: #b00; background: transparent; font-weight: bold; }
-p.warn { border-left: .3em solid #b00; padding: .3em .6em; }
-p.note { border-left: .3em solid #282; padding: .3em .6em; }
-p.small { font-size: .9em; opacity: .8; }
-section.item { border: 1px solid #8884; border-radius: .5em; padding: .2em .7em; margin: .8em 0; }
+button { font-size: 1em; padding: .55em 1.1em; margin: .3em 0; border-radius: 10px; border: 1px solid var(--blue);
+  background: var(--blue); color: var(--white); cursor: pointer; font-weight: 500; }
+button:hover { background: var(--blue-dark); }
+button.quiet { background: var(--white); color: var(--blue-dark); border-color: var(--line); }
+button.danger { background: var(--white); border-color: var(--bad); color: var(--bad); font-weight: 600; }
+p.warn { background: #fdecec; border-left: 4px solid var(--bad); padding: .5em .8em; border-radius: 8px; }
+p.note { background: #e7f6ef; border-left: 4px solid var(--good); padding: .5em .8em; border-radius: 8px; }
+p.small { font-size: .9em; color: var(--soft); }
+section.item, section.card { background: var(--white); border: 1px solid var(--line); border-radius: 14px;
+  padding: .4em 1em .8em; margin: 1em 0; }
+section.card h2 { margin-top: .6em; }
+div.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(8.5em, 1fr)); gap: .7em; margin: .6em 0; }
+div.tile { background: var(--ice); border-radius: 12px; padding: .7em .9em; }
+div.tile b { display: block; font-size: 1.6em; font-weight: 600; line-height: 1.2; }
+div.tile span { color: var(--soft); font-size: .88em; }
+div.tile.good b { color: var(--good); }
+div.tile.bad b { color: var(--bad); }
+div.tile.warn b { color: var(--warn); }
+span.pill { display: inline-block; padding: .15em .7em; border-radius: 999px; font-size: .85em; font-weight: 600; }
+span.pill.good { background: #e7f6ef; color: var(--good); }
+span.pill.bad { background: #fdecec; color: var(--bad); }
 """
 
 MANIFEST = """\
 {
   "name": "QA hub",
   "short_name": "QA hub",
-  "start_url": "/runs",
+  "start_url": "/dashboard",
   "display": "standalone",
-  "background_color": "#ffffff",
-  "theme_color": "#225522",
+  "background_color": "#eaf5fb",
+  "theme_color": "#2b8cc4",
   "icons": [{"src": "/static/icon.svg", "sizes": "any", "type": "image/svg+xml"}]
 }
 """
 
 ICON = (
     '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">'
-    '<rect width="64" height="64" rx="12" fill="#225522"/>'
+    '<rect width="64" height="64" rx="12" fill="#2b8cc4"/>'
     '<path d="M16 34l10 10 22-24" fill="none" stroke="#fff" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/>'
     "</svg>"
 )
