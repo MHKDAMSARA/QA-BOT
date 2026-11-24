@@ -17,7 +17,7 @@ from typing import Annotated, NoReturn
 import typer
 
 from qa import backup as backups
-from qa import chat, evalset, hook, labels, notify, recipes, review, runqueue
+from qa import chat, evalset, hook, labels, notify, recipes, review, runqueue, scope
 from qa.checkout import CheckoutError, commit_id
 from qa.config import ConfigError, load_config, write_default_config
 from qa.doctor import collect, render_text
@@ -69,9 +69,14 @@ app.add_typer(ask_app, name="ask")
 app.add_typer(review_app, name="review")
 app.add_typer(model_app, name="model")
 app.add_typer(eval_app, name="eval")
+scope_app = typer.Typer(
+    help="The scope file: the test systems that the tool may send requests to.",
+    no_args_is_help=True,
+)
 app.add_typer(project_app, name="project")
 app.add_typer(hook_app, name="hook")
 app.add_typer(queue_app, name="queue")
+app.add_typer(scope_app, name="scope")
 
 
 @app.callback()
@@ -451,6 +456,43 @@ def eval_run(project: ProjectOption = Path("."), file: FileOption = None) -> Non
     if card.stopped:
         raise typer.Exit(code=EXIT_FAILED)
     raise typer.Exit(code=0 if card.passed else 1)
+
+
+# --------------------------------------------------------------------------
+# The scope: which systems may get requests
+# --------------------------------------------------------------------------
+
+
+def _scope_path(project: Path, paths: QaPaths) -> Path:
+    try:
+        name = load_config(project.resolve()).project.name
+    except ConfigError as err:
+        _stop(str(err))
+    return scope.scope_file(paths.scopes, name)
+
+
+@scope_app.command("init")
+def scope_init(project: ProjectOption = Path(".")) -> None:
+    """Write a first scope file for this project into the tool folder. An existing file is never changed."""
+    path = _scope_path(project, default_paths())
+    try:
+        scope.write_template(path)
+    except scope.ScopeError as err:
+        _stop(str(err))
+    typer.echo(f"Created {path}.")
+    typer.echo("Write your own TEST system into it. Never a production system.")
+
+
+@scope_app.command("show")
+def scope_show(project: ProjectOption = Path(".")) -> None:
+    """Show where the scope file of this project is, and what it allows."""
+    path = _scope_path(project, default_paths())
+    try:
+        found = scope.load_scope(path)
+    except scope.ScopeError as err:
+        _stop(str(err))
+    typer.echo(f"Scope file: {path}")
+    typer.echo(scope.describe(found), nl=False)
 
 
 # --------------------------------------------------------------------------

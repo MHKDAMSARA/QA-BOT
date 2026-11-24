@@ -9,6 +9,7 @@ What a backup holds:
 * ``qa.sqlite``: the store (runs, findings, your decisions, the audit log),
 * ``llm.sqlite``: the log of the model calls, if there is one,
 * ``evals/``: your private test sets,
+* ``scope/``: your scope files (which systems may get requests),
 * ``projects.json``: the list of projects for queued and nightly runs.
 
 The code index, the reports and the raw tool output are not in it: they
@@ -160,12 +161,14 @@ def make_backup(
         registry = paths.home / REGISTRY_NAME
         if registry.is_file():
             shutil.copyfile(registry, folder / REGISTRY_NAME)
-        if paths.evals.is_dir():
-            sets = sorted(item for item in paths.evals.iterdir() if item.is_file() and item.suffix == ".toml")
-            if sets:
-                (folder / "evals").mkdir(mode=0o700)
-            for item in sets:
-                shutil.copyfile(item, folder / "evals" / item.name)
+        for source_dir in (paths.evals, paths.scopes):  # your own files: test sets and scope files
+            if not source_dir.is_dir():
+                continue
+            own = sorted(item for item in source_dir.iterdir() if item.is_file() and item.suffix == ".toml")
+            if own:
+                (folder / source_dir.name).mkdir(mode=0o700)
+            for item in own:
+                shutil.copyfile(item, folder / source_dir.name / item.name)
         for item in sorted(folder.rglob("*")):
             if item.is_file():
                 name = item.relative_to(folder).as_posix()

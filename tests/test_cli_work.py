@@ -157,8 +157,33 @@ def test_backup_restore_and_clean_commands(home: Path, project: Path, tmp_path: 
     assert code == 0 and "were removed" in output and "clean.done" in _actions(home)
 
 
+def test_scope_commands_and_the_scope_file_in_a_backup(home: Path, project: Path, tmp_path: Path) -> None:
+    code, output = _qa("scope", "show", "--project", str(project))
+    assert code == 2 and 'Use "qa scope init"' in output
+    code, output = _qa("scope", "init", "--project", str(project))
+    (scope_file,) = (home / "scope").iterdir()
+    assert code == 0 and f"Created {scope_file}." in output and "Never a production system." in output
+    code, output = _qa("scope", "init", "--project", str(project))
+    assert code == 2 and "already exists" in output
+    code, output = _qa("scope", "show", "--project", str(project))
+    assert code == 0 and f"Scope file: {scope_file}" in output
+    assert "Environment: test" in output and "target http://127.0.0.1:8000 (this machine)" in output
+    assert "limits: 5 request(s) per second, 500 per run" in output and "deny list: empty" in output
+
+    scope_file.write_text('environment = "production"\n[[target]]\nbase_url = "http://127.0.0.1"\n', encoding="utf-8")
+    code, output = _qa("scope", "show", "--project", str(project))
+    assert code == 2 and "names production" in output
+
+    # The scope file is yours, so it is in a backup.
+    _qa("project", "add", str(project))
+    _qa("queue", "add", "--project", str(project))
+    _qa("work")
+    code, output = _qa("backup", "--to", str(tmp_path / "disk"))
+    assert code == 0 and f"scope/{scope_file.name}" in output
+
+
 def test_help_shows_the_new_commands() -> None:
     code, output = _qa("--help")
     assert code == 0
-    for name in ("work", "backup", "restore", "clean", "project", "hook", "queue"):
+    for name in ("work", "backup", "restore", "clean", "project", "hook", "queue", "scope"):
         assert name in output

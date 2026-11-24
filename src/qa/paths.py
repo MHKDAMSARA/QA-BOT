@@ -11,6 +11,7 @@ Everything it produces goes under one home directory:
     ├── index/          the code index, one file per project (can be made again)
     ├── llm.sqlite      every prompt and answer of the local model (also its cache)
     ├── evals/          your private test sets for the chat, one file per project
+    ├── scope/          the scope files: which systems may get requests, one file per project
     └── queue/          "run commit X" notes written by the git hook
 """
 
@@ -66,9 +67,14 @@ class QaPaths:
         """Your private test sets for the chat, one file per project."""
         return self.home / "evals"
 
+    @property
+    def scopes(self) -> Path:
+        """The scope files: which systems the tool may send requests to. One file per project."""
+        return self.home / "scope"
+
     def ensure(self) -> "QaPaths":
         """Create the directories. Only the owner may read them (mode 700)."""
-        for d in (self.home, self.work, self.out, self.reports, self.queue, self.index, self.evals):
+        for d in (self.home, self.work, self.out, self.reports, self.queue, self.index, self.evals, self.scopes):
             d.mkdir(parents=True, exist_ok=True)
             try:
                 d.chmod(0o700)
