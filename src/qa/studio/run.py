@@ -365,7 +365,7 @@ class Runner:
                 return False, f"The server crashed instead of refusing the data ({crashed[-1][0]} answered {crashed[-1][1]})."
             if signs or refused:
                 message = alerts[0] if alerts else invalid[0] if invalid else "the page shows an error message"
-                return True, f"Refused: {short(message, 120)}."
+                return True, "Refused: " + short(message, 120).rstrip(".") + "."
             if not sent and not moved:
                 return True, "The form was not sent (no message was shown)."
             what = sent[-1] if sent else "the form"

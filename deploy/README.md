@@ -29,7 +29,7 @@ On Ubuntu the browser package can be `chromium-browser`. The tool finds
 
 ```sh
 sudo useradd --system --home /var/lib/qa --create-home --shell /usr/sbin/nologin qa
-sudo git clone https://github.com/MHKDAMSARA/Q-A-BOT-.git /opt/qa
+sudo git clone https://github.com/MHKDAMSARA/QA-BOT.git /opt/qa
 sudo python3 -m venv /opt/qa/.venv
 sudo /opt/qa/.venv/bin/python -m pip install /opt/qa
 sudo -u qa QA_HOME=/var/lib/qa /opt/qa/.venv/bin/python -m qa hub token

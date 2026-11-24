@@ -2,12 +2,17 @@
 
 **An AI QA engineer for web apps that runs on your own machine.**
 
+![Python 3.12+](https://img.shields.io/badge/python-3.12%2B-2f80ed)
+![Local AI with Ollama](https://img.shields.io/badge/AI-local%20(Ollama)-56ccf2)
+![Dependencies: pydantic and typer](https://img.shields.io/badge/dependencies-2-16a34a)
+![License: MIT](https://img.shields.io/badge/license-MIT-0f2a47)
+
 Give QA Bot the address of a web app. It reads every page, writes the test cases a QA
 engineer would write, runs them in a real browser at desktop, tablet and phone size,
 and reports every bug with its steps, the expected and the actual result, and a picture
 of every step. The AI model runs locally, so the app's data never leaves your machine.
 
-![The test plan of an app, in a sheet like Excel](docs/images/project.jpg)
+![The home page: what do you want to test today?](docs/images/home.jpg)
 
 ## What it does
 
@@ -33,9 +38,14 @@ of every step. The AI model runs locally, so the app's data never leaves your ma
    itself when its test passes again. Each run can be downloaded as an Excel workbook
    (Summary, Test cases, Test run, Bugs) or printed as a report.
 
-| Watching a run live | The results of a run | A bug report |
-| --- | --- | --- |
-| ![A run, live](docs/images/run-live.jpg) | ![Results](docs/images/results.jpg) | ![A bug](docs/images/bug.jpg) |
+| The test plan, in a sheet like Excel | Watching a run live |
+| --- | --- |
+| ![The test cases of an app](docs/images/project.jpg) | ![A run, live](docs/images/run-live.jpg) |
+| **The results of a run** | **A bug report** |
+| ![Results](docs/images/results.jpg) | ![A bug](docs/images/bug.jpg) |
+
+The pictures are from a real run against `tests/studio_app.py`, a small app with five
+faults put in on purpose. QA Bot found all five, on desktop and on phone, and no other.
 
 ## Run it on your computer
 
@@ -128,3 +138,7 @@ python -m pytest
 The tests of the AI QA engineer run a real browser against a small app with known faults
 (`tests/studio_app.py`). They check that exactly those faults are found and nothing else.
 The browser tests are skipped when no browser is installed.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
