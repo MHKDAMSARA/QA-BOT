@@ -80,16 +80,72 @@ def page(title: str, body: Safe, *, csrf: str = "", active: str = "", stopped: b
         el("link", rel="manifest", href="/static/manifest.webmanifest"),
         el("link", rel="icon", href="/static/icon.svg"),
     )
-    parts: list[object] = []
     if csrf:
         tabs = [el("a", name, href=path, class_="tab on" if path == active else "tab") for name, path in TABS]
-        logout = form("/logout", csrf, el("button", "Log out", type="submit", class_="quiet"), class_="inline")
-        parts.append(el("nav", el("span", "QA hub", class_="brand"), *tabs, logout))
-    if stopped:
-        parts.append(el("p", "Stopped by you: no new run is started. Turn it on again on the Status page.", class_="warn"))
-    parts.append(el("main", el("h1", title), body))
-    document = "<!doctype html>" + el("html", head, el("body", *parts), lang="en")
+        logout = form("/logout", csrf, el("button", "Log out", type="submit", class_="quiet"), class_="logout")
+        side = el("aside", el("div", logo(), el("span", TITLE), class_="brand"), el("nav", *tabs), logout)
+        warn = el("p", "Stopped by you: no new run is started. Turn it on again on the Status page.", class_="warn") if stopped else Safe("")
+        content = el("div", el("header", el("h1", title)), el("main", warn, body), class_="content")
+        document = "<!doctype html>" + el("html", head, el("body", side, content, class_="app"), lang="en")
+    else:
+        card = el("main", el("div", logo(), el("span", TITLE), class_="brand"), el("h1", title), body, class_="solo")
+        document = "<!doctype html>" + el("html", head, el("body", card, class_="plain"), lang="en")
     return document.encode("utf-8")
+
+
+def logo() -> Safe:
+    """The small mark of the hub: a check in a rounded square."""
+    return el(
+        "svg",
+        el("rect", width="32", height="32", rx="9", class_="logo-box"),
+        el("path", d="M9 17l5 5 10-11", class_="logo-mark"),
+        viewBox="0 0 32 32",
+        class_="logo",
+        aria_hidden="true",
+    )
+
+
+def ring(percent: int, label: str, kind: str = "") -> Safe:
+    """A ring chart: how much of a whole. Drawn with SVG, no script."""
+    percent = max(0, min(100, percent))
+    around = 213.6  # the length of a circle with radius 34
+    return el(
+        "div",
+        el(
+            "svg",
+            el("circle", cx="42", cy="42", r="34", class_="ring-back"),
+            el(
+                "circle",
+                cx="42",
+                cy="42",
+                r="34",
+                class_=f"ring-front {kind}".strip(),
+                stroke_dasharray=f"{around * percent / 100:.1f} {around}",
+                transform="rotate(-90 42 42)",
+            ),
+            el("text", f"{percent}%", x="42", y="47", class_="ring-text"),
+            viewBox="0 0 84 84",
+            class_="ring",
+            role="img",
+            aria_label=f"{label}: {percent} percent",
+        ),
+        el("span", label),
+        class_="ring-box",
+    )
+
+
+def bar(share: int, kind: str = "") -> Safe:
+    """A flat bar: a share of 100."""
+    share = max(0, min(100, share))
+    return el(
+        "svg",
+        el("rect", width="100", height="6", rx="3", class_="bar-back"),
+        el("rect", width=str(share), height="6", rx="3", class_=f"bar-front {kind}".strip()),
+        viewBox="0 0 100 6",
+        preserveAspectRatio="none",
+        class_="bar",
+        aria_hidden="true",
+    )
 
 
 def style_version() -> str:
@@ -172,25 +228,53 @@ def _tile(number: object, label: str, kind: str = "") -> Safe:
     return el("div", el("b", str(number)), el("span", label), class_=f"tile {kind}".strip())
 
 
+_KIND_WORDS = {
+    "api": "API", "web": "Website", "mutant": "Gaps in the tests", "test failure": "Failing tests",
+    "flaky test": "Flaky tests", "sast": "Code scan", "dependency": "Dependencies", "secret": "Secrets",
+}  # fmt: skip
+
+
+def _stat(number: object, label: str, kind: str = "") -> Safe:
+    return el("div", el("b", str(number)), el("span", label), class_=f"stat {kind}".strip())
+
+
 def _checks(card: ProjectCard) -> Safe:
-    rows = [
-        el("li", el("span", "ON" if on else "OFF", class_="pill good" if on else "pill off"), " ", el("strong", name), " ", words)
+    chips = [
+        el("li", el("span", "ON" if on else "OFF", class_="pill good" if on else "pill off"), el("strong", name), el("small", words))
         for name, on, words in card.checks
     ]
-    return el("ul", *rows, class_="checks")
+    return el("ul", *chips, class_="checks")
+
+
+def _kinds(card: ProjectCard) -> Safe:
+    if not card.kinds:
+        return el("p", "No findings in this run.", class_="small")
+    most = max(number for _name, number in card.kinds)
+    rows = [
+        el(
+            "li",
+            el("span", _KIND_WORDS.get(name, name)),
+            bar(number * 100 // most, "warn" if name == "mutant" else "bad"),
+            el("b", str(number)),
+        )
+        for name, number in card.kinds
+    ]
+    return el("ul", *rows, class_="kinds")
 
 
 def dashboard_page(cards: Sequence[ProjectCard], stopped: bool, csrf: str = "", working: bool = False, message: str = "") -> Safe:
     if not cards:
         return note('No project yet. On the machine of the tool, use "qa auto" in a project folder.')
     ready = [card for card in cards if not card.problem]
+    bugs = sum(card.bugs for card in ready)
+    waiting = sum(card.waiting for card in ready)
     top = el(
         "div",
-        _tile(len(cards), "projects"),
-        _tile(sum(1 for card in ready if card.green), "with all tests green", "good"),
-        _tile(sum(card.bugs for card in ready), "bugs with proof", "bad" if any(card.bugs for card in ready) else "good"),
-        _tile(sum(card.waiting for card in ready), "items wait for you", "warn" if any(card.waiting for card in ready) else "good"),
-        class_="tiles hero",
+        _stat(len(cards), "projects"),
+        _stat(sum(1 for card in ready if card.green), "with all tests green", "good"),
+        _stat(bugs, "bugs with proof", "bad" if bugs else "good"),
+        _stat(waiting, "items wait for you", "warn" if waiting else "good"),
+        class_="stats",
     )
     parts: list[object] = [note(message), top]
     if working:
@@ -200,10 +284,26 @@ def dashboard_page(cards: Sequence[ProjectCard], stopped: bool, csrf: str = "", 
             parts.append(el("section", el("h2", card.name), note(card.problem, "warn"), class_="card"))
             continue
         state = el("span", "all tests pass" if card.green else "needs a look", class_="pill good" if card.green else "pill bad")
+        run_now = form(
+            "/run", csrf, hidden("project", card.name), el("button", "Run all checks now", type="submit"), class_="run"
+        ) if csrf and not stopped else Safe("")
+        head = el(
+            "div",
+            el("div", el("h2", card.name, " ", state), el("p", f"Run {card.run_id} \u00b7 commit {card.commit} \u00b7 {card.started}", class_="small")),
+            run_now,
+            class_="card-head",
+        )
+        passed = card.tests_passed * 100 // card.tests_total if card.tests_total else 0
+        covered = int(card.coverage.rstrip("%")) if card.coverage.endswith("%") else 0
+        rings = el(
+            "div",
+            ring(passed, "tests pass", "good" if card.tests_failed == 0 else "bad"),
+            ring(covered, "code run by tests"),
+            class_="rings",
+        )
         tiles = el(
             "div",
             _tile(f"{card.tests_passed}/{card.tests_total}", "tests passed", "good" if card.tests_failed == 0 else "bad"),
-            _tile(card.coverage, "of the code is run by tests"),
             _tile(card.bugs, "bugs with proof", "bad" if card.bugs else "good"),
             _tile(card.gaps, "gaps in the tests", "warn" if card.gaps else "good"),
             _tile(card.waiting, "wait for your decision", "warn" if card.waiting else "good"),
@@ -211,39 +311,27 @@ def dashboard_page(cards: Sequence[ProjectCard], stopped: bool, csrf: str = "", 
             _tile(card.not_tested, "areas not tested", "warn" if card.not_tested else "good"),
             class_="tiles",
         )
-        kinds = ", ".join(f"{number} {name}" for name, number in card.kinds) or "none"
-        bars = el(
-            "p",
-            el("label", "Tests that pass ", el("meter", min="0", max=str(max(card.tests_total, 1)), value=str(card.tests_passed))),
-            class_="bars",
-        )
-        run_now = form(
-            "/run", csrf, hidden("project", card.name), el("button", "Run all checks now", type="submit"), class_="inline run"
-        ) if csrf and not stopped else Safe("")
         parts.append(
             el(
                 "section",
-                el("h2", card.name, " ", state),
-                el("p", f"Run {card.run_id}, commit {card.commit}, started {card.started}.", class_="small"),
-                tiles,
-                bars,
-                el("p", f"Findings by kind: {kinds}.", class_="small"),
-                el("h3", "What is checked"),
-                _checks(card),
-                run_now,
+                head,
+                el("div", rings, tiles, class_="overview"),
+                el(
+                    "div",
+                    el("div", el("h3", "Findings by kind"), _kinds(card)),
+                    el("div", el("h3", "What is checked"), _checks(card)),
+                    class_="two",
+                ),
                 el(
                     "p",
                     link("Full report", f"/runs/{card.run_id}"),
-                    " | ",
                     link("Review the items", "/review", project=card.name),
-                    " | ",
                     link("Ask a question", "/ask", project=card.name),
+                    class_="actions",
                 ),
                 class_="card",
             )
         )
-    if stopped:
-        parts.append(note("Runs are stopped. Turn them on again on the Status page.", "warn"))
     return join(parts)
 
 
@@ -409,68 +497,132 @@ def status_page(
 
 CSS = """\
 :root {
-  --ice: #eaf5fb; --ice-deep: #d3eaf6; --line: #cfe3ee; --white: #ffffff;
-  --ink: #17303d; --soft: #5b7785; --blue: #2b8cc4; --blue-dark: #1f6f9e;
-  --good: #1f9d6b; --bad: #d64545; --warn: #c98a12;
+  --ice: #edf6fb; --ice-2: #dcedf7; --line: #d3e4ee; --white: #ffffff;
+  --ink: #12303f; --soft: #5f7c8b; --blue: #2389c9; --blue-dark: #17689b; --navy: #0f3a55;
+  --good: #1a9a68; --bad: #d8433f; --warn: #cf8a0e;
 }
 * { box-sizing: border-box; }
-body { font-family: "Segoe UI", system-ui, -apple-system, sans-serif; margin: 0; line-height: 1.5;
+html { font-size: 15.5px; }
+body { font-family: "Segoe UI", system-ui, -apple-system, Roboto, sans-serif; margin: 0; line-height: 1.5;
   background: var(--ice); color: var(--ink); }
-nav { display: flex; flex-wrap: wrap; gap: .25em; align-items: center; padding: .6em 1em;
-  background: var(--white); border-bottom: 1px solid var(--line); position: sticky; top: 0; }
-main { padding: 1.2em 1em 3em; max-width: 64em; margin: 0 auto; }
-h1 { font-size: 1.5em; font-weight: 600; margin: .2em 0 .8em; }
-h2 { font-size: 1.1em; font-weight: 600; margin: 1.4em 0 .4em; }
-h3 { font-size: 1em; margin: .8em 0 .2em; }
-a { color: var(--blue-dark); }
-a.tab { padding: .45em .9em; border-radius: 999px; text-decoration: none; color: var(--soft); font-weight: 500; }
-a.tab.on { background: var(--ice-deep); color: var(--blue-dark); }
-pre { white-space: pre-wrap; overflow-wrap: anywhere; background: var(--white); border: 1px solid var(--line);
-  padding: .8em 1em; border-radius: 12px; margin: .4em 0; font-size: .92em; }
-table { border-collapse: collapse; width: 100%; background: var(--white); border: 1px solid var(--line);
-  border-radius: 12px; overflow: hidden; }
-th, td { text-align: left; padding: .55em .8em; border-bottom: 1px solid var(--line); }
-th { color: var(--soft); font-weight: 500; font-size: .9em; background: #f6fbfe; }
+a { color: var(--blue-dark); text-decoration: none; }
+a:hover { text-decoration: underline; }
+h1 { font-size: 1.45rem; font-weight: 650; margin: 0; letter-spacing: -.01em; }
+h2 { font-size: 1.12rem; font-weight: 650; margin: 0; }
+h3 { font-size: .8rem; font-weight: 650; margin: 0 0 .6rem; color: var(--soft); text-transform: uppercase; letter-spacing: .06em; }
+
+/* the frame */
+body.app { display: grid; grid-template-columns: 15rem 1fr; min-height: 100vh; }
+aside { background: var(--white); border-right: 1px solid var(--line); padding: 1.2rem .9rem; display: flex;
+  flex-direction: column; gap: 1.2rem; position: sticky; top: 0; height: 100vh; }
+.brand { display: flex; align-items: center; gap: .6rem; font-weight: 700; font-size: 1.1rem; color: var(--navy); padding: 0 .4rem; }
+svg.logo { width: 2rem; height: 2rem; flex: none; }
+.logo-box { fill: var(--blue); }
+.logo-mark { fill: none; stroke: #fff; stroke-width: 3.2; stroke-linecap: round; stroke-linejoin: round; }
+aside nav { display: flex; flex-direction: column; gap: .15rem; }
+a.tab { padding: .6rem .8rem; border-radius: 10px; color: var(--soft); font-weight: 550; }
+a.tab:hover { background: var(--ice); text-decoration: none; color: var(--ink); }
+a.tab.on { background: var(--ice-2); color: var(--blue-dark); box-shadow: inset 3px 0 0 var(--blue); }
+form.logout { margin-top: auto; }
+form.logout button { width: 100%; }
+.content { min-width: 0; }
+.content header { background: var(--white); border-bottom: 1px solid var(--line); padding: 1.1rem 2rem; }
+main { padding: 1.5rem 2rem 3rem; max-width: 72rem; }
+body.plain { display: grid; place-items: center; min-height: 100vh; padding: 1rem; }
+main.solo { background: var(--white); border: 1px solid var(--line); border-radius: 18px; padding: 2rem; width: 100%;
+  max-width: 26rem; box-shadow: 0 10px 30px rgba(15, 58, 85, .08); }
+main.solo .brand { padding: 0; margin-bottom: 1.2rem; }
+main.solo h1 { margin-bottom: 1rem; }
+
+/* cards and numbers */
+.stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr)); gap: 1rem; margin-bottom: 1.4rem; }
+.stat { background: var(--white); border: 1px solid var(--line); border-radius: 14px; padding: 1rem 1.2rem;
+  box-shadow: inset 0 3px 0 var(--blue); }
+.stat b { display: block; font-size: 2rem; font-weight: 650; line-height: 1.15; }
+.stat span { color: var(--soft); font-size: .9rem; }
+.stat.good { box-shadow: inset 0 3px 0 var(--good); }
+.stat.bad { box-shadow: inset 0 3px 0 var(--bad); }
+.stat.bad b { color: var(--bad); }
+.stat.warn { box-shadow: inset 0 3px 0 var(--warn); }
+section.card, section.item { background: var(--white); border: 1px solid var(--line); border-radius: 16px;
+  padding: 1.3rem 1.5rem; margin: 0 0 1.4rem; box-shadow: 0 6px 18px rgba(15, 58, 85, .05); }
+.card-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 1rem; flex-wrap: wrap; }
+.overview { display: flex; gap: 2rem; align-items: center; flex-wrap: wrap; margin: 1.2rem 0; }
+.rings { display: flex; gap: 1.4rem; }
+.ring-box { display: grid; justify-items: center; gap: .3rem; color: var(--soft); font-size: .85rem; }
+svg.ring { width: 6.2rem; height: 6.2rem; }
+.ring-back { fill: none; stroke: var(--ice-2); stroke-width: 8; }
+.ring-front { fill: none; stroke: var(--blue); stroke-width: 8; stroke-linecap: round; }
+.ring-front.good { stroke: var(--good); }
+.ring-front.bad { stroke: var(--bad); }
+.ring-text { font-size: 17px; font-weight: 650; text-anchor: middle; fill: var(--ink); }
+.tiles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: .7rem; flex: 1; min-width: 16rem; }
+.tile { background: var(--ice); border-radius: 12px; padding: .7rem .9rem; }
+.tile b { display: block; font-size: 1.45rem; font-weight: 650; line-height: 1.2; }
+.tile span { color: var(--soft); font-size: .85rem; }
+.tile.good b { color: var(--good); }
+.tile.bad b { color: var(--bad); }
+.tile.warn b { color: var(--warn); }
+.two { display: grid; grid-template-columns: repeat(auto-fit, minmax(18rem, 1fr)); gap: 1.6rem; border-top: 1px solid var(--line);
+  padding-top: 1.2rem; }
+ul.kinds, ul.checks { list-style: none; padding: 0; margin: 0; display: grid; gap: .55rem; }
+ul.kinds li { display: grid; grid-template-columns: 9rem 1fr 2rem; align-items: center; gap: .7rem; }
+ul.kinds b { text-align: right; }
+svg.bar { width: 100%; height: .5rem; display: block; }
+.bar-back { fill: var(--ice-2); }
+.bar-front { fill: var(--blue); }
+.bar-front.bad { fill: var(--bad); }
+.bar-front.warn { fill: var(--warn); }
+ul.checks li { display: grid; grid-template-columns: 3.2rem 9rem 1fr; align-items: baseline; gap: .5rem; }
+ul.checks strong { font-weight: 600; }
+ul.checks small { color: var(--soft); }
+p.actions { display: flex; gap: 1.4rem; flex-wrap: wrap; margin: 1.2rem 0 0; font-weight: 550; }
+.pill { display: inline-block; padding: .12rem .65rem; border-radius: 999px; font-size: .78rem; font-weight: 650; vertical-align: middle; }
+.pill.good { background: #e3f5ed; color: var(--good); }
+.pill.bad { background: #fde9e8; color: var(--bad); }
+.pill.off { background: #edf1f3; color: var(--soft); }
+
+/* text, tables, forms */
+p.small { font-size: .88rem; color: var(--soft); margin: .25rem 0 0; }
+pre { white-space: pre-wrap; overflow-wrap: anywhere; background: #f6fafd; border: 1px solid var(--line);
+  padding: .8rem 1rem; border-radius: 12px; margin: .5rem 0; font-size: .88rem; font-family: Consolas, "Cascadia Mono", monospace; }
+table { border-collapse: separate; border-spacing: 0; width: 100%; background: var(--white); border: 1px solid var(--line);
+  border-radius: 14px; overflow: hidden; margin: .6rem 0 1.4rem; }
+th, td { text-align: left; padding: .65rem 1rem; border-bottom: 1px solid var(--line); }
+th { color: var(--soft); font-weight: 600; font-size: .8rem; text-transform: uppercase; letter-spacing: .05em; background: #f6fafd; }
 tr:last-child td { border-bottom: 0; }
 td.new { font-weight: 700; color: var(--bad); }
-form { margin: .5em 0; }
-form.inline { margin: 0 0 0 auto; }
-form.row { display: flex; flex-wrap: wrap; gap: .4em; align-items: center; }
-label { display: block; margin: .7em 0 .25em; color: var(--soft); font-size: .92em; }
-label.check { display: flex; gap: .4em; align-items: baseline; }
-input[type=text], input[type=password], select { font-size: 1em; padding: .6em .8em; width: 100%;
+form { margin: .5rem 0; }
+form.run { margin: 0; }
+form.row { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; margin: .8rem 0 0; }
+label { display: block; margin: .9rem 0 .3rem; color: var(--soft); font-size: .9rem; font-weight: 550; }
+label.check { display: flex; gap: .5rem; align-items: baseline; }
+input[type=text], input[type=password], select { font: inherit; padding: .6rem .8rem; width: 100%;
   border: 1px solid var(--line); border-radius: 10px; background: var(--white); color: var(--ink); }
+input:focus, select:focus, button:focus-visible, a:focus-visible { outline: 3px solid #9dd0ee; outline-offset: 1px; }
 form.row select { width: auto; }
-button { font-size: 1em; padding: .55em 1.1em; margin: .3em 0; border-radius: 10px; border: 1px solid var(--blue);
-  background: var(--blue); color: var(--white); cursor: pointer; font-weight: 500; }
-button:hover { background: var(--blue-dark); }
+button { font: inherit; font-weight: 600; padding: .55rem 1.1rem; border-radius: 10px; border: 1px solid var(--blue);
+  background: var(--blue); color: #fff; cursor: pointer; }
+button:hover { background: var(--blue-dark); border-color: var(--blue-dark); }
 button.quiet { background: var(--white); color: var(--blue-dark); border-color: var(--line); }
-button.danger { background: var(--white); border-color: var(--bad); color: var(--bad); font-weight: 600; }
-p.warn { background: #fdecec; border-left: 4px solid var(--bad); padding: .5em .8em; border-radius: 8px; }
-p.note { background: #e7f6ef; border-left: 4px solid var(--good); padding: .5em .8em; border-radius: 8px; }
-p.small { font-size: .9em; color: var(--soft); }
-section.item, section.card { background: var(--white); border: 1px solid var(--line); border-radius: 14px;
-  padding: .4em 1em .8em; margin: 1em 0; }
-section.card h2 { margin-top: .6em; }
-div.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(8.5em, 1fr)); gap: .7em; margin: .6em 0; }
-div.tile { background: var(--ice); border-radius: 12px; padding: .7em .9em; }
-div.tile b { display: block; font-size: 1.6em; font-weight: 600; line-height: 1.2; }
-div.tile span { color: var(--soft); font-size: .88em; }
-div.tile.good b { color: var(--good); }
-div.tile.bad b { color: var(--bad); }
-div.tile.warn b { color: var(--warn); }
-span.pill { display: inline-block; padding: .15em .7em; border-radius: 999px; font-size: .85em; font-weight: 600; }
-span.pill.good { background: #e7f6ef; color: var(--good); }
-span.pill.bad { background: #fdecec; color: var(--bad); }
-span.pill.off { background: #eef2f4; color: var(--soft); }
-span.brand { font-weight: 700; color: var(--blue-dark); margin-right: .8em; letter-spacing: .02em; }
-div.tiles.hero div.tile { background: var(--white); border: 1px solid var(--line); }
-ul.checks { list-style: none; padding: 0; margin: .3em 0; }
-ul.checks li { padding: .25em 0; color: var(--soft); }
-ul.checks strong { color: var(--ink); font-weight: 600; }
-meter { width: 100%; height: 1em; }
-form.run { margin: .6em 0 0; }
-section.card { box-shadow: 0 2px 10px rgba(43, 140, 196, .08); }
+button.quiet:hover { background: var(--ice); }
+button.danger { background: var(--white); border-color: var(--bad); color: var(--bad); }
+button.danger:hover { background: #fde9e8; }
+main.solo button { width: 100%; margin-top: 1rem; }
+p.warn { background: #fde9e8; border-left: 4px solid var(--bad); padding: .6rem .9rem; border-radius: 10px; }
+p.note { background: #e3f5ed; border-left: 4px solid var(--good); padding: .6rem .9rem; border-radius: 10px; }
+main > h2, main > h3 { margin: 1.4rem 0 .5rem; }
+
+@media (max-width: 760px) {
+  body.app { grid-template-columns: 1fr; }
+  aside { position: static; height: auto; flex-direction: row; flex-wrap: wrap; align-items: center; padding: .7rem; gap: .5rem; }
+  aside nav { flex-direction: row; flex-wrap: wrap; }
+  form.logout { margin: 0 0 0 auto; }
+  form.logout button { width: auto; }
+  .content header, main { padding-left: 1rem; padding-right: 1rem; }
+  ul.checks li { grid-template-columns: 3.2rem 1fr; }
+  ul.checks small { grid-column: 2; }
+}
 """
 
 MANIFEST = """\
