@@ -442,6 +442,33 @@ of your real keys. The value is put in at the last moment. The report
 shows the name, never the value. The test copy of the app also gets
 only the `QA_TEST_` variables of your environment.
 
+**A login.** An example can keep a value of its answer for the requests
+after it, for example a token. The name must start with `SAVED_`:
+
+```toml
+[[example]]
+name = "log in as the test user"
+method = "POST"
+path = "/login"
+json = { user = "test", password = "${QA_TEST_PASSWORD}" }
+expect_status = 200
+save = { SAVED_TOKEN = "data.token" }
+
+[[example]]
+name = "my own basket"
+path = "/baskets/mine"
+headers = { Authorization = "Bearer ${SAVED_TOKEN}" }
+expect_status = 200
+```
+
+The examples are sent in the order of the file, before the calls from
+the contract. To send the token with every later request, also with the
+calls from the contract, put it into `qa.toml`:
+`headers = { Authorization = "Bearer ${SAVED_TOKEN}" }` in the `[api]`
+part. The login request itself goes out without that header. When the
+login fails, the requests that need the token are not sent, and the
+report says so. A kept value is hidden in the report like a password.
+
 **Limits you should know.**
 
 - The rule "only the scope" is kept by the code of the tool: one client
@@ -455,8 +482,8 @@ only the `QA_TEST_` variables of your environment.
 - Inputs are your examples and the examples of the contract. The tool
   does not yet make many test inputs by itself (the plan uses
   Schemathesis for that).
-- A login in several steps (take a token from one answer and use it in
-  the next request) is not there yet. A fixed test key in a header works.
+- A login with a token in the JSON answer works (see above). A login
+  that works with cookies is not there yet.
 
 ## Which Python runs the tests (with `backend = "none"`)
 

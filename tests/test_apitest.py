@@ -180,7 +180,7 @@ def test_the_contract_file_must_be_json(tmp_path: Path) -> None:
 
 
 def test_only_operations_that_read_are_called_from_the_contract() -> None:
-    cases, left_out = contract_cases(_contract(), {"X-Api-Key": "key-123"})
+    cases, left_out = contract_cases(_contract())
     assert left_out == 2  # DELETE /baskets/{id} and POST /items change data
     by_label = {case.label: case for case in cases}
     assert list(by_label) == ["GET /health", "GET /baskets/{id}", "GET /items", "GET /users/{name}"]
@@ -190,8 +190,29 @@ def test_only_operations_that_read_are_called_from_the_contract() -> None:
     assert items.query == [("kind", "food")] and not items.invented  # the first allowed value, and no optional parameter
     user = by_label["GET /users/{name}"]
     assert (user.path, user.invented) == ("/users/test", True)  # nothing says what a name is: the tool made one up
-    assert all(case.headers == {"X-Api-Key": "key-123"} for case in cases)
-    assert basket.shown == "GET /baskets/1" and all("key-123" not in case.shown for case in cases)  # no header in the evidence
+    assert basket.shown == "GET /baskets/1" and all(case.headers == {} for case in cases)
+
+
+def test_headers_of_qa_toml_go_with_every_request_and_are_not_in_the_evidence(api: DemoApi) -> None:
+    document = json.loads(json.dumps(CONTRACT))
+    key_param = {"name": "X-Api-Key", "in": "header", "required": True, "schema": {"type": "string"}}
+    trace_param = {"name": "X-Trace", "in": "header", "required": True, "schema": {"type": "string"}, "example": "t1"}
+    document["paths"]["/health"]["get"]["parameters"] = [key_param, trace_param]
+    cases, _left = contract_cases(read_contract(document), ["x-api-key"])
+    health = cases[0]
+    # The contract asks for both headers. qa.toml gives the key, so the tool does not make one up.
+    assert health.headers == {"X-Trace": "t1"} and not health.invented
+    api.route("GET", "/health", 500, json_body={"error": "boom"})
+    values = Values({"QA_TEST_API_KEY": "key-123-secret"})
+    output = _run(api, [health], values, headers={"X-Api-Key": "${QA_TEST_API_KEY}"}, replay=0)
+    seen = api.requests[0].headers
+    assert seen["X-Api-Key"] == "key-123-secret" and seen["X-Trace"] == "t1"
+    (finding,) = output.findings
+    assert "key-123" not in f"{finding.message} {finding.snippet}"
+    # A value of the environment that is not set: nothing is sent, and it is said.
+    output = _run(api, [health], Values({}), headers={"X-Api-Key": "${QA_TEST_API_KEY}"})
+    assert len(api.requests) == 1
+    assert [note.reason for note in output.not_tested] == ["GET /health was not sent. The value QA_TEST_API_KEY is not set."]
 
 
 # ---- your examples ---------------------------------------------------------
@@ -240,7 +261,7 @@ def test_values_of_the_environment_need_the_test_prefix_and_never_show_up(api: D
         expect_status=200,
         expect_json={"hello": "nobody"},
     )
-    case = example_case(example, values, {}, None)
+    case = example_case(example, values)
     assert json.loads(case.body or b"") == {"user": "test-user", "password": "s3cr3t-value"}  # the real values are sent
     assert case.headers["X-Key"] == "s3cr3t-value"
     assert "s3cr3t" not in case.shown and "${QA_TEST_PASSWORD}" in case.shown  # the evidence has the names
@@ -254,10 +275,10 @@ def test_values_of_the_environment_need_the_test_prefix_and_never_show_up(api: D
     # A name without the prefix is refused: a commit cannot make the tool send one of your real keys.
     for field in ({"path": "/x/${AWS_SECRET_ACCESS_KEY}"}, {"headers": {"X": "${AWS_SECRET_ACCESS_KEY}"}}, {"json": {"k": ["${HOME}"]}}):
         with pytest.raises(ApiTestError, match="Only a value whose name starts with QA_TEST_"):
-            example_case(_example(**field), values, {}, None)
+            example_case(_example(**field), values)
     with pytest.raises(apitest._Missing):
-        example_case(_example(path="/x/${QA_TEST_NOT_SET}"), values, {}, None)
-    assert example_case(_example(path="/x/${QA_TEST_USER}"), Values({"QA_TEST_USER": "a/b c"}), {}, None).path == "/x/a%2Fb%20c"
+        example_case(_example(path="/x/${QA_TEST_NOT_SET}"), values)
+    assert example_case(_example(path="/x/${QA_TEST_USER}"), Values({"QA_TEST_USER": "a/b c"})).path == "/x/a%2Fb%20c"
 
 
 # ---- the checks on an answer ------------------------------------------------
@@ -345,7 +366,7 @@ def test_an_example_says_what_is_right(api: DemoApi) -> None:
     api.route("POST", "/items", 201, json_body={"id": 9})
 
     def messages(*examples: apitest.Example) -> list[str]:
-        cases = [example_case(example, Values({}), {}, _contract()) for example in examples]
+        cases = [example_case(example, Values({}), _contract()) for example in examples]
         return [finding.message.split(" It failed again")[0] for finding in _run(api, cases).findings]
 
     right = _example(name="the basket", expect_json={"total": 3.0, "items": [{"name": "tea"}]}, expect_has=["id"])
@@ -374,9 +395,91 @@ def test_an_example_says_what_is_right(api: DemoApi) -> None:
 
 def test_two_examples_with_the_same_problem_give_one_finding_per_example(api: DemoApi) -> None:
     api.route("GET", "/baskets/1", 500)
-    cases = [example_case(_example(name=name), Values({}), {}, _contract()) for name in ("first", "second", "first")]
+    cases = [example_case(_example(name=name), Values({}), _contract()) for name in ("first", "second", "first")]
     output = _run(api, cases)
     assert len(output.findings) == 2 and len({finding.fingerprint for finding in output.findings}) == 2
+
+
+# ---- a login: keep a value of one answer for the next requests ---------------
+
+LOGIN = (
+    '[[example]]\nname = "log in"\nmethod = "POST"\npath = "/login"\n'
+    'json = { user = "test", password = "${QA_TEST_PASSWORD}" }\nexpect_status = 200\n'
+    'save = { SAVED_TOKEN = "data.token" }\n'
+    '[[example]]\nname = "my basket"\npath = "/baskets/mine"\n'
+    'headers = { Authorization = "Bearer ${SAVED_TOKEN}" }\nexpect_status = 200\n'
+)
+
+
+def _login_api(api: DemoApi, token: str = "tok-9f8e7d6c5b4a") -> None:
+    def mine(seen: Seen) -> tuple[int, bytes]:
+        if seen.headers.get("Authorization") != f"Bearer {token}":
+            return 401, b'{"error": "who are you?"}'
+        return 200, json.dumps({"owner": "test", "token_seen": token}).encode()
+
+    api.route("POST", "/login", json_body={"data": {"token": token}})
+    api.route("GET", "/baskets/mine", handler=mine, headers={"Content-Type": "application/json"})
+
+
+def test_a_token_from_a_login_is_used_by_the_requests_after_it(api: DemoApi, tmp_path: Path) -> None:
+    _login_api(api)
+    examples = _examples(tmp_path, LOGIN)
+    assert examples[0].save == {"SAVED_TOKEN": "data.token"}
+    values = Values({"QA_TEST_PASSWORD": "pw-for-tests"})
+    output = _run(api, examples, values)
+    assert output.findings == [] and output.not_tested == [] and output.sent == 2
+    assert api.requests[1].headers["Authorization"] == "Bearer tok-9f8e7d6c5b4a"
+    assert values.saved == {"SAVED_TOKEN": "tok-9f8e7d6c5b4a"}
+
+    # The token is a secret of the run: when it shows up in evidence, only its name is shown.
+    wrong = examples[1].model_copy(update={"expect_json": {"owner": "somebody else"}})
+    (finding,) = _run(api, [examples[0], wrong], Values({"QA_TEST_PASSWORD": "pw-for-tests"})).findings
+    assert "tok-9f8e" not in f"{finding.message} {finding.snippet}" and "${SAVED_TOKEN}" in (finding.snippet or "")
+
+
+def test_a_header_of_qa_toml_can_use_the_token_and_is_left_out_before_the_login(api: DemoApi, tmp_path: Path) -> None:
+    _login_api(api)
+    login = _examples(tmp_path, LOGIN)[0]
+    mine = ApiCase(label="GET /baskets/mine", method="GET", template="/baskets/mine", path="/baskets/mine")
+    values = Values({"QA_TEST_PASSWORD": "pw-for-tests"})
+    output = _run(api, [login, mine], values, headers={"Authorization": "Bearer ${SAVED_TOKEN}"})
+    assert output.findings == [] and output.not_tested == []
+    assert "Authorization" not in api.requests[0].headers  # the login itself has no token yet
+    assert api.requests[1].headers["Authorization"] == "Bearer tok-9f8e7d6c5b4a"
+
+
+def test_when_the_login_fails_the_requests_that_need_the_token_are_not_sent(api: DemoApi, tmp_path: Path) -> None:
+    _login_api(api)
+    api.route("POST", "/login", 403, json_body={"error": "wrong password"})
+    examples = _examples(tmp_path, LOGIN)
+    output = _run(api, examples, Values({"QA_TEST_PASSWORD": "pw-for-tests"}))
+    (finding,) = output.findings
+    assert finding.message.startswith('the example "log in": the status must be 200, but it is 403.')
+    assert [note.reason for note in output.not_tested] == ['The example "my basket" was not sent. The value SAVED_TOKEN is not set.']
+    assert all(seen.path == "/login" for seen in api.requests)
+
+    # The login answers 200, but the token is not where the example says: that is a failed example.
+    api.route("POST", "/login", json_body={"token": "elsewhere"})
+    (finding, *_rest) = _run(api, examples, Values({"QA_TEST_PASSWORD": "pw-for-tests"})).findings
+    assert 'the answer has no text or number at "data.token" to keep.' in finding.message
+
+    # Without the test password nothing is sent at all.
+    api.requests.clear()
+    output = _run(api, examples, Values({}))
+    assert api.requests == [] and len(output.not_tested) == 2
+    assert output.not_tested[0].reason == 'The example "log in" was not sent. The value QA_TEST_PASSWORD is not set.'
+
+
+def test_a_kept_value_needs_a_name_that_starts_with_saved(tmp_path: Path) -> None:
+    base = '[[example]]\nname = "x"\npath = "/a"\nexpect_status = 200\n'
+    for bad in ('save = { TOKEN = "token" }', 'save = { QA_TEST_TOKEN = "token" }', 'save = { SAVED_token = "token" }', 'save = { SAVED_T = "" }'):
+        with pytest.raises(ApiTestError, match="A name must look like SAVED_TOKEN"):
+            _examples(tmp_path, base + bad + "\n")
+    assert _examples(tmp_path, base + 'save = { SAVED_ID_2 = "id" }\n')[0].save == {"SAVED_ID_2": "id"}
+    # A kept value can only be used under its own name. The environment cannot be read through it.
+    values = Values({"SAVED_HOME": "from-the-environment"})
+    with pytest.raises(apitest._Missing):
+        values.fill("${SAVED_HOME}")
 
 
 # ---- when the run cannot go on ----------------------------------------------

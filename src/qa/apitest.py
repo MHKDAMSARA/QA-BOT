@@ -38,7 +38,7 @@ import json
 import re
 import tomllib
 import urllib.parse
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -57,6 +57,7 @@ from qa.textfiles import load_toml
 TOOL = "api"
 AREA = "api tests"
 ENV_PREFIX = "QA_TEST_"
+SAVED_PREFIX = "SAVED_"
 SAFE_METHODS = ("GET", "HEAD", "OPTIONS")
 MAX_EXAMPLES = 500
 MAX_EXAMPLES_BYTES = 1024 * 1024
@@ -79,9 +80,12 @@ SEVERITY: dict[str, Severity] = {
     UNKNOWN_STATUS: Severity.LOW,
     SLOW: Severity.LOW,
 }
+# With one of these problems, an example still got the answer that it expects.
+_SOFT_CHECKS = (WRONG_SHAPE, UNKNOWN_STATUS, SLOW)
 
 _PLACE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
 _TEMPLATE_PLACE = re.compile(r"\{([^{}/]+)\}")
+_SAVED_NAME = re.compile(r"SAVED_[A-Z0-9_]{1,60}")
 
 
 class ApiTestError(Exception):
@@ -109,6 +113,9 @@ class Example(BaseModel):
     expect_status: int = Field(ge=100, le=599)
     expect_json: Any = None  # every key here must be in the answer, with this value
     expect_has: list[str] = Field(default_factory=list)  # keys that the answer must have
+    # Keep a value of the answer for the requests after this one, for example a login token:
+    # save = { SAVED_TOKEN = "access_token" }. The name must start with SAVED_.
+    save: dict[str, str] = Field(default_factory=dict)
 
 
 class _ExampleFile(BaseModel):
@@ -136,37 +143,66 @@ def load_examples(path: Path) -> list[Example]:
         key = ".".join(str(part) for part in first["loc"]) or "(the whole file)"
         raise ApiTestError(f"The examples file {path.name} has a problem at {key}: {first['msg']}.") from None
     for example in examples:
+        name = one_line(example.name, 80)
         if example.method.upper() not in METHODS:
-            raise ApiTestError(f'The example "{one_line(example.name, 80)}" has a method that is not allowed.')
+            raise ApiTestError(f'The example "{name}" has a method that is not allowed.')
+        for saved, key in example.save.items():
+            if _SAVED_NAME.fullmatch(saved) is None or not key.strip():
+                raise ApiTestError(
+                    f'The example "{name}" keeps a value under a name that is not allowed. '
+                    f"A name must look like {SAVED_PREFIX}TOKEN."
+                )
     return examples
 
 
 # --------------------------------------------------------------------------
-# Values from the environment
+# Values from the environment, and values kept from an answer
 # --------------------------------------------------------------------------
 
 
 class Values:
-    """Fills ${QA_TEST_...} from the environment, and remembers what was used."""
+    """Fills ${QA_TEST_...} from the environment and ${SAVED_...} from earlier answers.
+
+    It remembers every value that was used, so the value can be hidden in the evidence.
+    """
 
     def __init__(self, env: Mapping[str, str]) -> None:
         self._env = env
+        self.saved: dict[str, str] = {}  # kept from an answer, for example a login token
         self.used: dict[str, str] = {}  # name -> value. In memory only.
+
+    def _find(self, name: str) -> str | None:
+        if name.startswith(ENV_PREFIX):
+            return self._env.get(name) or None
+        if name.startswith(SAVED_PREFIX):
+            return self.saved.get(name)
+        raise ApiTestError(
+            f"Only a value whose name starts with {ENV_PREFIX} or {SAVED_PREFIX} can be used in a test, "
+            f"not ${{{name[:40]}}}."
+        )
+
+    def check(self, text: str) -> list[str]:
+        """The names in a text. Raises ApiTestError for a name that cannot be used."""
+        names = _PLACE.findall(text)
+        for name in names:
+            self._find(name)
+        return names
 
     def fill(self, text: str, *, for_path: bool = False) -> str:
         def one(match: re.Match[str]) -> str:
             name = match.group(1)
-            if not name.startswith(ENV_PREFIX):
-                raise ApiTestError(
-                    f"Only a value whose name starts with {ENV_PREFIX} can be used in a test, not ${{{name[:40]}}}."
-                )
-            value = self._env.get(name)
-            if not value:
+            value = self._find(name)
+            if value is None:
                 raise _Missing(name)
             self.used[name] = value
             return urllib.parse.quote(value, safe="") if for_path else value
 
         return _PLACE.sub(one, text)
+
+    def keep(self, name: str, value: str) -> None:
+        """Keep a value of an answer under a SAVED_ name."""
+        self.saved[name] = value
+        self.used[name] = value
 
     def fill_json(self, value: Any) -> Any:
         if isinstance(value, str):
@@ -239,10 +275,15 @@ def _value(param: Param) -> tuple[str, bool]:
     return _made_up(param.schema), True
 
 
-def contract_cases(contract: Contract, headers: Mapping[str, str]) -> tuple[list[ApiCase], int]:
-    """One request for every operation that only reads. Also: how many operations were left out."""
+def contract_cases(contract: Contract, common_headers: Collection[str] = ()) -> tuple[list[ApiCase], int]:
+    """One request for every operation that only reads. Also: how many operations were left out.
+
+    ``common_headers``: the names of the headers that go with every request
+    (from qa.toml). The contract does not make up a value for those.
+    """
     cases: list[ApiCase] = []
     left_out = 0
+    common = {name.lower() for name in common_headers}
     for operation in contract.operations:
         if operation.method not in SAFE_METHODS:
             left_out += 1
@@ -250,18 +291,20 @@ def contract_cases(contract: Contract, headers: Mapping[str, str]) -> tuple[list
         invented = False
         path_values: dict[str, str] = {}
         query: list[tuple[str, str]] = []
-        sent_headers = dict(headers)
+        sent_headers: dict[str, str] = {}
         for param in operation.params:
             if not param.required:
                 continue
             text, made_up = _value(param)
-            invented = invented or made_up
             if param.where == "path":
                 path_values[param.name] = urllib.parse.quote(text, safe="")
             elif param.where == "query":
                 query.append((param.name, text))
-            elif param.name.lower() not in {name.lower() for name in sent_headers}:
+            elif param.name.lower() in common:
+                continue  # qa.toml gives this header
+            else:
                 sent_headers[param.name] = text
+            invented = invented or made_up
         names = _TEMPLATE_PLACE.findall(operation.path)
         invented = invented or any(name not in path_values for name in names)
         path = _TEMPLATE_PLACE.sub(lambda match: path_values.get(match.group(1), "test"), operation.path)
@@ -282,12 +325,15 @@ def contract_cases(contract: Contract, headers: Mapping[str, str]) -> tuple[list
     return cases, left_out
 
 
-def example_case(example: Example, values: Values, headers: Mapping[str, str], contract: Contract | None) -> ApiCase:
-    """The request of one example. Raises _Missing when a value of the environment is not set."""
+def example_case(example: Example, values: Values, contract: Contract | None = None) -> ApiCase:
+    """The request of one example, made right before it is sent.
+
+    Raises _Missing when a value of the environment or a kept value is not there.
+    """
     method = example.method.upper()
     path = values.fill(example.path, for_path=True)
     query = [(key, values.fill(text)) for key, text in example.query.items()]
-    sent_headers = {**headers, **{key: values.fill(text) for key, text in example.headers.items()}}
+    sent_headers = {key: values.fill(text) for key, text in example.headers.items()}
     body: bytes | None = None
     shown = f"{method} {example.path}" + (f"?{urllib.parse.urlencode(example.query)}" if example.query else "")
     if example.body is not None:
@@ -361,7 +407,7 @@ def _example_problem(case: ApiCase, answer: ApiResponse) -> Problem | None:
     assert example is not None
     if answer.status != example.expect_status:
         return Problem(EXAMPLE, f"{case.label}: the status must be {example.expect_status}, but it is {answer.status}.")
-    if example.expect_json is None and not example.expect_has:
+    if example.expect_json is None and not example.expect_has and not example.save:
         return None
     data, is_json = _json_of(answer)
     if not is_json:
@@ -369,8 +415,23 @@ def _example_problem(case: ApiCase, answer: ApiResponse) -> Problem | None:
     for key in example.expect_has:
         if not isinstance(data, dict) or key not in data:
             return Problem(EXAMPLE, f'{case.label}: the answer has no "{one_line(key, 60)}".')
+    for key in example.save.values():  # a value to keep must be there
+        if _kept(data, key) is None:
+            return Problem(EXAMPLE, f'{case.label}: the answer has no text or number at "{one_line(key, 60)}" to keep.')
     found = None if example.expect_json is None else _difference(example.expect_json, data, "the answer")
     return None if found is None else Problem(EXAMPLE, f"{case.label}: {found}.")
+
+
+def _kept(data: Any, key: str) -> str | None:
+    """The value at a key path such as "data.token" of a JSON answer, as text. None: not there."""
+    node = data
+    for part in key.strip().split("."):
+        if not isinstance(node, dict) or part not in node:
+            return None
+        node = node[part]
+    if isinstance(node, bool) or not isinstance(node, (str, int, float)) or node == "":
+        return None
+    return str(node)
 
 
 def _contract_problem(case: ApiCase, answer: ApiResponse) -> Problem | None:
@@ -465,23 +526,51 @@ def _finding(case: ApiCase, problem: Problem, answer: ApiResponse, values: Value
     )
 
 
+def _common_headers(values: Values, templates: Mapping[str, str]) -> dict[str, str]:
+    """The headers of qa.toml for one request.
+
+    A header that needs a kept value (for example a login token) is left
+    out as long as that value is not there: the login request itself is
+    sent without it.
+    """
+    headers: dict[str, str] = {}
+    for name, text in templates.items():
+        try:
+            headers[name] = values.fill(text)
+        except _Missing as missing:
+            if not str(missing).startswith(SAVED_PREFIX):
+                raise
+    return headers
+
+
 def run_cases(
     client: ScopeClient,
     target: Target,
-    cases: list[ApiCase],
+    items: Sequence[ApiCase | Example],
     values: Values,
     *,
+    headers: Mapping[str, str] | None = None,
+    contract: Contract | None = None,
     replay: int = 3,
     slow_s: float = 2.0,
     timeout_s: float = 10.0,
 ) -> ApiOutput:
-    """Send every case, check the answer, and replay each failure. Never raises for a failed case."""
-    output = ApiOutput(cases=len(cases))
+    """Send every item in order, check the answer, and replay each failure.
+
+    An item is a ready request, or one of your examples. An example is made
+    into a request right before it is sent, so it can use a value that an
+    earlier answer gave. ``headers`` go with every request (from qa.toml).
+    Never raises for a failed case.
+    """
+    output = ApiOutput(cases=len(items))
     seen: set[str] = set()
     answered: list[ApiCase] = []  # the last case that got an answer from the test system
+    templates = dict(headers or {})
 
-    def send(case: ApiCase) -> ApiResponse:
-        answer = client.request(target, case.method, case.path, query=case.query, headers=case.headers, body=case.body)
+    def send(case: ApiCase, common: Mapping[str, str]) -> ApiResponse:
+        answer = client.request(
+            target, case.method, case.path, query=case.query, headers={**common, **case.headers}, body=case.body
+        )
         if answer.status != 0:
             answered[:] = [case]
         return answer
@@ -493,19 +582,32 @@ def run_cases(
             output.failed += 1
             output.reproduced += int(finding.proof_level is ProofLevel.REPRODUCED)
 
+    def skip(label: str, reason: str) -> None:
+        output.not_tested.append(NotTested(area=AREA, reason=f"{label} was not sent. {reason}"))
+
     def stop(reason: str, done: int) -> None:
-        left = len(cases) - done
+        left = len(items) - done
         output.not_tested.append(NotTested(area=AREA, reason=f"{reason} {left} request(s) were not sent."))
 
-    for position, case in enumerate(cases):
+    for position, item in enumerate(items):
+        label = f'The example "{one_line(item.name, 80)}"' if isinstance(item, Example) else item.label
+        try:
+            case = example_case(item, values, contract) if isinstance(item, Example) else item
+            common = _common_headers(values, templates)
+        except _Missing as missing:
+            skip(label, f"The value {missing} is not set.")
+            continue
+        except ApiTestError as err:
+            skip(label, str(err))
+            continue
         before = answered[0] if answered else None
         try:
-            answer = send(case)
+            answer = send(case, common)
         except LimitReached as err:
             stop(str(err), position)
             break
         except ScopeError as err:
-            output.not_tested.append(NotTested(area=AREA, reason=f"{case.label} was not sent. {err}"))
+            skip(label, str(err))
             continue
         output.sent += 1
         if answer.error == "refused":
@@ -516,12 +618,20 @@ def run_cases(
             stop("The test system does not accept connections.", position)
             break
         problem = judge(case, answer, slow_s, timeout_s)
+        # Keep a value (a login token) when the example itself went well, also
+        # when the answer was slow or did not fit the contract.
+        if isinstance(item, Example) and item.save and (problem is None or problem.check in _SOFT_CHECKS):
+            data, _is_json = _json_of(answer)
+            for name, key in item.save.items():
+                kept = _kept(data, key)
+                if kept is not None:
+                    values.keep(name, kept)
         if problem is None:
             continue
         again = replays = 0
         try:
             for _ in range(max(0, replay)):
-                later = send(case)
+                later = send(case, common)
                 replays += 1
                 found = judge(case, later, slow_s, timeout_s)
                 again += int(found is not None and found.check == problem.check)

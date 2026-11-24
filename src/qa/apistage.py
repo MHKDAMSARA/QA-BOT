@@ -63,13 +63,20 @@ def _inside(work_dir: Path, name: str, what: str) -> Path:
     return path
 
 
-def _cases(
+def _plan(
     config: ApiConfig, work_dir: Path, values: apitest.Values, stage: ApiStage
-) -> list[apitest.ApiCase]:
+) -> tuple[list[apitest.ApiCase | apitest.Example], Contract | None]:
+    """What to send, in order: your examples first (they say what is right), then the contract."""
     try:
-        headers = {name: values.fill(text) for name, text in config.headers.items()}
+        for text in config.headers.values():
+            for name in values.check(text):
+                # A value of the environment must be there now. A kept value (a login token) comes later.
+                if name.startswith(apitest.ENV_PREFIX):
+                    values.fill(f"${{{name}}}")
     except apitest._Missing as missing:
         raise _Skip(f"The value {missing} for a header in qa.toml is not set in the environment.") from None
+    except apitest.ApiTestError as err:
+        raise _Skip(f"A header in qa.toml cannot be used. {err}") from None
     contract: Contract | None = None
     try:
         if config.contract:
@@ -79,20 +86,9 @@ def _cases(
         )
     except (ContractError, apitest.ApiTestError) as err:
         raise _Skip(str(err)) from None
-    cases: list[apitest.ApiCase] = []
-    for example in examples:  # your examples first: they say what is right
-        try:
-            cases.append(apitest.example_case(example, values, headers, contract))
-        except apitest._Missing as missing:
-            stage.incomplete = True
-            stage.not_tested.append(
-                NotTested(area=AREA, reason=f'The example "{example.name[:80]}" was not sent: {missing} is not set.')
-            )
-        except apitest.ApiTestError as err:
-            stage.incomplete = True
-            stage.not_tested.append(NotTested(area=AREA, reason=f'The example "{example.name[:80]}" was not sent. {err}'))
+    cases: list[apitest.ApiCase | apitest.Example] = list(examples)
     if contract is not None:
-        from_contract, left_out = apitest.contract_cases(contract, headers)
+        from_contract, left_out = apitest.contract_cases(contract, config.headers)
         cases += from_contract
         if left_out:
             stage.not_tested.append(
@@ -104,14 +100,15 @@ def _cases(
         stage.not_tested += [NotTested(area=AREA, reason=note) for note in contract.notes]
     if not cases:
         raise _Skip("There is nothing to send: qa.toml names no contract and no examples, or they are empty.")
-    return cases
+    return cases, contract
 
 
 def _send(
     config: ApiConfig,
     client: ScopeClient,
     target: Target,
-    cases: list[apitest.ApiCase],
+    cases: list[apitest.ApiCase | apitest.Example],
+    contract: Contract | None,
     values: apitest.Values,
     stage: ApiStage,
 ) -> None:
@@ -120,6 +117,8 @@ def _send(
         target,
         cases,
         values,
+        headers=config.headers,
+        contract=contract,
         replay=config.replay,
         slow_s=config.slow_s,
         timeout_s=config.request_timeout_s,
@@ -150,7 +149,7 @@ def run_api_stage(
             raise _Skip(str(err)) from None
         target = scope.target[0]
         client = ScopeClient(scope, timeout_s=config.request_timeout_s)
-        cases = _cases(config, work_dir, values, stage)
+        cases, contract = _plan(config, work_dir, values, stage)
         try:
             address = client.pin(target)
             client.prove(target)
@@ -167,11 +166,11 @@ def run_api_stage(
             try:
                 with TestApp(config.start, work_dir, out_dir / APP_LOG, environ) as app:
                     app.wait_until_listening(address, target.port, config.start_timeout_s)
-                    _send(config, client, target, cases, values, stage)
+                    _send(config, client, target, cases, contract, values, stage)
             except AppError as err:
                 raise _Skip(f"{err} Its output is in the file {APP_LOG} of this run.") from None
         else:
-            _send(config, client, target, cases, values, stage)
+            _send(config, client, target, cases, contract, values, stage)
         if stage.detail["sent"] == 0 and not stage.findings:
             stage.incomplete = True
         # Said in every run: the rule "only the scope" is kept by code, not yet by the network.
