@@ -37,6 +37,7 @@ from qa.llm import LlmClient, LlmError
 from qa.models import FindingKind, ReviewChoice, StoredFinding
 from qa.recipes import Answer, Evidence
 from qa.safe_text import one_line
+from qa.textfiles import load_toml
 
 MAX_ERRORS_IN_A_ROW = 3  # then the model server has a problem, and the run stops
 MAX_SHOWN = 12  # wrong cases that are listed
@@ -134,8 +135,7 @@ def eval_file(evals_dir: Path, project: str) -> Path:
 
 def load_set(path: Path) -> EvalSet:
     try:
-        with path.open("rb") as handle:
-            data = tomllib.load(handle)
+        data = load_toml(path)
     except FileNotFoundError:
         raise EvalError(f'There is no test set yet: {path}. Use "qa eval init" to make a first one.') from None
     except OSError:

@@ -333,6 +333,31 @@ class LlmConfig(BaseModel):
         return self
 
 
+class ApiConfig(BaseModel):
+    """API tests against a test copy of your app (PLAN.md, section 7, Phase 3). Off by default.
+
+    WHERE the requests go is not said here. It is in the scope file, which
+    is yours and is not read from the commit.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = False
+    # Files in the commit: the contract (OpenAPI 3, JSON) and your examples.
+    contract: str | None = None
+    examples: str | None = None
+    # The command that starts the test copy of your app, in the clean copy of the commit.
+    # Not set: the test system is already running.
+    start: list[str] | None = None
+    ready_path: str = "/"  # the tool waits until this path gives an answer
+    start_timeout_s: int = Field(default=60, ge=1, le=600)
+    request_timeout_s: float = Field(default=10.0, gt=0, le=300)
+    slow_s: float = Field(default=2.0, gt=0, le=300)  # a slower answer is a finding
+    replay: int = Field(default=3, ge=0, le=10)  # how often a failing request is sent again
+    # Sent with every request. A value can use ${QA_TEST_...} from the environment.
+    headers: dict[str, str] = Field(default_factory=dict)
+
+
 class NotifyConfig(BaseModel):
     """A push message when a queued or nightly run ends. Off until an address is set."""
 
@@ -351,6 +376,7 @@ class QaConfig(BaseModel):
     sandbox: SandboxConfig = Field(default_factory=SandboxConfig)
     llm: LlmConfig = Field(default_factory=LlmConfig)
     notify: NotifyConfig = Field(default_factory=NotifyConfig)
+    api: ApiConfig = Field(default_factory=ApiConfig)
 
 
 # --------------------------------------------------------------------------

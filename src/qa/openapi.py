@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from qa.jsonshape import follow
+from qa.textfiles import read_text
 
 MAX_CONTRACT_BYTES = 5 * 1024 * 1024
 MAX_OPERATIONS = 2000
@@ -182,7 +183,7 @@ def load_contract(path: Path) -> Contract:
     try:
         if path.stat().st_size > MAX_CONTRACT_BYTES:
             raise ContractError(f"The contract file is too big: {path}")
-        text = path.read_text(encoding="utf-8")
+        text = read_text(path)
     except FileNotFoundError:
         raise ContractError(f"The contract file is not in the commit: {path.name}") from None
     except (OSError, UnicodeDecodeError):

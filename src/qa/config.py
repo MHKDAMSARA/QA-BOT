@@ -13,6 +13,7 @@ from typing import Any
 from pydantic import ValidationError
 
 from qa.models import QaConfig
+from qa.textfiles import load_toml
 
 CONFIG_NAME = "qa.toml"
 
@@ -33,8 +34,7 @@ def load_config(project_dir: Path) -> QaConfig:
 
 def _read_toml(path: Path) -> dict[str, Any]:
     try:
-        with path.open("rb") as handle:
-            return tomllib.load(handle)
+        return load_toml(path)
     except FileNotFoundError:
         raise ConfigError(f"Config file not found: {path}.") from None
     except OSError:
@@ -148,6 +148,33 @@ timeout_s = 900
 # "https://ntfy.sh/a-long-secret-name". An access token is read from the
 # environment variable QA_NTFY_TOKEN. Default: not set, nothing is sent.
 ntfy_url = ""
+
+[api]
+# API tests against a TEST copy of your app. Never against production.
+# Where the requests may go is not written here: it is in the scope file
+# ("qa scope init" makes it). The scope file is yours and is not read from a commit.
+enabled = false
+# The API contract in the commit (OpenAPI 3, as JSON). Default: not set.
+# contract = "openapi.json"
+# Your examples in the commit: a request and the answer that you expect. Default: not set.
+# examples = "api-examples.toml"
+# The command that starts the test copy of your app. It runs in the clean copy
+# of the commit. Default: not set, the test system is already running.
+# start = ["python", "-m", "myapp", "--port", "8000"]
+# The tool waits until this path gives an answer.
+ready_path = "/"
+# How long the tool waits for the start, in seconds.
+start_timeout_s = 60
+# Time limit for one request, in seconds.
+request_timeout_s = 10.0
+# An answer that is slower than this (in seconds) is a finding.
+slow_s = 2.0
+# A failing request is sent again this many times. It is "reproduced" only
+# when it fails every time.
+replay = 3
+# Headers that go with every request. A value can come from the environment,
+# but only from a name that starts with QA_TEST_. Default: none.
+# headers = { X-Api-Key = "${QA_TEST_API_KEY}" }
 """
 
 

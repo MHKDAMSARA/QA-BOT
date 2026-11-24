@@ -42,6 +42,7 @@ from qa.paths import QaPaths
 from qa.pipeline import EXIT_FAILED, EXIT_OK, PipelineResult, run_pipeline
 from qa.safe_text import one_line
 from qa.store import Store
+from qa.textfiles import load_json
 
 NOTE_HEAD = "qa-note 1"
 NOTE_SUFFIX = ".note"
@@ -84,10 +85,10 @@ def registered(paths: QaPaths) -> list[Path]:
     """The project folders that you registered, in the order you added them."""
     path = registry_file(paths)
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = load_json(path)
     except FileNotFoundError:
         return []
-    except (OSError, ValueError):
+    except (OSError, ValueError):  # ValueError: also text that is not UTF-8
         raise QueueError(f"The list of projects cannot be read: {path}") from None
     projects = data.get("projects") if isinstance(data, dict) else None
     if not isinstance(projects, list) or not all(isinstance(item, str) and item for item in projects):

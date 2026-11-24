@@ -10,6 +10,7 @@ and their order are fixed here:
  5. scanners (secret scanners first), then update the code index
  6. tests
  7. run every failed test again alone
+ 7b. API tests against the test copy of the app, if qa.toml turns them on
  8. mask secrets in every text
  9. store results, coverage, findings and "not tested" entries
 10. finish the run and write the reports
@@ -24,6 +25,7 @@ no command output: only the program name, exit code, duration and
 
 from __future__ import annotations
 
+import os
 import secrets
 import shutil
 from collections.abc import Callable, Iterable, Sequence
@@ -36,6 +38,8 @@ from typing import Any
 from qa import __version__
 from qa.adapters import get_adapter
 from qa.adapters.base import LanguageAdapter, TestRunOutput
+from qa.apistage import AREA as API_AREA
+from qa.apistage import ApiStage, run_api_stage
 from qa.checkout import CheckoutError, clean_checkout
 from qa.config import ConfigError, load_config
 from qa.fingerprint import flaky_test_fingerprint, test_failure_fingerprint
@@ -60,6 +64,7 @@ from qa.report import render_text_summary, write_reports
 from qa.runner import CommandResult, CommandRunner, RunnerError
 from qa.sandbox import make_runner
 from qa.scanners import ScanOutput, collect_secret_strings, run_all
+from qa.scope import scope_file
 from qa.selfcheck import SelfCheckResult, run_self_checks
 from qa.store import Store, StoreError
 
@@ -135,6 +140,7 @@ class _Context:
     out_dir: Path
     run_id: int
     index_path: Path | None = None  # None: this run keeps no code index
+    scope_path: Path | None = None  # your scope file for the API tests. None: no API tests
 
 
 @dataclass
@@ -486,14 +492,36 @@ def _mask_not_tested(mask: RunMask, item: NotTested) -> NotTested:
     return NotTested(area=mask.mask_name(item.area), reason=mask.mask(item.reason))
 
 
+def _api_tests(ctx: _Context) -> ApiStage:
+    """Stage 7b: API tests against the test copy of the app, if qa.toml turns them on."""
+    config = ctx.config.api
+    if not config.enabled or ctx.scope_path is None:
+        stage = ApiStage()
+        previous = ctx.store.previous_run(ctx.run_id)
+        if previous is not None and any(f.kind is FindingKind.API for f in ctx.store.findings_for_run(previous.id)):
+            # "Off" must not make the older API findings look fixed.
+            stage.incomplete = True
+            reason = "The API tests are off in qa.toml. Their older findings are kept as known."
+            stage.not_tested.append(NotTested(area=API_AREA, reason=reason))
+        return stage
+    stage = run_api_stage(config, ctx.scope_path, ctx.work_dir, ctx.out_dir, ctx.runner.level, os.environ)
+    ctx.store.audit(ACTOR, "run.api", {"run_id": ctx.run_id, **stage.detail, "incomplete": stage.incomplete})
+    return stage
+
+
 def _carried(
-    ctx: _Context, findings: Sequence[Finding], outputs: Sequence[ScanOutput], tests_incomplete: bool
+    ctx: _Context,
+    findings: Sequence[Finding],
+    outputs: Sequence[ScanOutput],
+    tests_incomplete: bool,
+    api_incomplete: bool = False,
 ) -> list[Finding]:
     """Older findings that must stay known in this run.
 
-    If the tests or a scanner did not run fully, "not seen in this run"
-    does not mean "fixed". So the findings of the previous finished run
-    are passed on unchanged: test findings when the test results are
+    If the tests, the API tests or a scanner did not run fully, "not seen
+    in this run" does not mean "fixed". So the findings of the previous
+    finished run are passed on unchanged: test findings when the test
+    results are incomplete, API findings when the API tests are
     incomplete, and the findings of every scanner that has a "not tested"
     entry in this run.
     """
@@ -504,7 +532,12 @@ def _carried(
     seen = {finding.fingerprint for finding in findings}
     carried: list[Finding] = []
     for old in ctx.store.findings_for_run(previous.id):
-        keep = tests_incomplete if old.kind in _TEST_KINDS else old.tool in failed_scanners
+        if old.kind in _TEST_KINDS:
+            keep = tests_incomplete
+        elif old.kind is FindingKind.API:
+            keep = api_incomplete
+        else:
+            keep = old.tool in failed_scanners
         if keep and old.fingerprint not in seen:
             carried.append(Finding.model_validate(old.model_dump(include=set(Finding.model_fields))))
     return carried
@@ -555,20 +588,27 @@ def _collect_and_report(
         by_verdict[finding.proof_level.value] += 1
     ctx.store.audit(ACTOR, "run.rerun", {"run_id": ctx.run_id, "tests": len(reruns), "times": times, **by_verdict})
 
+    api = _api_tests(ctx)  # stage 7b
+
     # Stage 8: nothing below this line holds an unmasked text.
-    findings = [_mask_finding(mask, f) for output in outputs for f in output.findings] + tests.findings
+    findings = (
+        [_mask_finding(mask, f) for output in outputs for f in output.findings]
+        + tests.findings
+        + [_mask_finding(mask, f) for f in api.findings]
+    )
     not_tested = [
         *not_tested,
         *(item for output in outputs for item in output.not_tested),
         *index_notes,
         *test_out.not_tested,
         *_rerun_note(tests.unrun_reasons),
+        *api.not_tested,
     ]
     not_tested = [_mask_not_tested(mask, item) for item in not_tested]
     ctx.store.audit(ACTOR, "run.mask", {"run_id": ctx.run_id, "secret_strings": len(mask)})
 
     tests_incomplete = any(item.area == "tests" for item in test_out.not_tested)
-    carried = _carried(ctx, findings, outputs, tests_incomplete)
+    carried = _carried(ctx, findings, outputs, tests_incomplete, api.incomplete)
     _store_all(ctx, tests, test_out, findings, carried, not_tested)  # stage 9
 
     ctx.store.finish_run(ctx.run_id, RunStatus.FINISHED)  # stage 10
@@ -611,7 +651,8 @@ def _run(
     store.audit(ACTOR, "run.start", detail)
 
     index_path = index_file(paths.index.resolve(), config.project.name)
-    ctx = _Context(store, parts, config, runner, adapter, work_dir, out_dir, run_id, index_path)
+    scope_path = scope_file(paths.scopes.resolve(), config.project.name)
+    ctx = _Context(store, parts, config, runner, adapter, work_dir, out_dir, run_id, index_path, scope_path)
     run_secrets = _Secrets()
     try:
         return _collect_and_report(ctx, run_secrets, not_tested, paths.reports)

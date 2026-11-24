@@ -52,6 +52,7 @@ from qa.models import Finding, FindingKind, NotTested, ProofLevel, Severity
 from qa.openapi import Contract, Operation, Param
 from qa.safe_text import one_line
 from qa.scope import LimitReached, ScopeError, Target
+from qa.textfiles import load_toml
 
 TOOL = "api"
 AREA = "api tests"
@@ -121,8 +122,7 @@ def load_examples(path: Path) -> list[Example]:
     try:
         if path.stat().st_size > MAX_EXAMPLES_BYTES:
             raise ApiTestError(f"The examples file is too big: {path.name}")
-        with path.open("rb") as handle:
-            data = tomllib.load(handle)
+        data = load_toml(path)
     except FileNotFoundError:
         raise ApiTestError(f"The examples file is not in the commit: {path.name}") from None
     except OSError:

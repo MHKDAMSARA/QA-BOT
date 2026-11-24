@@ -33,6 +33,8 @@ from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
+from qa.textfiles import load_toml
+
 PROOF_PATH = "/.well-known/qa-proof.txt"
 MIN_PROOF_CHARS = 16
 LOCALHOST = "localhost"
@@ -170,8 +172,7 @@ def scope_file(scopes_dir: Path, project: str) -> Path:
 def load_scope(path: Path) -> Scope:
     """Read and check the scope file. Raises ScopeError with one sentence."""
     try:
-        with path.open("rb") as handle:
-            data = tomllib.load(handle)
+        data = load_toml(path)
     except FileNotFoundError:
         raise ScopeError(f'There is no scope file: {path}. Use "qa scope init", then write your test system into it.') from None
     except OSError:

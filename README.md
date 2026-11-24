@@ -5,8 +5,9 @@ tests, a coverage tool and security scanners. Code controls every step.
 The tool stores the results in one SQLite file and shows you only what is
 new. The full plan, with all phases and safety rules, is in
 [PLAN.md](PLAN.md). This version has the main part of Phase 1 (the daily
-run) and Phase 2: the code index, the fixed questions and the review
-list. All of that needs no model and no GPU. If you have a local model
+run), Phase 2 (the code index, the fixed questions and the review list)
+and the first part of Phase 3 (API tests against a test copy of your
+app). All of that needs no model and no GPU. If you have a local model
 server (Ollama), a model can also write short summaries, give its idea
 about a finding, and pick the question type for a question in your own
 words. The model is OFF until you turn it on.
@@ -47,6 +48,11 @@ words. The model is OFF until you turn it on.
   project list. `qa restore` puts a backup back and deletes nothing.
 - A push message to your phone (ntfy) can say "QA run finished: N new
   item(s)". It is off until you set an address.
+- API tests against a test copy of your app (see "API tests" below).
+  `qa run` starts the copy, sends your examples and one call for every
+  reading operation of your API contract, checks every answer, sends
+  each failing request three more times, and stops the copy. Requests
+  can only go to the systems in your scope file.
 
 With a local model (see "The local model" below):
 
@@ -161,6 +167,13 @@ qa work --nightly       also run every registered project, back up, clean
 qa backup --to E:\qa    copy the store and the other data to another disk
 qa restore --from DIR   put a backup back (nothing is deleted)
 qa clean --dry-run      say which old files the rule would remove
+```
+
+Say which test systems may get requests (see "API tests" below):
+
+```text
+qa scope init           write a first scope file for this project
+qa scope show           show where the scope file is and what it allows
 ```
 
 All these commands take `--project PATH` like `qa run`.
@@ -345,6 +358,106 @@ are kept 365 days (`latest` always stays). Leftovers of a run that died
 are removed after one day. The store is never made smaller: a finding
 and a line of the audit log are never removed.
 
+## API tests
+
+The tool can test the API of your app. It needs no model. **Only a test
+copy with fake data. Never a production system.**
+
+**Three files say what is allowed and what is right.**
+
+1. **The scope file** says where requests may go. It is yours: it lives
+   in the tool folder, not in your repository, so a commit can never add
+   a host. `qa scope init` writes a first one, then you edit it:
+
+   ```toml
+   environment = "test"
+   [[target]]
+   base_url = "http://127.0.0.1:8000"
+   ```
+
+   An environment that names production is refused. A host on your
+   `deny` list is refused. For a test copy on another machine the file
+   must also give the IP address that the name must point to, and a
+   `proof` text. You put that text into the file
+   `/.well-known/qa-proof.txt` on the target, and the tool reads it
+   before every run. So you can only test a system where you can put a
+   file.
+
+2. **Your examples** (`api-examples.toml`, in your repository) say what
+   is RIGHT: a request and the answer that you expect.
+
+   ```toml
+   [[example]]
+   name = "an empty basket costs nothing"
+   path = "/baskets/1"
+   expect_status = 200
+   expect_json = { total = 0 }
+
+   [[example]]
+   name = "add an item"
+   method = "POST"
+   path = "/baskets/1/items"
+   json = { name = "tea", price = 2.5 }
+   headers = { X-Api-Key = "${QA_TEST_API_KEY}" }
+   expect_status = 201
+   expect_has = ["id"]
+   ```
+
+3. **The API contract** (OpenAPI 3 as JSON, in your repository) says
+   which operations there are and how an answer must look. Most
+   frameworks can write it for you. Read it and correct it first.
+
+Then turn the API tests on in `qa.toml`:
+
+```toml
+[api]
+enabled = true
+contract = "openapi.json"
+examples = "api-examples.toml"
+start = ["D:\\code\\shop\\.venv\\Scripts\\python.exe", "-m", "shop", "--port", "8000"]
+```
+
+`start` is the command that starts the test copy. It runs in the clean
+copy of the commit, so the app never sees your working folder or your
+real `.env` file. Leave `start` out when the test system is already
+running.
+
+**What is sent.** Every example. And one call for every operation of the
+contract that only reads (GET, HEAD, OPTIONS). An operation that changes
+data is never called from the contract alone: add an example for it.
+
+**What is checked on every answer.** A server error (status 500 and
+up). No answer in time. A test system that falls down. An answer that
+does not fit the contract. A status that the contract does not name. A
+slow answer. And for an example: the status and the values you expect.
+
+**A failure is sent again 3 times.** Only when it fails every time, the
+finding is "reproduced" and the report calls it a bug. The finding
+shows its evidence: the request and the start of the answer.
+
+**Test passwords and keys.** Write `${QA_TEST_NAME}` where the value
+belongs and set that variable in the environment. Only names that start
+with `QA_TEST_` can be used, so a commit cannot make the tool send one
+of your real keys. The value is put in at the last moment. The report
+shows the name, never the value. The test copy of the app also gets
+only the `QA_TEST_` variables of your environment.
+
+**Limits you should know.**
+
+- The rule "only the scope" is kept by the code of the tool: one client
+  that cannot be given a host, that checks the address of every name,
+  and that never follows a redirect. It is not yet a wall in the
+  network. Every report says so. Your app itself can still call other
+  systems, so give the test copy fake services.
+- The test copy is started directly on your machine (sandbox backend
+  `none`). Inside the container sandbox it is not started yet.
+- The contract must be JSON. Change a YAML contract to JSON first.
+- Inputs are your examples and the examples of the contract. The tool
+  does not yet make many test inputs by itself (the plan uses
+  Schemathesis for that).
+- A login in several steps (take a token from one answer and use it in
+  the next request) is not there yet. A fixed test key in a header works.
+
 ## Which Python runs the tests (with `backend = "none"`)
 
 Without a sandbox, the test command (`python -m pytest`) is looked up on
@@ -417,6 +530,7 @@ Everything is under one folder: `$QA_HOME`, or `~/.local/share/qa` if
 | `work/` | the clean copy of the commit; removed at the end of the run |
 | `llm.sqlite` | every prompt and answer of the local model. It holds pieces of your code. Answers are reused from it |
 | `evals/` | your private test sets for the chat, one file per project |
+| `scope/` | your scope files: which test systems may get requests, one file per project |
 | `projects.json` | the projects that may be run from the queue and at night |
 | `queue/` | notes "run commit X" from the git hook, until the worker reads them |
 | `backups/` | backups, when you give no other folder |
@@ -440,6 +554,11 @@ the clean copy, because the copy is made with `git archive`.
   be writable by you and readable by that user, and the tool does not
   set that up.
 - The report page for the phone. Only the push message is there.
+- For the API tests, these parts of the plan are not there yet: the
+  scope proxy and the network wall around the test system, the test
+  copy inside a container, Schemathesis for many generated inputs, a
+  list of rules ("never returns another user's data"), and a reset of
+  the test data between the first try and the replays.
 - For the local model, these parts of the plan are not there yet:
   - Only Ollama is known as a model server. The plan names llama-server.
   - The tool does not set up the model server. The plan wants it to run
@@ -487,6 +606,14 @@ the clean copy, because the copy is made with `git archive`.
   was restored into an empty folder. Not tried: the timer entries
   themselves (the commands above were not run), cron on Linux, and a
   real ntfy server (the tests use a small stand-in).
+- The API tests were tried on Windows 11 with a small demo app that has
+  a bug put in on purpose (one path answers with a server error).
+  `qa run` started the app, found the bug from the example and from the
+  contract, sent each failing request 3 more times, showed two
+  reproduced bugs with their evidence, and stopped the app. After the
+  fix the next run said "2 resolved". Not tried: a target on another
+  machine with a real proof file (the tests lead such a target to a
+  local stand-in), https, and a real app of yours.
 
 ## Not tested on a real machine yet
 
