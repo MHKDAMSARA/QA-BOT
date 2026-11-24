@@ -459,7 +459,10 @@ class PublicChecker:
             for label in sentence.labels:
                 number = int(label[1:]) if label[1:].isdigit() else 0
                 refs.append(f"#{number}" if 0 < number <= problems else "fix table")
-            report.summary.append((sentence.text, list(dict.fromkeys(refs))))
+            refs = list(dict.fromkeys(refs))
+            if any(ref.startswith("#") for ref in refs):
+                refs = [ref for ref in refs if ref.startswith("#")]  # the number of a problem says enough
+            report.summary.append((sentence.text, refs))
         took = "from its log" if made.from_cache else f"in {made.seconds:.0f} seconds"
         report.summary_by = f"{made.model}, {took}"
 

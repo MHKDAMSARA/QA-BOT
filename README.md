@@ -522,8 +522,25 @@ The report can be downloaded as one HTML file.
 
 A headless browser inside the tool opens the pages, so pages that a
 script builds are checked too. It uses the Edge, Chrome or Chromium that
-is on the machine; nothing extra is installed. The browser can only
-reach the one site: every other address is blocked.
+is on the machine, and drives it with the DevTools protocol through a
+small client written in plain Python; nothing extra is installed. For
+every page and every chosen screen size it reports script errors,
+files of the site that fail to load, a page that is wider than the
+screen, a slow load, and from the finished page: missing titles,
+pictures without a text, form fields without a label, the phone
+setting, http files on an https page, and passwords sent without
+https. It takes a picture of the start page per screen size.
+
+The browser can only reach the one site: every other address goes to a
+proxy that does not exist. So files of other sites (fonts, analytics, a
+library from a CDN) are not loaded. The report says how many, and a
+script error on such a page is marked as one that can come from that.
+
+On Windows, Python can have a short list of root certificates (Edge has
+its own list). Then the tool cannot check the certificate of an https
+site itself, says so in the report, and still runs the browser part.
+`python -m uv pip install --python .\.venv\Scripts\python.exe certifi`
+gives Python the full list. On Linux this is not needed.
 
 To let visitors try it without a login (for example on your portfolio),
 start the hub with `--public`, on a server behind https. The visitor

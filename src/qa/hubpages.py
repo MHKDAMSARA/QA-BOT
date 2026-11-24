@@ -767,7 +767,7 @@ svg.spin { width: 3rem; height: 3rem; }
 @media (prefers-reduced-motion: reduce) { .spin-arc { animation: none; } }
 
 /* cards and numbers */
-.stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr)); gap: 1rem; margin-bottom: 1.4rem; }
+.stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(8rem, 1fr)); gap: 1rem; margin-bottom: 1.4rem; }
 .stat { background: var(--white); border: 1px solid var(--line); border-radius: 14px; padding: 1rem 1.2rem;
   box-shadow: inset 0 3px 0 var(--blue); }
 .stat b { display: block; font-size: 2rem; font-weight: 650; line-height: 1.15; }
@@ -846,6 +846,11 @@ p.note { background: #e3f5ed; border-left: 4px solid var(--good); padding: .6rem
 main > h2, main > h3 { margin: 1.4rem 0 .5rem; }
 
 @media (max-width: 760px) {
+  body.plain { padding: .6rem; }
+  main.solo.wide { padding: 1.3rem 1.1rem; }
+  .stats { gap: .6rem; }
+  .stat { padding: .8rem .9rem; }
+  .stat b { font-size: 1.6rem; }
   body.app { grid-template-columns: 1fr; }
   aside { position: static; height: auto; flex-direction: row; flex-wrap: wrap; align-items: center; padding: .7rem; gap: .5rem; }
   aside nav { flex-direction: row; flex-wrap: wrap; }
