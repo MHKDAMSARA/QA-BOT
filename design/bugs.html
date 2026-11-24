@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bugs · QA Bot</title>
+<meta name="description" content="The bug board of Demo Hotel: new, confirmed, fixed, retest and closed.">
+<link rel="stylesheet" href="assets/app.css">
+<link rel="stylesheet" href="assets/pages.css">
+<script src="assets/boot.js"></script>
+</head>
+<body data-page="bugs">
+<main class="page"><div class="wrap">
+  <div class="page-head" data-reveal>
+    <div>
+      <h1>Bugs</h1>
+      <p class="muted">Demo Hotel · 3 open, 4 closed · drag a card to change its status</p>
+    </div>
+    <div class="row wrapping">
+      <button class="btn btn-ghost" type="button" data-toast="bugs-demo-hotel.xlsx is ready." data-toast-icon="download"><svg class="ic"><use href="#i-download"/></svg>Export</button>
+      <a class="btn btn-primary" href="live.html"><svg class="ic"><use href="#i-refresh"/></svg>Retest all open bugs</a>
+    </div>
+  </div>
+  <div class="board-tools" data-reveal>
+    <div class="seg" id="view-seg"><button class="on" type="button" data-value="board"><svg class="ic"><use href="#i-board"/></svg>Board</button><button type="button" data-value="list"><svg class="ic"><use href="#i-list"/></svg>List</button></div>
+    <div class="seg"><button class="on" type="button">All</button><button type="button">High <span class="n">1</span></button><button type="button">Phone <span class="n">2</span></button></div>
+    <span class="faint small">The AI retests “Retest” bugs in the next run.</span>
+  </div>
+
+  <div class="board" id="board" data-reveal>
+    <section class="col" data-status="New"><h3>New <span class="count">1</span></h3>
+      <article class="kcard" draggable="true" data-id="BUG-7"><div class="row between"><span class="id-tag">BUG-7</span><span class="chip critical"><i class="dot critical"></i>High</span></div><a class="t" href="bug.html">A booking is made with no email</a><div class="meta"><svg class="ic"><use href="#i-phone"/></svg>Phone · TC-07</div><div class="meta"><svg class="ic"><use href="#i-sparkle"/></svg>Found by the AI · 18 min ago</div></article>
+    </section>
+    <section class="col" data-status="Confirmed"><h3>Confirmed <span class="count">1</span></h3>
+      <article class="kcard" draggable="true" data-id="BUG-6"><div class="row between"><span class="id-tag">BUG-6</span><span class="chip serious"><i class="dot serious"></i>Medium</span></div><a class="t" href="bug.html">Date picker hides the Search button</a><div class="meta"><svg class="ic"><use href="#i-phone"/></svg>Phone · TC-03</div><div class="meta"><svg class="ic"><use href="#i-user"/></svg>Confirmed by you · yesterday</div></article>
+    </section>
+    <section class="col" data-status="Fixed"><h3>Fixed <span class="count">0</span></h3>
+      <div class="col-empty"><svg class="ic"><use href="#i-check"/></svg>Drop a bug here when a developer fixes it.</div>
+    </section>
+    <section class="col" data-status="Retest"><h3>Retest <span class="count">1</span></h3>
+      <article class="kcard" draggable="true" data-id="BUG-5"><div class="row between"><span class="id-tag">BUG-5</span><span class="chip warning"><i class="dot warning"></i>Low</span></div><a class="t" href="bug.html">Room photo is cut off on a tablet</a><div class="meta"><svg class="ic"><use href="#i-tablet"/></svg>Tablet · TC-21</div><div class="meta"><svg class="ic"><use href="#i-refresh"/></svg>The AI retests it in run 13</div></article>
+    </section>
+    <section class="col" data-status="Closed"><h3>Closed <span class="count">4</span></h3>
+      <article class="kcard closed" draggable="true" data-id="BUG-4"><div class="row between"><span class="id-tag">BUG-4</span><span class="chip warning"><i class="dot warning"></i>Low</span></div><span class="t">The booking email shows the wrong date format</span><div class="meta"><svg class="ic"><use href="#i-check"/></svg>Retest passed · run 11</div></article>
+      <article class="kcard closed" draggable="true" data-id="BUG-3"><div class="row between"><span class="id-tag">BUG-3</span><span class="chip warning"><i class="dot warning"></i>Low</span></div><span class="t">Footer links open a missing page</span><div class="meta"><svg class="ic"><use href="#i-check"/></svg>Retest passed · run 10</div></article>
+      <article class="kcard closed" draggable="true" data-id="BUG-2"><div class="row between"><span class="id-tag">BUG-2</span><span class="chip serious"><i class="dot serious"></i>Medium</span></div><span class="t">The price shows $0 for one night</span><div class="meta"><svg class="ic"><use href="#i-check"/></svg>Retest passed · run 10</div></article>
+      <article class="kcard closed" draggable="true" data-id="BUG-1"><div class="row between"><span class="id-tag">BUG-1</span><span class="chip critical"><i class="dot critical"></i>High</span></div><span class="t">Search lists rooms that are already booked</span><div class="meta"><svg class="ic"><use href="#i-check"/></svg>Retest passed · run 9</div></article>
+    </section>
+  </div>
+
+  <div class="card board-list" id="board-list">
+    <div class="table-wrap">
+      <table class="table">
+        <thead><tr><th>Bug</th><th>Severity</th><th>Title</th><th>Device</th><th>Status</th></tr></thead>
+        <tbody>
+          <tr><td><a class="id-tag" href="bug.html">BUG-7</a></td><td><span class="chip critical"><i class="dot critical"></i>High</span></td><td>A booking is made with no email</td><td>Phone</td><td>New</td></tr>
+          <tr><td><a class="id-tag" href="bug.html">BUG-6</a></td><td><span class="chip serious"><i class="dot serious"></i>Medium</span></td><td>Date picker hides the Search button</td><td>Phone</td><td>Confirmed</td></tr>
+          <tr><td><a class="id-tag" href="bug.html">BUG-5</a></td><td><span class="chip warning"><i class="dot warning"></i>Low</span></td><td>Room photo is cut off on a tablet</td><td>Tablet</td><td>Retest</td></tr>
+          <tr><td><span class="id-tag">BUG-4</span></td><td><span class="chip warning"><i class="dot warning"></i>Low</span></td><td>The booking email shows the wrong date format</td><td>All</td><td>Closed</td></tr>
+          <tr><td><span class="id-tag">BUG-3</span></td><td><span class="chip warning"><i class="dot warning"></i>Low</span></td><td>Footer links open a missing page</td><td>All</td><td>Closed</td></tr>
+          <tr><td><span class="id-tag">BUG-2</span></td><td><span class="chip serious"><i class="dot serious"></i>Medium</span></td><td>The price shows $0 for one night</td><td>All</td><td>Closed</td></tr>
+          <tr><td><span class="id-tag">BUG-1</span></td><td><span class="chip critical"><i class="dot critical"></i>High</span></td><td>Search lists rooms that are already booked</td><td>All</td><td>Closed</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+</div></main>
+<script src="assets/icons.js"></script>
+<script src="assets/app.js"></script>
+<script src="assets/board.js"></script>
+</body>
+</html>

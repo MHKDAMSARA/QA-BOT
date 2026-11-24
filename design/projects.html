@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Projects · QA Bot</title>
+<meta name="description" content="All apps that QA Bot tests.">
+<link rel="stylesheet" href="assets/app.css">
+<link rel="stylesheet" href="assets/pages.css">
+<script src="assets/boot.js"></script>
+</head>
+<body data-page="projects">
+<main class="page"><div class="wrap">
+  <div class="page-head" data-reveal>
+    <div>
+      <h1>Projects</h1>
+      <p class="muted">Every app that your AI QA engineer tests. Runs can start by hand, every night, or after each push.</p>
+    </div>
+    <a class="btn btn-primary" href="new-test.html"><svg class="ic"><use href="#i-plus"/></svg>New project</a>
+  </div>
+
+  <section class="proj-grid">
+    <article class="card lift proj-card" data-reveal>
+      <div class="row between"><span class="icon-tile"><svg class="ic"><use href="#i-globe"/></svg></span><span class="chip critical"><svg class="ic"><use href="#i-bug"/></svg>3 open bugs</span></div>
+      <div><h2>Demo Hotel</h2><p class="faint small">Web app · demo-hotel.qabot.dev</p></div>
+      <div class="proj-stats"><div><b>83%</b><span>passed</span></div><div><b>24</b><span>test cases</span></div><div><b>12</b><span>runs</span></div></div>
+      <div class="meter thin" data-meter="83" data-tip="20 of 24 passed in run 12" tabindex="0"><i></i></div>
+      <div class="row wrapping devs"><span class="chip outline"><svg class="ic"><use href="#i-laptop"/></svg>Desktop</span><span class="chip outline"><svg class="ic"><use href="#i-tablet"/></svg>Tablet</span><span class="chip outline"><svg class="ic"><use href="#i-phone"/></svg>Phone</span></div>
+      <div class="faint small row sched"><svg class="ic"><use href="#i-clock"/></svg>Last run 18 min ago · every night at 02:00</div>
+      <div class="row wrapping"><a class="btn btn-soft btn-sm" href="results.html">Results</a><a class="btn btn-ghost btn-sm" href="test-cases.html">Test cases</a><a class="btn btn-primary btn-sm" href="live.html"><svg class="ic"><use href="#i-play"/></svg>Run</a></div>
+    </article>
+    <article class="card lift proj-card" data-reveal>
+      <div class="row between"><span class="icon-tile"><svg class="ic"><use href="#i-phone"/></svg></span><span class="chip serious"><svg class="ic"><use href="#i-bug"/></svg>1 open bug</span></div>
+      <div><h2>Pocket Notes</h2><p class="faint small">Android app · pocket-notes-1.4.apk</p></div>
+      <div class="proj-stats"><div><b>92%</b><span>passed</span></div><div><b>13</b><span>test cases</span></div><div><b>4</b><span>runs</span></div></div>
+      <div class="meter thin" data-meter="92.3" data-tip="12 of 13 passed in run 4" tabindex="0"><i></i></div>
+      <div class="row wrapping devs"><span class="chip outline"><svg class="ic"><use href="#i-phone"/></svg>Android phone</span><span class="chip outline"><svg class="ic"><use href="#i-tablet"/></svg>Android tablet</span></div>
+      <div class="faint small row sched"><svg class="ic"><use href="#i-clock"/></svg>Last run yesterday · when a new .apk is uploaded</div>
+      <div class="row wrapping"><a class="btn btn-soft btn-sm" href="results.html">Results</a><a class="btn btn-ghost btn-sm" href="test-cases.html">Test cases</a><a class="btn btn-primary btn-sm" href="live.html"><svg class="ic"><use href="#i-play"/></svg>Run</a></div>
+    </article>
+    <article class="card lift proj-card" data-reveal>
+      <div class="row between"><span class="icon-tile"><svg class="ic"><use href="#i-window"/></svg></span><span class="chip good"><svg class="ic"><use href="#i-check"/></svg>No open bugs</span></div>
+      <div><h2>Invoice Desk</h2><p class="faint small">Windows app · InvoiceDesk-setup.msi</p></div>
+      <div class="proj-stats"><div><b>100%</b><span>passed</span></div><div><b>12</b><span>test cases</span></div><div><b>7</b><span>runs</span></div></div>
+      <div class="meter thin" data-meter="100" data-tip="12 of 12 passed in run 7" tabindex="0"><i></i></div>
+      <div class="row wrapping devs"><span class="chip outline"><svg class="ic"><use href="#i-window"/></svg>Windows (Wine)</span></div>
+      <div class="faint small row sched"><svg class="ic"><use href="#i-clock"/></svg>Last run 3 days ago · by hand</div>
+      <div class="row wrapping"><a class="btn btn-soft btn-sm" href="results.html">Results</a><a class="btn btn-ghost btn-sm" href="test-cases.html">Test cases</a><a class="btn btn-primary btn-sm" href="live.html"><svg class="ic"><use href="#i-play"/></svg>Run</a></div>
+    </article>
+    <a class="card add-card" href="new-test.html" data-reveal>
+      <span class="icon-tile big"><svg class="ic"><use href="#i-plus"/></svg></span>
+      <b>New project</b>
+      <span class="faint small">A web app, an Android app, a desktop app or a tablet app</span>
+    </a>
+  </section>
+</div></main>
+<script src="assets/icons.js"></script>
+<script src="assets/app.js"></script>
+</body>
+</html>

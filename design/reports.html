@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Reports · QA Bot</title>
+<meta name="description" content="Test summary reports as PDF and Excel.">
+<link rel="stylesheet" href="assets/app.css">
+<link rel="stylesheet" href="assets/pages.css">
+<script src="assets/boot.js"></script>
+</head>
+<body data-page="reports">
+<main class="page"><div class="wrap">
+  <div class="page-head" data-reveal>
+    <div>
+      <h1>Reports</h1>
+      <p class="muted">A test summary report for every run, as PDF and as an Excel file with four sheets.</p>
+    </div>
+    <div class="seg"><button class="on" type="button">All</button><button type="button">Demo Hotel</button><button type="button">Pocket Notes</button><button type="button">Invoice Desk</button></div>
+  </div>
+
+  <div class="rep-grid">
+    <div class="stack rep-list">
+      <article class="card rep on" data-reveal>
+        <div class="row between"><b>Demo Hotel · run 12</b><span class="chip critical">Not ready</span></div>
+        <div class="faint small">24 Nov 2026 · web app · 24 tests · 83% passed · 3 bugs</div>
+        <div class="row wrapping"><button class="btn btn-soft btn-sm" type="button" data-toast="demo-hotel-run12.pdf is ready (6 pages)." data-toast-icon="report"><svg class="ic"><use href="#i-report"/></svg>PDF</button><button class="btn btn-ghost btn-sm" type="button" data-toast="demo-hotel-run12.xlsx is ready." data-toast-icon="grid"><svg class="ic"><use href="#i-grid"/></svg>Excel</button><button class="btn btn-ghost btn-sm" type="button" data-toast="A private link was copied. It works for 7 days." data-toast-icon="link"><svg class="ic"><use href="#i-link"/></svg>Share</button></div>
+      </article>
+      <article class="card rep" data-reveal>
+        <div class="row between"><b>Demo Hotel · run 11</b><span class="chip critical">Not ready</span></div>
+        <div class="faint small">23 Nov 2026 · web app · 24 tests · 75% passed · 2 bugs</div>
+        <div class="row wrapping"><button class="btn btn-soft btn-sm" type="button" data-toast="demo-hotel-run11.pdf is ready." data-toast-icon="report">PDF</button><button class="btn btn-ghost btn-sm" type="button" data-toast="demo-hotel-run11.xlsx is ready." data-toast-icon="grid">Excel</button></div>
+      </article>
+      <article class="card rep" data-reveal>
+        <div class="row between"><b>Pocket Notes · run 4</b><span class="chip good">Ready</span></div>
+        <div class="faint small">23 Nov 2026 · Android app · 13 tests · 92% passed · 1 bug</div>
+        <div class="row wrapping"><button class="btn btn-soft btn-sm" type="button" data-toast="pocket-notes-run4.pdf is ready." data-toast-icon="report">PDF</button><button class="btn btn-ghost btn-sm" type="button" data-toast="pocket-notes-run4.xlsx is ready." data-toast-icon="grid">Excel</button></div>
+      </article>
+      <article class="card rep" data-reveal>
+        <div class="row between"><b>Invoice Desk · run 7</b><span class="chip good">Ready</span></div>
+        <div class="faint small">21 Nov 2026 · Windows app · 12 tests · all passed</div>
+        <div class="row wrapping"><button class="btn btn-soft btn-sm" type="button" data-toast="invoice-desk-run7.pdf is ready." data-toast-icon="report">PDF</button><button class="btn btn-ghost btn-sm" type="button" data-toast="invoice-desk-run7.xlsx is ready." data-toast-icon="grid">Excel</button></div>
+      </article>
+    </div>
+
+    <div class="stack gap-18">
+      <article class="paper" data-reveal>
+        <div class="paper-head"><span class="row"><svg class="logo-sm" viewBox="0 0 32 32" aria-hidden="true"><rect x="1" y="1" width="30" height="30" rx="10" fill="#2f80ed"/><path d="m11.6 16.3 3.1 3.1 5.8-6.4" fill="none" stroke="#fff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg>Test summary report</span><span>Page 1 of 6</span></div>
+        <h2>Demo Hotel, run 12</h2>
+        <p class="faint small">24 Nov 2026, 10:06 to 10:24 · web app · desktop, tablet and phone · Chrome</p>
+        <div class="paper-kpis">
+          <div><b>83%</b><span>passed</span></div>
+          <div><b>24</b><span>tests</span></div>
+          <div><b>3</b><span>open bugs</span></div>
+          <div class="bad"><b>Not ready</b><span>verdict</span></div>
+        </div>
+        <h3>Summary</h3>
+        <p>Booking works on desktop and tablet, but on a phone the form accepts an empty email (BUG-7). The payment test on a phone could not run because of it. Fix BUG-7 first, then run the 8 phone tests again.</p>
+        <h3>Open bugs</h3>
+        <table class="table small-table">
+          <thead><tr><th>Bug</th><th>Severity</th><th>Title</th></tr></thead>
+          <tbody>
+            <tr><td>BUG-7</td><td>High</td><td>A booking is made with no email</td></tr>
+            <tr><td>BUG-6</td><td>Medium</td><td>Date picker hides the Search button</td></tr>
+            <tr><td>BUG-5</td><td>Low</td><td>Room photo is cut off on a tablet</td></tr>
+          </tbody>
+        </table>
+        <h3>What was tested</h3>
+        <p>Searching, booking and cancelling, plus the look on 3 screen sizes. Not tested: payments with real cards (never done), and other browsers than Chrome.</p>
+        <div class="paper-foot">Made by QA Bot on your VPS. The numbers come from the test run. The summary was written by the local AI model and checked against the run.</div>
+      </article>
+
+      <section class="card" data-reveal>
+        <div class="card-head"><h3><svg class="ic"><use href="#i-grid"/></svg>The Excel file</h3><span class="faint small">4 sheets</span></div>
+        <div class="xl">
+          <div class="xl-grid">
+            <table>
+              <tr><th></th><th>A</th><th>B</th><th>C</th><th>D</th><th>E</th></tr>
+              <tr><th>1</th><td class="hd">ID</td><td class="hd">Test case</td><td class="hd">Result</td><td class="hd">Bug</td><td class="hd">Device</td></tr>
+              <tr><th>2</th><td>TC-01</td><td>Search with valid dates</td><td class="r-passed">Passed</td><td>-</td><td>Desktop</td></tr>
+              <tr><th>3</th><td>TC-03</td><td>Search on a phone screen</td><td class="r-failed">Failed</td><td>BUG-6</td><td>Phone</td></tr>
+              <tr><th>4</th><td>TC-07</td><td>Book with an empty email</td><td class="r-failed">Failed</td><td>BUG-7</td><td>Phone</td></tr>
+              <tr><th>5</th><td>TC-09</td><td>Pay with a test card</td><td class="r-blocked">Blocked</td><td>BUG-7</td><td>Phone</td></tr>
+              <tr><th>6</th><td>TC-21</td><td>Room photos on a tablet</td><td class="r-failed">Failed</td><td>BUG-5</td><td>Tablet</td></tr>
+            </table>
+          </div>
+          <div class="xl-tabs"><button type="button">Summary</button><button type="button">Test cases</button><button class="on" type="button">Test run</button><button type="button">Bugs</button><span class="xl-name">demo-hotel-run12.xlsx</span></div>
+        </div>
+      </section>
+    </div>
+  </div>
+</div></main>
+<script src="assets/icons.js"></script>
+<script src="assets/app.js"></script>
+</body>
+</html>

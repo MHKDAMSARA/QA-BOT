@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BUG-7 · QA Bot</title>
+<meta name="description" content="Bug report BUG-7: a booking is made with no email.">
+<link rel="stylesheet" href="assets/app.css">
+<link rel="stylesheet" href="assets/pages.css">
+<script src="assets/boot.js"></script>
+</head>
+<body data-page="bug" data-section="bugs">
+<main class="page"><div class="wrap">
+  <div class="page-head" data-reveal>
+    <div class="grow">
+      <a class="small" href="bugs.html">← Bug board</a>
+      <div class="row wrapping bug-ids"><span class="id-tag big">BUG-7</span><span class="chip critical lg"><i class="dot critical"></i>High</span><span class="chip ai lg"><svg class="ic"><use href="#i-sparkle"/></svg>Found by the AI</span><span class="chip outline lg">Seen 2 of 2 tries · not flaky</span></div>
+      <h1>A booking is made with no email</h1>
+      <p class="muted">Demo Hotel · TC-07 · phone 390 × 844 · Chrome 131 · run 12 · 24 Nov 2026, 10:14</p>
+    </div>
+    <div class="row wrapping bug-acts">
+      <label class="field status-pick"><span class="label">Status</span>
+        <select class="input" aria-label="Status"><option selected>New</option><option>Confirmed</option><option>Fixed</option><option>Retest</option><option>Closed</option></select>
+      </label>
+      <a class="btn btn-primary" href="live.html"><svg class="ic"><use href="#i-refresh"/></svg>Retest now</a>
+    </div>
+  </div>
+
+  <div class="bug-grid">
+    <div class="stack gap-18">
+      <section class="card" data-reveal>
+        <div class="grid g2 repro">
+          <div>
+            <h3 class="sec-h">Steps to reproduce</h3>
+            <ol class="repro-steps">
+              <li>Open the room “Sea View” on a phone screen</li>
+              <li>Click “Book now”</li>
+              <li>Type “Test Guest” in Name</li>
+              <li>Leave Email empty</li>
+              <li>Click “Confirm booking”</li>
+            </ol>
+          </div>
+          <div class="stack">
+            <div class="ea good-box"><span class="eyebrow">Expected</span><p>The form says <b>“Email is required”</b>, and no booking is made.</p></div>
+            <div class="ea bad-box"><span class="eyebrow">Actual</span><p>The page says <b>“Booking HB-1043 confirmed”</b>. A booking was made without an email, so the guest never gets the booking number.</p></div>
+          </div>
+        </div>
+      </section>
+
+      <section class="card" data-reveal>
+        <div class="card-head"><h3>Pictures, step by step</h3><span class="faint small">click a picture to see it big</span></div>
+        <div class="strip" id="strip">
+          <button class="thumb" type="button" data-cap="1 · The room page “Sea View”"><span class="mini-app"><span class="ma-top"></span><span class="ma-photo"></span><span class="ma-line"></span><span class="ma-line short"></span><span class="ma-btn"></span></span><span class="cap"><b>1</b> Open the room</span></button>
+          <button class="thumb" type="button" data-cap="2 · The AI clicks “Book now”"><span class="mini-app"><span class="ma-top"></span><span class="ma-photo"></span><span class="ma-line"></span><span class="ma-line short"></span><span class="ma-btn"></span><span class="ma-ring r-book"></span></span><span class="cap"><b>2</b> Book now</span></button>
+          <button class="thumb" type="button" data-cap="3 · “Test Guest” is typed in Name"><span class="mini-app"><span class="ma-top"></span><span class="ma-title"></span><span class="ma-field filled"></span><span class="ma-field"></span><span class="ma-btn"></span></span><span class="cap"><b>3</b> Type a name</span></button>
+          <button class="thumb" type="button" data-cap="4 · Email is left empty, the AI clicks “Confirm booking”"><span class="mini-app"><span class="ma-top"></span><span class="ma-title"></span><span class="ma-field filled"></span><span class="ma-field hl"></span><span class="ma-btn"></span><span class="ma-ring r-confirm"></span></span><span class="cap"><b>4</b> Email empty</span></button>
+          <button class="thumb bad" type="button" data-cap="5 · “Booking HB-1043 confirmed”: this is the bug"><span class="mini-app"><span class="ma-top"></span><span class="ma-ok"></span><span class="ma-line mid"></span><span class="ma-ref"></span></span><span class="cap"><b>5</b> Booking made</span></button>
+        </div>
+      </section>
+
+      <section class="card" data-reveal>
+        <div class="card-head"><h3>What the browser saw</h3>
+          <div class="seg" id="log-seg"><button class="on" type="button" data-value="net"><svg class="ic"><use href="#i-network"/></svg>Network</button><button type="button" data-value="con"><svg class="ic"><use href="#i-terminal"/></svg>Console</button><button type="button" data-value="facts"><svg class="ic"><use href="#i-search"/></svg>Page facts</button></div>
+        </div>
+        <div class="log" data-log="net">
+          <div class="log-row"><span>10:14:21</span><span class="m">GET</span><span class="p">/rooms/sea-view</span><span class="s ok">200</span><span>84 ms</span></div>
+          <div class="log-row"><span>10:14:24</span><span class="m">GET</span><span class="p">/book?room=sea-view</span><span class="s ok">200</span><span>61 ms</span></div>
+          <div class="log-row hot"><span>10:14:31</span><span class="m">POST</span><span class="p">/api/book · email: "" (empty)</span><span class="s ok">200</span><span>97 ms</span></div>
+          <div class="log-row"><span>10:14:31</span><span class="m">GET</span><span class="p">/booking/HB-1043</span><span class="s ok">200</span><span>52 ms</span></div>
+          <p class="log-note"><svg class="ic"><use href="#i-alert"/></svg>The server accepted a booking with an empty email (answer 200). It should refuse it (answer 400).</p>
+        </div>
+        <div class="log hide" data-log="con"><p class="log-ok"><svg class="ic"><use href="#i-check"/></svg>No script errors and no warnings on these pages.</p></div>
+        <div class="log hide" data-log="facts">
+          <div class="log-row facts"><span>Email field</span><span class="p">type="text" · no “required” · phone layout only</span></div>
+          <div class="log-row facts"><span>Desktop form</span><span class="p">type="email" · “required” is set</span></div>
+          <div class="log-row facts"><span>Server check</span><span class="p">an empty email is accepted</span></div>
+        </div>
+      </section>
+    </div>
+
+    <aside class="stack gap-18">
+      <section class="card" data-reveal>
+        <h3 class="sec-h">Details</h3>
+        <dl class="kv">
+          <div><dt>Severity</dt><dd><span class="chip critical"><i class="dot critical"></i>High</span></dd></div>
+          <div><dt>Priority</dt><dd>Fix first</dd></div>
+          <div><dt>Test case</dt><dd><a class="id-tag" href="test-cases.html?case=TC-07">TC-07</a> Book with an empty email</dd></div>
+          <div><dt>Blocks</dt><dd><a class="id-tag" href="test-cases.html?case=TC-09">TC-09</a> Pay with a test card</dd></div>
+          <div><dt>Device</dt><dd>Phone 390 × 844, Chrome 131</dd></div>
+          <div><dt>Machine</dt><dd>VPS test lab, fresh browser</dd></div>
+          <div><dt>Only on</dt><dd>Phone. Desktop and tablet passed.</dd></div>
+        </dl>
+      </section>
+      <section class="card fix-card" data-reveal>
+        <h3 class="sec-h"><span class="ai-orb sm"></span>Likely cause and fix</h3>
+        <p><b>Why it matters.</b> Guests can book without an email, so they never get their booking number, and the hotel cannot reach them.</p>
+        <p><b>How to fix.</b> Check the email on the server, not only in the page: refuse an empty or wrong email with a clear message. In the phone layout, give the field <code>type="email"</code> and <code>required</code>, like the desktop form.</p>
+        <p class="faint small">From the fix table, checked by the AI against the page facts and the network log.</p>
+      </section>
+      <section class="card" data-reveal>
+        <h3 class="sec-h">History</h3>
+        <ol class="timeline">
+          <li><b>10:14</b> Found by the AI in run 12 (TC-07)</li>
+          <li><b>10:15</b> Run again: the same result, so it is not flaky</li>
+          <li><b>10:24</b> Added to the report of run 12</li>
+          <li class="next"><b>Next</b> Confirm it, or send it to a developer</li>
+        </ol>
+      </section>
+      <section class="card" data-reveal>
+        <div class="stack">
+          <button class="btn btn-ghost" type="button" data-toast="Copied. Paste it into Jira, GitHub or Trello." data-toast-icon="copy"><svg class="ic"><use href="#i-copy"/></svg>Copy for Jira or GitHub</button>
+          <button class="btn btn-ghost" type="button" data-toast="BUG-7.pdf is ready, with all 5 pictures." data-toast-icon="download"><svg class="ic"><use href="#i-download"/></svg>Export as PDF</button>
+          <button class="btn btn-soft" type="button" data-toast="Marked as fixed. The AI will retest it in the next run." data-toast-icon="check"><svg class="ic"><use href="#i-check"/></svg>Mark as fixed</button>
+        </div>
+      </section>
+    </aside>
+  </div>
+</div></main>
+
+<div class="modal" id="lightbox" role="dialog" aria-label="Picture">
+  <div class="panel lb">
+    <div class="card-head"><b id="lb-cap">Picture</b><button class="btn btn-ghost btn-sm btn-icon" type="button" data-close aria-label="Close"><svg class="ic"><use href="#i-x"/></svg></button></div>
+    <div class="lb-view" id="lb-view"></div>
+    <div class="row between"><button class="btn btn-ghost btn-sm" type="button" id="lb-prev"><svg class="ic"><use href="#i-back"/></svg>Before</button><span class="faint small" id="lb-n">1 of 5</span><button class="btn btn-ghost btn-sm" type="button" id="lb-next">After<svg class="ic"><use href="#i-arrow"/></svg></button></div>
+  </div>
+</div>
+<script src="assets/icons.js"></script>
+<script src="assets/app.js"></script>
+<script src="assets/bug.js"></script>
+</body>
+</html>

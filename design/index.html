@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>QA Bot designs</title>
+<meta name="description" content="Design review (milestone M0): every screen of the new QA Bot, with sample data.">
+<link rel="stylesheet" href="assets/app.css">
+<link rel="stylesheet" href="assets/pages.css">
+<script src="assets/boot.js"></script>
+</head>
+<body class="review">
+<main class="page"><div class="wrap">
+  <header class="review-head" data-reveal>
+    <span class="brand" id="review-brand">QA <b class="grad-text">Bot</b></span>
+    <div class="row wrapping">
+      <label class="row motion-pick" data-tip="Your choice is kept in this browser. It is used on every screen."><button class="switch" type="button" role="switch" aria-checked="false" id="motion-switch" aria-label="Animations"></button><span class="small">Animations</span></label>
+      <span class="chip ai lg"><svg class="ic"><use href="#i-sparkle"/></svg>Design review · milestone M0</span>
+    </div>
+  </header>
+  <section class="review-hero" data-reveal>
+    <h1>The new QA Bot, <span class="grad-text">screen by screen</span></h1>
+    <p class="lead muted">An AI QA engineer for web, mobile, desktop and tablet apps. These are clickable designs with sample data: buttons work, the live test plays, and nothing is sent anywhere.</p>
+    <div class="row wrapping">
+      <a class="btn btn-primary btn-lg" href="splash.html"><svg class="ic"><use href="#i-play"/></svg>Start from the splash</a>
+      <a class="btn btn-ghost btn-lg" href="live.html"><svg class="ic"><use href="#i-eye"/></svg>Watch the live test</a>
+      <a class="btn btn-ghost btn-lg" href="style.html">Colours, type and parts</a>
+    </div>
+  </section>
+  <section class="shots" id="shots"></section>
+  <footer class="foot">
+    <span>QA Bot · design preview (M0) · sample data only</span>
+    <span>Tip: “Phone view” shows a screen at phone size, inside a phone.</span>
+  </footer>
+</div></main>
+
+<div class="modal" id="pv" role="dialog" aria-label="Phone view">
+  <div class="pv-wrap">
+    <div class="device phone"><div class="notch"></div><div class="screen pv-screen"><iframe id="pv-frame" title="Phone view"></iframe></div><div class="home-bar"></div></div>
+    <div class="row pv-acts"><a class="btn btn-ghost btn-sm" id="pv-open" href="home.html"><svg class="ic"><use href="#i-external"/></svg>Open full size</a><button class="btn btn-primary btn-sm" type="button" data-close>Close</button></div>
+  </div>
+</div>
+<script src="assets/icons.js"></script>
+<script src="assets/app.js"></script>
+<script src="assets/gallery.js"></script>
+</body>
+</html>

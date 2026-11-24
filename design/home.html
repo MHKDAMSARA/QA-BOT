@@ -1,0 +1,181 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Home · QA Bot</title>
+<meta name="description" content="Pick the kind of app to test: web, mobile, desktop or tablet.">
+<link rel="stylesheet" href="assets/app.css">
+<link rel="stylesheet" href="assets/pages.css">
+<script src="assets/boot.js"></script>
+</head>
+<body data-page="home">
+<main class="page"><div class="wrap">
+
+  <section class="hero" data-reveal>
+    <div class="hero-text">
+      <span class="chip ai lg"><span class="ai-orb sm"></span>Your AI QA engineer is ready</span>
+      <h1>What do you want to <span class="grad-text">test</span> today?</h1>
+      <p class="lead muted">Pick the kind of app. I write the test cases, run them on real test machines, and report every bug with its steps and pictures.</p>
+    </div>
+    <div class="hero-stats">
+      <div class="stat"><div class="value" data-count="128">128</div><div class="muted small">tests run this week</div></div>
+      <div class="stat"><div class="value" data-count="9">9</div><div class="muted small">bugs found</div></div>
+      <div class="stat"><div class="value" data-count="6">6</div><div class="muted small">test machines ready</div></div>
+    </div>
+  </section>
+
+  <section class="types" aria-label="Kinds of apps">
+    <a class="type-card card lift" href="new-test.html?type=web" data-reveal>
+      <div class="art">
+        <svg viewBox="0 0 240 140" aria-hidden="true">
+          <rect class="frame" x="30" y="16" width="180" height="110" rx="12"/>
+          <path class="sep" d="M30 38h180"/>
+          <circle class="d" cx="44" cy="27" r="3.5"/><circle class="d" cx="56" cy="27" r="3.5"/><circle class="d" cx="68" cy="27" r="3.5"/>
+          <rect class="bar" x="82" y="22" width="100" height="10" rx="5"/>
+          <rect class="pic" x="44" y="50" width="72" height="48" rx="8"/>
+          <rect class="ln" x="126" y="52" width="70" height="8" rx="4"/>
+          <rect class="ln" x="126" y="66" width="52" height="8" rx="4"/>
+          <rect class="cta" x="126" y="82" width="46" height="16" rx="8"/>
+          <g class="cursor"><path d="M182 104l16 7-6.5 2-2.5 6.5z"/></g>
+          <g class="badge" transform-origin="200 46"><circle cx="200" cy="46" r="13"/><path d="m194 46 4.5 4.5 8-8.5"/></g>
+        </svg>
+      </div>
+      <div class="row between"><h2>Web app</h2><span class="chip good"><i class="dot good"></i>Ready</span></div>
+      <p class="muted">Websites and web apps, on desktop, tablet and phone screens.</p>
+      <div class="row wrapping chips"><span class="chip outline">Chrome</span><span class="chip outline">Safari engine</span><span class="chip outline">3 screen sizes</span></div>
+      <span class="go">Test a web app <svg class="ic"><use href="#i-arrow"/></svg></span>
+    </a>
+
+    <a class="type-card card lift" href="new-test.html?type=mobile" data-reveal>
+      <div class="art">
+        <svg viewBox="0 0 240 140" aria-hidden="true">
+          <rect class="frame" x="90" y="10" width="60" height="122" rx="13"/>
+          <rect class="bar" x="110" y="17" width="20" height="5" rx="2.5"/>
+          <rect class="tile t1" x="99" y="32" width="18" height="18" rx="5"/><rect class="tile t2" x="123" y="32" width="18" height="18" rx="5"/>
+          <rect class="tile t3" x="99" y="56" width="18" height="18" rx="5"/><rect class="tile t4" x="123" y="56" width="18" height="18" rx="5"/>
+          <rect class="ln" x="99" y="82" width="42" height="7" rx="3.5"/>
+          <rect class="cta" x="99" y="96" width="42" height="14" rx="7"/>
+          <g class="badge" transform-origin="158 30"><circle cx="158" cy="30" r="13"/><path d="m152 30 4.5 4.5 8-8.5"/></g>
+        </svg>
+      </div>
+      <div class="row between"><h2>Mobile app</h2><span class="chip good"><i class="dot good"></i>Ready</span></div>
+      <p class="muted">Android apps (.apk, .aab), installed on a real Android phone.</p>
+      <div class="row wrapping chips"><span class="chip outline">Android 13</span><span class="chip outline">Phone sizes</span><span class="chip" data-tip="Apple's tools run only on a Mac, so iPhone apps are not supported.">iPhone: not available</span></div>
+      <span class="go">Test an Android app <svg class="ic"><use href="#i-arrow"/></svg></span>
+    </a>
+
+    <a class="type-card card lift" href="new-test.html?type=desktop" data-reveal>
+      <div class="art">
+        <svg viewBox="0 0 240 140" aria-hidden="true">
+          <rect class="frame" x="48" y="18" width="144" height="92" rx="9"/>
+          <path class="base" d="M30 120h180l-10-10H40z"/>
+          <g class="win">
+            <rect class="pane" x="66" y="32" width="86" height="58" rx="6"/>
+            <path class="sep" d="M66 44h86"/>
+            <rect class="ln" x="74" y="52" width="48" height="6" rx="3"/>
+            <rect class="ln" x="74" y="64" width="34" height="6" rx="3"/>
+            <rect class="cta" x="116" y="74" width="28" height="10" rx="5"/>
+          </g>
+          <g class="badge" transform-origin="186 30"><circle cx="186" cy="30" r="13"/><path d="m180 30 4.5 4.5 8-8.5"/></g>
+        </svg>
+      </div>
+      <div class="row between"><h2>Desktop app</h2><span class="chip good"><i class="dot good"></i>Ready</span></div>
+      <p class="muted">Windows and Linux programs (.exe, .msi, .deb, .AppImage).</p>
+      <div class="row wrapping chips"><span class="chip outline">Linux</span><span class="chip outline" data-tip="Windows programs run in Wine on the VPS. Most simple programs work; some big ones do not.">Windows (Wine)</span></div>
+      <span class="go">Test a desktop app <svg class="ic"><use href="#i-arrow"/></svg></span>
+    </a>
+
+    <a class="type-card card lift" href="new-test.html?type=tablet" data-reveal>
+      <div class="art">
+        <svg viewBox="0 0 240 140" aria-hidden="true">
+          <g class="tab">
+            <rect class="frame" x="72" y="10" width="96" height="122" rx="12"/>
+            <rect class="pic" x="82" y="22" width="76" height="40" rx="7"/>
+            <rect class="ln" x="82" y="70" width="34" height="7" rx="3.5"/><rect class="ln" x="124" y="70" width="34" height="7" rx="3.5"/>
+            <rect class="ln" x="82" y="83" width="26" height="7" rx="3.5"/><rect class="ln" x="124" y="83" width="22" height="7" rx="3.5"/>
+            <rect class="cta" x="82" y="100" width="76" height="14" rx="7"/>
+          </g>
+          <g class="badge" transform-origin="176 26"><circle cx="176" cy="26" r="13"/><path d="m170 26 4.5 4.5 8-8.5"/></g>
+        </svg>
+      </div>
+      <div class="row between"><h2>Tablet app</h2><span class="chip good"><i class="dot good"></i>Ready</span></div>
+      <p class="muted">Android tablet apps, and web apps on tablet screens.</p>
+      <div class="row wrapping chips"><span class="chip outline">Android tablet</span><span class="chip outline">Web on tablet</span></div>
+      <span class="go">Test a tablet app <svg class="ic"><use href="#i-arrow"/></svg></span>
+    </a>
+  </section>
+
+  <section class="demo card" data-reveal>
+    <div class="demo-text">
+      <span class="live-tag"><i class="dot critical pulse"></i>LIVE DEMO</span>
+      <h2>Watch the AI test “Demo Hotel”</h2>
+      <p class="muted">It searches for a room, books it, tries wrong inputs on purpose, and finds the bugs that we hid in the site. It takes about 3 minutes, and you can watch every click.</p>
+      <div class="row wrapping">
+        <a class="btn btn-primary btn-lg" href="live.html"><svg class="ic"><use href="#i-play"/></svg>Watch the live demo</a>
+        <a class="btn btn-ghost btn-lg" href="test-cases.html">See its 24 test cases</a>
+      </div>
+    </div>
+    <div class="demo-view" aria-hidden="true">
+      <div class="mini">
+        <div class="mini-top"><i></i><i></i><i></i><span>demo-hotel · Sea View Room</span></div>
+        <div class="mini-body">
+          <div class="mini-photo"></div>
+          <div class="mini-lines"><b></b><b></b><b class="short"></b></div>
+          <div class="mini-btn">Book now</div>
+          <span class="mini-pointer"></span>
+        </div>
+      </div>
+      <ul class="mini-feed">
+        <li><svg class="ic"><use href="#i-eye"/></svg>Looking at the room page</li>
+        <li><svg class="ic"><use href="#i-cursor"/></svg>Clicking “Book now”</li>
+        <li class="bad"><svg class="ic"><use href="#i-bug"/></svg>Bug: a booking with no email</li>
+      </ul>
+    </div>
+  </section>
+
+  <section class="grid g2 below">
+    <div class="card" data-reveal>
+      <div class="card-head"><h3><span class="icon-tile"><svg class="ic"><use href="#i-globe"/></svg></span>Quick website audit</h3><span class="chip info"><svg class="ic"><use href="#i-eye"/></svg>Read-only</span></div>
+      <p class="muted small">Checks any public website for broken links, slow pages, the phone layout and security headers. I only look: I never click buttons or send forms on a site that is not yours.</p>
+      <form class="audit-form" action="results.html">
+        <div class="input-icon grow"><svg class="ic"><use href="#i-link"/></svg><input class="input" type="url" value="https://" aria-label="Website address"></div>
+        <button class="btn btn-primary" type="submit">Check it</button>
+      </form>
+      <div class="audit-recent">
+        <div class="eyebrow">Last checks</div>
+        <a class="audit-row" href="results.html"><span class="dot critical"></span><span class="grow">news-site.example</span><span class="faint small">4 problems · 2 h ago</span></a>
+        <a class="audit-row" href="results.html"><span class="dot good"></span><span class="grow">my-portfolio.example</span><span class="faint small">no problems · yesterday</span></a>
+      </div>
+    </div>
+    <div class="card" data-reveal>
+      <div class="card-head"><h3>Recent projects</h3><a class="small" href="projects.html">All projects</a></div>
+      <div class="proj-list">
+        <a class="proj" href="results.html">
+          <span class="icon-tile"><svg class="ic"><use href="#i-globe"/></svg></span>
+          <div class="grow"><b>Demo Hotel</b><div class="faint small">Web app · run 12 · 18 min ago</div><div class="meter thin" data-meter="83"><i></i></div></div>
+          <div class="proj-num"><b>83%</b><span class="chip critical">3 bugs</span></div>
+        </a>
+        <a class="proj" href="projects.html">
+          <span class="icon-tile"><svg class="ic"><use href="#i-phone"/></svg></span>
+          <div class="grow"><b>Pocket Notes</b><div class="faint small">Android app · run 4 · yesterday</div><div class="meter thin" data-meter="92"><i></i></div></div>
+          <div class="proj-num"><b>92%</b><span class="chip serious">1 bug</span></div>
+        </a>
+        <a class="proj" href="projects.html">
+          <span class="icon-tile"><svg class="ic"><use href="#i-window"/></svg></span>
+          <div class="grow"><b>Invoice Desk</b><div class="faint small">Windows app · run 7 · 3 days ago</div><div class="meter thin" data-meter="100"><i></i></div></div>
+          <div class="proj-num"><b>100%</b><span class="chip good">No bugs</span></div>
+        </a>
+      </div>
+    </div>
+  </section>
+
+  <footer class="foot">
+    <span>QA Bot · design preview (M0)</span>
+    <span>Everything runs on your own VPS. The AI model is local, so your app's data never leaves your server.</span>
+  </footer>
+</div></main>
+<script src="assets/icons.js"></script>
+<script src="assets/app.js"></script>
+</body>
+</html>
