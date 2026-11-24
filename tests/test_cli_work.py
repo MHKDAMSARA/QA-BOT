@@ -190,7 +190,8 @@ def test_auto_does_everything_for_one_project(home: Path, project: Path) -> None
     (project / "qa.toml").unlink()
     code, output = _qa("auto", str(project), "--no-sandbox")
     assert code in (0, 1), output
-    assert 'backend = "none"' in (project / "qa.toml").read_text(encoding="utf-8")
+    written = (project / "qa.toml").read_text(encoding="utf-8")
+    assert 'backend = "none"' in written and "never shown or kept.\nenabled = true" in written  # the code audit is on
     assert "Step 2: the project is on the list" in output and "Step 4: the report: " in output
     assert _qa("project", "list") == (0, f"{project}\n")
     code, output = _qa("auto", str(project))

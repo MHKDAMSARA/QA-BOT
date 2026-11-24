@@ -512,6 +512,39 @@ report says so. A kept value is hidden in the report like a password.
 - A login with a token in the JSON answer works (see above). A login
   that works with cookies is not there yet.
 
+## Check any website from the hub
+
+Open the hub, choose **Check a site**, give the address of a website,
+pick the screen sizes, and press **Check the site**. About a minute
+later you get an audit report: every problem with its proof, a picture
+per screen size, and for each problem why it matters and how to fix it.
+The report can be downloaded as one HTML file.
+
+A headless browser inside the tool opens the pages, so pages that a
+script builds are checked too. It uses the Edge, Chrome or Chromium that
+is on the machine; nothing extra is installed. The browser can only
+reach the one site: every other address is blocked.
+
+To let visitors try it without a login (for example on your portfolio),
+start the hub with `--public`, on a server behind https. The visitor
+check is careful on purpose: only public https sites, only reading, at
+most 5 pages, robots.txt is obeyed, 3 checks per hour per visitor. See
+[deploy/README.md](deploy/README.md) to put it on a VPS.
+
+With `--model qwen2.5:1.5b` (or another small Ollama model) the report
+gets a short summary of what to fix first, and a description of the
+site ("an online shop with prices") becomes words that the pages must
+show. The model reads only the findings and the fix table.
+
+## The code audit
+
+`[code] enabled = true` in `qa.toml` turns on a small built-in audit of
+Python code: `eval` and `exec`, commands through the shell, `pickle`,
+unsafe `yaml.load`, `verify=False`, passwords and keys written in the
+code, `md5` and `sha1`, debug mode, `tempfile.mktemp`. It needs no extra
+program. A found password is never shown or kept, and it is hidden in
+the code index too. `qa auto` turns it on for a new project.
+
 ## The website check
 
 The tool can walk the pages of your own website. It needs no model and

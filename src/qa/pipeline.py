@@ -70,6 +70,8 @@ from qa.scanners import ScanOutput, collect_secret_strings, run_all
 from qa.scope import scope_file
 from qa.selfcheck import SelfCheckResult, run_self_checks
 from qa.webcheck import WebStage, run_web_stage
+from qa.codecheck import TOOL as CODE_TOOL
+from qa.codecheck import audit
 from qa.store import Store, StoreError
 
 ACTOR = "qa"
@@ -514,6 +516,15 @@ def _api_tests(ctx: _Context) -> ApiStage:
     return stage
 
 
+def _code_audit(ctx: _Context) -> list[ScanOutput]:
+    """The built-in code audit, if qa.toml turns it on. Its findings go with the scanners."""
+    if not ctx.config.code.enabled:
+        return []
+    findings, notes, secrets = audit(ctx.work_dir)
+    ctx.store.audit(ACTOR, "run.code", {"run_id": ctx.run_id, "findings": len(findings)})
+    return [ScanOutput(scanner=CODE_TOOL, findings=findings, not_tested=notes, secret_strings=secrets)]
+
+
 def _web_check(ctx: _Context) -> WebStage:
     """The website check, if qa.toml turns it on. When it is off, older website findings stay known."""
     config = ctx.config.web
@@ -633,6 +644,7 @@ def _collect_and_report(
     ctx: _Context, run_secrets: _Secrets, not_tested: list[NotTested], reports_dir: Path
 ) -> PipelineResult:
     outputs = _scan(ctx)  # stage 5
+    outputs.extend(_code_audit(ctx))
     mask = RunMask(collect_secret_strings(outputs))  # kept in memory only
     run_secrets.mask = mask
     index_notes = _update_code_index(ctx, mask)

@@ -176,6 +176,12 @@ replay = 3
 # but only from a name that starts with QA_TEST_. Default: none.
 # headers = { X-Api-Key = "${QA_TEST_API_KEY}" }
 
+[code]
+# The built-in code audit for Python: eval, commands through the shell, pickle,
+# verify=False, passwords written in the code, weak hashes, debug mode. It needs
+# no extra program. A found password is never shown or kept.
+enabled = false
+
 [mutation]
 # The mutation step: it makes one small change to your code (for example "<"
 # becomes "<="), runs the tests, and looks if a test notices. A change that

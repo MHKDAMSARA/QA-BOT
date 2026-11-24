@@ -386,6 +386,14 @@ class WebConfig(BaseModel):
     private_files: bool = True
 
 
+class CodeConfig(BaseModel):
+    """The built-in code audit for Python (qa.codecheck): lines that are often a security problem."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = False
+
+
 class MutationConfig(BaseModel):
     """The mutation step (PLAN.md, section 7, Phase 5). Off by default.
 
@@ -424,6 +432,7 @@ class QaConfig(BaseModel):
     api: ApiConfig = Field(default_factory=ApiConfig)
     mutation: MutationConfig = Field(default_factory=MutationConfig)
     web: WebConfig = Field(default_factory=WebConfig)
+    code: CodeConfig = Field(default_factory=CodeConfig)
 
 
 # --------------------------------------------------------------------------

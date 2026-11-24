@@ -1,0 +1,14 @@
+# Caddy gives the hub https with a free certificate, and forwards to it.
+# Copy to /etc/caddy/Caddyfile, change qa.example.com, then: sudo systemctl reload caddy
+
+qa.example.com {
+	encode gzip
+	request_body {
+		max_size 1MB
+	}
+	reverse_proxy 127.0.0.1:8765
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		-Server
+	}
+}

@@ -185,6 +185,10 @@ def auto_command(
                 # You said so with --no-sandbox. The tool never makes this choice by itself.
                 text = config_file.read_text(encoding="utf-8")
                 config_file.write_text(text.replace('backend = "podman"', 'backend = "none"', 1), encoding="utf-8")
+            # The built-in code audit needs no program and only reads: "qa auto" turns it on.
+            text = config_file.read_text(encoding="utf-8")
+            code_off = "never shown or kept.\nenabled = false"
+            config_file.write_text(text.replace(code_off, "never shown or kept.\nenabled = true", 1), encoding="utf-8")
         except (ConfigError, OSError) as err:
             _stop(str(err))
         typer.echo(f"Step 1: settings written: {config_file}")

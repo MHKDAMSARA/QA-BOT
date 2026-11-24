@@ -434,6 +434,7 @@ class Hub:
             ("Code scanners", bool(config.scanners.enabled), "security scanners for code, dependencies and secrets"),
             ("API", config.api.enabled, "requests to a test copy of your API"),
             ("Website", config.web.enabled, "pages, links, safety headers and cookies of your site"),
+            ("Code audit", config.code.enabled, "unsafe lines in Python code: eval, shell, passwords in the code"),
             ("Gaps in the tests", config.mutation.enabled, "small changes that a test must notice"),
             ("Local model", config.llm.enabled, "summaries and ideas, on this machine only"),
             ("Android app", False, "not built yet: it needs an Android emulator on this machine"),
