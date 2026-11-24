@@ -73,6 +73,26 @@ class _PinnedHttps(http.client.HTTPSConnection):
         self.sock = self._tls.wrap_socket(sock, server_hostname=self._name)
 
 
+def _ipv4_first(address: str) -> tuple[int, str]:
+    return (ipaddress.ip_address(address).version, address)
+
+
+def tls_context() -> ssl.SSLContext:
+    """The certificate check of the system, plus the list of the certifi package when it is installed.
+
+    On Windows the system list can be short: Windows adds a root certificate only when its own
+    programs need it. certifi (python -m uv pip install certifi) brings the full list.
+    """
+    context = ssl.create_default_context()
+    try:
+        import certifi  # type: ignore[import-not-found]
+
+        context.load_verify_locations(certifi.where())
+    except (ImportError, OSError, ssl.SSLError):
+        pass
+    return context
+
+
 def _is_address(text: str) -> bool:
     try:
         ipaddress.ip_address(text)
@@ -139,7 +159,7 @@ class ScopeClient:
                 answers = self._resolve(target.host, target.port, type=socket.SOCK_STREAM)
             except OSError:
                 raise ScopeError(f"The name {target.host} cannot be looked up. No request was sent.") from None
-            found = sorted({str(answer[4][0]).split("%")[0] for answer in answers})
+            found = sorted({str(answer[4][0]).split("%")[0] for answer in answers}, key=_ipv4_first)
         if not found:
             raise ScopeError(f"The name {target.host} points to no address. No request was sent.")
         for address in found:
@@ -151,7 +171,7 @@ class ScopeClient:
                 raise ScopeError(
                     f"The name {target.host} points to an address that is not in the scope file. No request was sent."
                 )
-        self._pinned[index] = found[0]  # sorted: an IPv4 address comes first
+        self._pinned[index] = found[0]  # an IPv4 address comes first: many networks have no IPv6 route
         return found[0]
 
     # --------------------------------------------------------------- proof
@@ -247,7 +267,7 @@ class ScopeClient:
     ) -> ApiResponse:
         connection: http.client.HTTPConnection
         if target.scheme == "https":
-            connection = _PinnedHttps(address, target.port, target.host, self._timeout, ssl.create_default_context())
+            connection = _PinnedHttps(address, target.port, target.host, self._timeout, tls_context())
         else:
             connection = http.client.HTTPConnection(address, target.port, timeout=self._timeout)
         start = self._clock()

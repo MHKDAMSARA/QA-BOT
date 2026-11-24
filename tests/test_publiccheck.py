@@ -151,7 +151,7 @@ def test_the_model_writes_the_words_and_a_checked_summary(
     checker = _checker(tmp_path, model=MODEL)
     report = checker.run(checker.start(site.url, ["desktop"], "A tea shop with prices and a contact page", "", "x", strict=False))
     assert report is not None and report.checklist == ["Prices", "Contact"]  # a phrase that is too long is dropped
-    assert "Fix the broken page first. [S1]" in report.summary and "A model wrote this summary" in report.summary
+    assert report.summary == [("Fix the broken page first.", ["#1"])] and report.summary_by.startswith(MODEL)
     pieces = ollama.questions()[1]["messages"][1]["content"]
     assert "fix table" in pieces and "finding web." in pieces  # the model read the findings and the fix table
 

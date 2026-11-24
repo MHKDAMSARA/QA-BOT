@@ -61,6 +61,7 @@ class WebStage:
     detail: dict[str, Any] = field(default_factory=dict)
     pages: list[str] = field(default_factory=list)  # the paths of the HTML pages that loaded
     pictures: list[tuple[str, Path]] = field(default_factory=list)  # (screen size, picture file)
+    tls_failed: bool = False  # the certificate of the site could not be checked from this machine
 
 
 class _Skip(Exception):
@@ -142,6 +143,10 @@ def _crawl(
         source = f" The page {linked_from[path]} links to it." if path in linked_from else ""
         if answer.error == "refused" and pages == 1:
             raise _Skip("The site does not accept connections.")
+        if answer.error == "tls":
+            # Not a finding: it can be the list of certificates of this machine. The caller says so.
+            stage.tls_failed = True
+            break
         if answer.status == 0 or answer.status >= 400:
             again = 0
             for _ in range(REPLAYS):

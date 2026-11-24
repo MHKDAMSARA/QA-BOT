@@ -245,10 +245,11 @@ class Hub:
     @staticmethod
     def _report_body(report: PublicReport) -> Safe:
         issues = []
-        for finding in report.findings:
+        for number, finding in enumerate(report.findings, 1):
             fix = fix_for(finding)
             issues.append(
                 hubpages.IssueView(
+                    number=number,
                     severity=finding.severity.value,
                     title=fix.title if fix is not None else finding.rule_id,
                     message=finding.message,
@@ -260,7 +261,7 @@ class Hub:
         made = datetime.fromtimestamp(report.made_at, tz=UTC).strftime("%Y-%m-%d %H:%M UTC")
         return hubpages.report_page(
             report.id, report.url, made, report.seconds, report.pages, issues, report.pictures,
-            report.checklist, report.summary, report.notes, report.error,
+            report.checklist, report.summary, report.summary_by, report.notes, report.error,
         )  # fmt: skip
 
     def _download(self, report: PublicReport) -> Response:

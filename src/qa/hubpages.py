@@ -103,7 +103,7 @@ def page(
         links = el("nav", link("Check a site", "/"), link("Log in", "/login"), class_="visitor") if visitor_links else Safe("")
         brand = el("div", el("div", logo(), el("span", TITLE), class_="brand"), links, class_="solo-head")
         card = el("main", brand, el("h1", title), body, class_="solo wide" if wide else "solo")
-        document = "<!doctype html>" + el("html", head, el("body", card, class_="plain"), lang="en")
+        document = "<!doctype html>" + el("html", head, el("body", card, class_="plain top" if wide else "plain"), lang="en")
     return document.encode("utf-8")
 
 
@@ -448,6 +448,7 @@ def waiting_page(state: str, url: str) -> Safe:
 
 @dataclass
 class IssueView:
+    number: int
     severity: str
     title: str
     message: str
@@ -465,7 +466,8 @@ def report_page(
     issues: Sequence[IssueView],
     pictures: Sequence[str],
     checklist: Sequence[str],
-    summary: str,
+    summary: Sequence[tuple[str, Sequence[str]]],
+    summary_by: str,
     notes: Sequence[str],
     error: str = "",
 ) -> Safe:
@@ -483,7 +485,12 @@ def report_page(
     )
     parts: list[object] = [el("p", el("strong", url), f" \u00b7 checked {made} \u00b7 {seconds:g} seconds", class_="small"), stats]
     if summary:
-        parts += [el("h2", "Summary by the local model"), block(summary)]
+        items = [el("li", text, " ", el("span", ", ".join(refs), class_="refs")) for text, refs in summary]
+        parts += [
+            el("h2", "What to fix first"),
+            el("ul", *items, class_="summary"),
+            el("p", f"Written by the local model {summary_by}. A model can be wrong: the problems below are the proof.", class_="small"),
+        ]
     parts.append(el("h2", f"Problems ({len(issues)})"))
     if not issues:
         parts.append(note("No problem was found in the checked pages."))
@@ -494,7 +501,7 @@ def report_page(
         parts.append(
             el(
                 "section",
-                el("h3", el("span", issue.severity, class_=f"pill {issue.severity}"), issue.title),
+                el("h3", el("span", f"#{issue.number}", class_="num"), el("span", issue.severity, class_=f"pill {issue.severity}"), issue.title),
                 el("p", issue.message),
                 block(issue.evidence) if issue.evidence else Safe(""),
                 fix,
@@ -646,7 +653,7 @@ def ask_page(
     if answer:
         parts.append(block(answer))
     if summary:
-        parts.append(el("h2", "Summary by the local model"))
+        parts.append(el("h2", "Summary"))
         parts.append(block(summary))
     return join(parts)
 
@@ -717,6 +724,12 @@ main.solo { background: var(--white); border: 1px solid var(--line); border-radi
 main.solo .brand { padding: 0; margin-bottom: 1.2rem; }
 main.solo h1 { margin-bottom: 1rem; }
 main.solo.wide { max-width: 64rem; padding: 2rem 2.4rem; }
+body.plain.top { place-items: start center; padding-top: 2.5rem; padding-bottom: 2.5rem; }
+ul.summary { background: var(--white); border: 1px solid var(--line); border-left: 5px solid var(--blue); border-radius: 12px;
+  padding: .9rem 1.2rem .9rem 2.4rem; margin: .4rem 0; }
+ul.summary li { margin: .35rem 0; }
+span.refs { color: var(--soft); font-size: .82rem; white-space: nowrap; }
+span.num { color: var(--soft); font-weight: 600; font-size: .9rem; }
 .solo-head { display: flex; justify-content: space-between; align-items: center; gap: 1rem; flex-wrap: wrap; margin-bottom: 1.2rem; }
 .solo-head .brand { margin: 0; }
 nav.visitor { display: flex; gap: 1.2rem; font-weight: 550; }

@@ -56,8 +56,14 @@ CHECKS_PER_HOUR = 3
 MAX_WAITING = 10
 KEEP_SECONDS = 24 * 60 * 60
 MAX_WORDS = 8
+MAX_EVIDENCE_FINDINGS = 10  # the problems that the model reads
 MAX_PURPOSE_CHARS = 600
 CHECKLIST_VERSION = "public.checklist/1"
+TLS_NOTE = (
+    "The tool could not check the certificate of the site from this machine, so its own requests were not sent "
+    "(no headers, links or cookies were checked). The browser part still ran. If browsers warn about this site, "
+    "the certificate is wrong; if not, the machine of the tool lacks a root certificate (install certifi)."
+)
 _ID = re.compile(r"[A-Za-z0-9_-]{20,40}")
 _NOT_A_PROOF = "visitor-check-reads-only-no-proof"
 _HOST = re.compile(r"[a-z0-9]([a-z0-9-]{0,62}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,62}[a-z0-9])?)*")
@@ -167,7 +173,9 @@ class PublicReport(BaseModel):
     notes: list[str] = Field(default_factory=list)  # what was not checked, and why
     pages: list[str] = Field(default_factory=list)
     pictures: list[str] = Field(default_factory=list)  # screen sizes with a picture
-    summary: str = ""  # by the local model, checked
+    # The summary by the local model, checked: (sentence, the problems it is about, for example "#2").
+    summary: list[tuple[str, list[str]]] = Field(default_factory=list)
+    summary_by: str = ""  # which model, and how long it took
     seconds: float = 0.0
     error: str = ""
 
@@ -283,7 +291,14 @@ class PublicChecker:
         folder.mkdir(parents=True, exist_ok=True)
         temp = folder / "report.json.tmp"
         temp.write_text(report.model_dump_json(), encoding="utf-8")
-        temp.replace(folder / "report.json")
+        for attempt in range(20):
+            try:
+                temp.replace(folder / "report.json")
+                return
+            except PermissionError:  # Windows: the page reads the file in this moment
+                if attempt == 19:
+                    raise
+                time.sleep(0.05)
 
     def expire(self) -> int:
         """Remove the reports that are older than a day. Returns how many."""
@@ -347,6 +362,9 @@ class PublicChecker:
             if not stage.pages and not stage.findings:
                 raise _Stop(str(err)) from None
             report.notes.append(str(err))
+        if stage.tls_failed:
+            report.notes.append(TLS_NOTE)
+            stage.pages = stage.pages or [site.start]
         report.findings += stage.findings
         report.notes += [item.reason for item in stage.not_tested]
         report.pages = stage.pages
@@ -368,7 +386,9 @@ class PublicChecker:
         report.checklist = list(dict.fromkeys([*report.words, *self._phrases(report)]))
         if report.checklist and result.texts:
             report.findings += browsercheck.missing_texts(report.checklist, result.texts)
-        report.summary = self._summary(report)
+        # The same order as the report shows, so the summary can point to problem numbers.
+        report.findings.sort(key=lambda f: (-SEVERITY_RANK[f.severity], f.rule_id, f.path))
+        self._summary(report)
 
     def _robots(self, client: ScopeClient, target: Target, report: PublicReport) -> Callable[[str], bool] | None:
         try:
@@ -413,20 +433,35 @@ class PublicChecker:
             return []
         return [one_line(phrase, 40) for phrase in shape.phrases if 0 < len(phrase.strip()) <= 40][:5]
 
-    def _summary(self, report: PublicReport) -> str:
-        """A short summary by the model. Its knowledge: the findings and the fix table (retrieval, then generation)."""
+    def _summary(self, report: PublicReport) -> None:
+        """A short summary by the model. Its knowledge: the findings and the fix table (retrieval, then generation).
+
+        Every sentence passed the checks of qa.chat: it names its evidence, and its numbers are in the evidence.
+        The evidence labels are turned into the numbers of the problems in the report.
+        """
         if not report.findings:
-            return ""
+            return
         try:
             client = self._client()
             if client is None:
-                return ""
-            answer = Answer(recipe="public", question="Which problems of this website should be fixed first, and why?", evidence=_evidence(report))
+                return
+            pieces = _evidence(report)
+            answer = Answer(recipe="public", question="Which problems of this website should be fixed first, and why?", evidence=pieces)
             made = chat.summarize(client, answer)
         except LlmError as err:
             report.notes.append(f"The local model could not write a summary. {err}")
-            return ""
-        return chat.render_summary(made) if made is not None else ""
+            return
+        if made is None or not made.can_answer or not made.sentences:
+            return
+        problems = min(len(report.findings), MAX_EVIDENCE_FINDINGS)
+        for sentence in made.sentences:
+            refs = []
+            for label in sentence.labels:
+                number = int(label[1:]) if label[1:].isdigit() else 0
+                refs.append(f"#{number}" if 0 < number <= problems else "fix table")
+            report.summary.append((sentence.text, list(dict.fromkeys(refs))))
+        took = "from its log" if made.from_cache else f"in {made.seconds:.0f} seconds"
+        report.summary_by = f"{made.model}, {took}"
 
 
 class _Stop(Exception):
@@ -436,7 +471,7 @@ class _Stop(Exception):
 def _evidence(report: PublicReport) -> list[Evidence]:
     """The pieces that the model reads: the problems first, then the fix entries that belong to them."""
     pieces: list[Evidence] = []
-    for finding in report.findings[:10]:
+    for finding in report.findings[:MAX_EVIDENCE_FINDINGS]:
         text = f"{finding.severity.value} problem: {finding.message}"
         pieces.append(Evidence(label=f"S{len(pieces) + 1}", source=f"finding {finding.rule_id}", text=text))
     wanted = {finding.rule_id for finding in report.findings}

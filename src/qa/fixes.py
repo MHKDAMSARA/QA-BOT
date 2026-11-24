@@ -108,6 +108,28 @@ FIXES: dict[str, Fix] = {
         "The site was described as doing this, but no checked page shows it. It may be missing, broken, or only reachable after a login.",
         "Check that the part exists and that a link leads to it from the start page.",
     ),
+    "web.script-error": Fix(
+        "A script of the page breaks",
+        "When a script breaks, buttons, menus or forms that depend on it often stop working, and the user sees no reason.",
+        "Open the page with the developer tools of the browser (F12), read the error in the Console, and fix the script. "
+        "If the error comes from a script of another site, load that script in a safe way or remove it.",
+    ),
+    "web.failed-file": Fix(
+        "A file of the page does not load",
+        "A picture, style or script that the page needs is missing, so the page looks or works wrong.",
+        "Fix the address in the page, or put the file back on the server. The browser's developer tools (Network tab) show every failing file.",
+    ),
+    "web.too-wide": Fix(
+        "The page is wider than the screen",
+        "On a phone or tablet users must scroll sideways, and text or buttons are cut off. Search engines rank such pages lower on phones.",
+        "Find the element that is too wide (a fixed width, a big picture or a table) and give it max-width: 100%, or let it wrap. "
+        "Check the page at 390 px width in the developer tools.",
+    ),
+    "web.slow-load": Fix(
+        "The page loads slowly in the browser",
+        "Users wait for the page to be usable. Many leave after a few seconds.",
+        "Make pictures smaller, load scripts with defer, load less at the start, and cache files. The Performance tab of the developer tools shows where the time goes.",
+    ),
     "web.public-file": Fix(
         "A private file can be downloaded",
         "Files such as .env or .git/config often hold passwords, keys and the history of the code. Anyone can download them.",
