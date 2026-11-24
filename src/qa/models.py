@@ -376,6 +376,14 @@ class WebConfig(BaseModel):
     start_timeout_s: int = Field(default=60, ge=1, le=600)
     request_timeout_s: float = Field(default=10.0, gt=0, le=300)
     slow_s: float = Field(default=3.0, gt=0, le=300)
+    # Open the pages in a headless browser (Edge, Chrome or Chromium on this machine).
+    browser: bool = True
+    browser_pages: int = Field(default=5, ge=1, le=50)  # how many pages the browser opens
+    devices: list[Literal["desktop", "tablet", "phone"]] = Field(default_factory=lambda: ["desktop", "phone"])
+    # Words or phrases that some page must show, for example ["Contact", "Prices"].
+    expect: list[str] = Field(default_factory=list)
+    # Ask for files that must never be public (.env, .git). Only your own site is asked.
+    private_files: bool = True
 
 
 class MutationConfig(BaseModel):

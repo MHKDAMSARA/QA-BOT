@@ -70,7 +70,7 @@ class Browser:
                 connection.putheader("Content-Length", str(len(body)))
             connection.endheaders(body)
             answer = connection.getresponse()
-            text = answer.read().decode("utf-8")
+            text = answer.read().decode("utf-8", "replace")  # a picture is not text
             found = {name.lower(): value for name, value in answer.getheaders()}
         finally:
             connection.close()

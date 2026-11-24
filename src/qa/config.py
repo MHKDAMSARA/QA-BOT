@@ -210,6 +210,17 @@ start_timeout_s = 60
 request_timeout_s = 10.0
 # A page that is slower than this (in seconds) is a finding.
 slow_s = 3.0
+# Open the pages in a headless browser (Edge, Chrome or Chromium on this machine):
+# pages that scripts build, pictures as proof, phone and tablet sizes.
+browser = true
+# How many pages the browser opens.
+browser_pages = 5
+# The screen sizes for the pictures: "desktop", "tablet", "phone".
+devices = ["desktop", "phone"]
+# Words or phrases that some page must show, for example ["Contact", "Prices"].
+expect = []
+# Ask for files that must never be public (.env, .git/config).
+private_files = true
 """
 
 

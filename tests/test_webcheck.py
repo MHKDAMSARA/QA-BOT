@@ -33,6 +33,8 @@ def _run(site: DemoApi, tmp_path: Path, limits: str = "", **config: Any) -> Any:
     scope.write_text(
         f'environment = "test"\n[[target]]\nbase_url = "{site.url}"\n[limits]\nrequests_per_second = 100\n{limits}', encoding="utf-8"
     )
+    # The walk of the pages only. The browser and the private files have their own tests below.
+    config = {"browser": False, "private_files": False, **config}
     return run_web_stage(WebConfig(enabled=True, **config), scope, tmp_path, tmp_path, SandboxLevel.NONE, {})
 
 
@@ -100,3 +102,34 @@ def test_the_limits_hold_and_a_site_that_is_down_is_said(site: DemoApi, tmp_path
     assert stage.not_tested[0].reason == "The site does not accept connections."
     missing = run_web_stage(WebConfig(enabled=True), tmp_path / "none.toml", tmp_path, tmp_path, SandboxLevel.NONE, {})
     assert missing.incomplete and "There is no scope file" in missing.not_tested[0].reason
+
+
+def test_private_files_are_found_and_their_content_is_never_kept(site: DemoApi, tmp_path: Path) -> None:
+    site.route("GET", "/", body=b"<p>home</p>", headers=SAFE)
+    site.route("GET", "/.env", body=b"DB_PASSWORD=hunter2-very-secret\n", headers={"Content-Type": "text/plain"})
+    # A site that answers every address with its start page has no .git: that is not a finding.
+    site.route("GET", "/.git/config", body=b"<!doctype html><html>[core] home</html>", headers=HTML)
+    stage = _run(site, tmp_path, private_files=True)
+    (found,) = [finding for finding in stage.findings if finding.rule_id == "web.public-file"]
+    assert found.path == "GET /.env" and found.severity is Severity.CRITICAL and found.proof_level is ProofLevel.REPRODUCED
+    assert "hunter2" not in f"{found.message}{found.snippet}"
+
+
+def test_the_browser_part_runs_in_the_stage(site: DemoApi, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from qa import browsercheck
+
+    calls: list[tuple[str, list[str], list[str]]] = []
+
+    def fake(base: str, host: str, port: int, address: str, paths: Any, devices: Any, folder: Path, **_kw: Any) -> Any:
+        calls.append((base, list(paths), list(devices)))
+        result = browsercheck.BrowserResult(texts={"/": "welcome to the shop"}, pages=1)
+        result.findings = browsercheck.page_findings("/", browsercheck.read_page("<p>x</p>"), False, True)
+        return result
+
+    monkeypatch.setattr(browsercheck, "check_pages", fake)
+    site.route("GET", "/", body=b"<p>home</p>", headers=SAFE)
+    stage = _run(site, tmp_path, browser=True, devices=["phone"], expect=["shop", "Opening hours"])
+    assert calls == [(f"http://127.0.0.1:{site.port}", ["/"], ["phone"])]
+    rules = sorted(finding.rule_id for finding in stage.findings)
+    assert rules == ["web.missing-text", "web.no-title", "web.no-viewport"]
+    assert next(f for f in stage.findings if f.rule_id == "web.missing-text").message == 'No checked page shows "Opening hours".'

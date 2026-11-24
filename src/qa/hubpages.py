@@ -21,7 +21,7 @@ from dataclasses import dataclass, field
 from urllib.parse import urlencode
 
 TITLE = "QA hub"
-TABS = (("Dashboard", "/dashboard"), ("Runs", "/runs"), ("Review", "/review"), ("Ask", "/ask"), ("Status", "/status"))
+TABS = (("Dashboard", "/dashboard"), ("Check a site", "/new"), ("Runs", "/runs"), ("Review", "/review"), ("Ask", "/ask"), ("Status", "/status"))
 _VOID = frozenset({"input", "br", "meta", "link", "hr"})
 
 
@@ -68,7 +68,17 @@ def form(action: str, csrf: str, *children: object, **attrs: object) -> Safe:
     return el("form", hidden("csrf", csrf), *children, method="post", action=action, **attrs)
 
 
-def page(title: str, body: Safe, *, csrf: str = "", active: str = "", stopped: bool = False) -> bytes:
+def page(
+    title: str,
+    body: Safe,
+    *,
+    csrf: str = "",
+    active: str = "",
+    stopped: bool = False,
+    wide: bool = False,
+    refresh: int = 0,
+    visitor_links: bool = False,
+) -> bytes:
     """A whole page. With ``csrf`` (a logged-in device) it has the tabs and the log-out button."""
     head = el(
         "head",
@@ -79,6 +89,8 @@ def page(title: str, body: Safe, *, csrf: str = "", active: str = "", stopped: b
         el("link", rel="stylesheet", href=f"/static/hub.css?v={style_version()}"),
         el("link", rel="manifest", href="/static/manifest.webmanifest"),
         el("link", rel="icon", href="/static/icon.svg"),
+        # A page that waits for a result asks again by itself. This needs no script.
+        el("meta", http_equiv="refresh", content=str(refresh)) if refresh else Safe(""),
     )
     if csrf:
         tabs = [el("a", name, href=path, class_="tab on" if path == active else "tab") for name, path in TABS]
@@ -88,7 +100,9 @@ def page(title: str, body: Safe, *, csrf: str = "", active: str = "", stopped: b
         content = el("div", el("header", el("h1", title)), el("main", warn, body), class_="content")
         document = "<!doctype html>" + el("html", head, el("body", side, content, class_="app"), lang="en")
     else:
-        card = el("main", el("div", logo(), el("span", TITLE), class_="brand"), el("h1", title), body, class_="solo")
+        links = el("nav", link("Check a site", "/"), link("Log in", "/login"), class_="visitor") if visitor_links else Safe("")
+        brand = el("div", el("div", logo(), el("span", TITLE), class_="brand"), links, class_="solo-head")
+        card = el("main", brand, el("h1", title), body, class_="solo wide" if wide else "solo")
         document = "<!doctype html>" + el("html", head, el("body", card, class_="plain"), lang="en")
     return document.encode("utf-8")
 
@@ -335,6 +349,175 @@ def dashboard_page(cards: Sequence[ProjectCard], stopped: bool, csrf: str = "", 
     return join(parts)
 
 
+# --------------------------------------------------------------------------
+# The check of a website (also for visitors without a login)
+# --------------------------------------------------------------------------
+
+
+def check_form(problem: str = "", csrf: str = "") -> Safe:
+    """The form to start a check. A visitor needs no login for it. With ``csrf`` it is your own check."""
+    devices = [
+        el("label", el("input", type="checkbox", name=f"device-{name}", value="on", checked=name != "tablet"), label)
+        for name, label in (("desktop", "Desktop"), ("tablet", "Tablet"), ("phone", "Phone"))
+    ]
+    return join(
+        [
+            note(problem, "warn"),
+            el(
+                "form",
+                hidden("csrf", csrf) if csrf else Safe(""),
+                el("label", "Address of the website", for_="url"),
+                el("input", type="text", name="url", id="url", placeholder="https://example.com", required=True, maxlength="300"),
+                el("label", "Screen sizes"),
+                el("div", *devices, class_="devices"),
+                el("label", "What is the site for? (optional)", for_="purpose"),
+                el(
+                    "textarea",
+                    name="purpose",
+                    id="purpose",
+                    maxlength="600",
+                    placeholder="An online shop for tea. People can see prices and contact us.",
+                ),
+                el("label", "Words that must be on the site, with commas (optional)", for_="words"),
+                el("input", type="text", name="words", id="words", maxlength="300", placeholder="Contact, Prices"),
+                el("button", "Check the site", type="submit"),
+                method="post",
+                action="/check",
+                class_="check",
+            ),
+        ]
+    )
+
+
+CHECKED = (
+    "Pages that answer with an error, and broken links",
+    "Slow pages",
+    "Safety headers and cookies",
+    "Pages built by scripts, seen in a real browser",
+    "Desktop, tablet and phone size, with pictures",
+    "Titles, picture texts and form labels (accessibility)",
+    "Files loaded over http on an https page",
+    "The words that the site should show",
+)
+NEVER = (
+    "No form is sent, no login is tried, no attack",
+    "At most 5 pages, slowly",
+    "The robots.txt of the site is obeyed",
+    "Only public https sites",
+    "The report is only shown by its own link, and removed after a day",
+)
+
+
+def landing_page(problem: str = "", csrf: str = "") -> Safe:
+    return join(
+        [
+            el(
+                "p",
+                "Give the address of a website. A browser inside the tool opens it, checks it, and gives you an "
+                "audit report: what failed, the proof, and how to fix it.",
+                class_="lead",
+            ),
+            check_form(problem, csrf),
+            el(
+                "div",
+                el("section", el("h3", "What is checked"), el("ul", *[el("li", item) for item in CHECKED])),
+                el("section", el("h3", "What is never done"), el("ul", *[el("li", item) for item in NEVER])),
+                class_="facts",
+            ),
+        ]
+    )
+
+
+def waiting_page(state: str, url: str) -> Safe:
+    if state == "waiting":
+        words = "The check waits for its turn."
+    else:
+        words = "The browser is checking the site. This takes about a minute."
+    spinner = el(
+        "svg",
+        el("circle", cx="25", cy="25", r="20", class_="ring-back"),
+        el("path", d="M25 5a20 20 0 0 1 20 20", class_="spin-arc"),
+        viewBox="0 0 50 50",
+        class_="spin",
+        aria_hidden="true",
+    )
+    return el(
+        "div", spinner, el("p", el("strong", url)), el("p", words), el("p", "This page updates by itself.", class_="small"), class_="waiting"
+    )
+
+
+@dataclass
+class IssueView:
+    severity: str
+    title: str
+    message: str
+    evidence: str
+    why: str = ""
+    how: str = ""
+
+
+def report_page(
+    report_id: str,
+    url: str,
+    made: str,
+    seconds: float,
+    pages: Sequence[str],
+    issues: Sequence[IssueView],
+    pictures: Sequence[str],
+    checklist: Sequence[str],
+    summary: str,
+    notes: Sequence[str],
+    error: str = "",
+) -> Safe:
+    if error:
+        return join([el("p", el("strong", url)), note(error, "warn"), el("p", link("Check another site", "/"))])
+    count = {name: sum(1 for issue in issues if issue.severity == name) for name in ("critical", "high", "medium", "low")}
+    serious = count["critical"] + count["high"]
+    stats = el(
+        "div",
+        _stat(len(pages), "pages checked"),
+        _stat(serious, "serious problems", "bad" if serious else "good"),
+        _stat(count["medium"], "medium problems", "warn" if count["medium"] else "good"),
+        _stat(count["low"], "small problems"),
+        class_="stats",
+    )
+    parts: list[object] = [el("p", el("strong", url), f" \u00b7 checked {made} \u00b7 {seconds:g} seconds", class_="small"), stats]
+    if summary:
+        parts += [el("h2", "Summary by the local model"), block(summary)]
+    parts.append(el("h2", f"Problems ({len(issues)})"))
+    if not issues:
+        parts.append(note("No problem was found in the checked pages."))
+    for issue in issues:
+        fix = Safe("")
+        if issue.how:
+            fix = el("div", el("p", el("b", "Why it matters: "), issue.why), el("p", el("b", "How to fix it: "), issue.how), class_="fix")
+        parts.append(
+            el(
+                "section",
+                el("h3", el("span", issue.severity, class_=f"pill {issue.severity}"), issue.title),
+                el("p", issue.message),
+                block(issue.evidence) if issue.evidence else Safe(""),
+                fix,
+                class_=f"issue {issue.severity}",
+            )
+        )
+    if pictures:
+        figures = [
+            el("figure", el("img", src=f"/r/{report_id}/{device}.png", alt=f"The start page at {device} size"), el("figcaption", device))
+            for device in pictures
+        ]
+        parts += [el("h2", "Pictures"), el("div", *figures, class_="shots")]
+    if checklist:
+        parts += [el("h2", "Words that were looked for"), el("p", ", ".join(checklist))]
+    parts += [el("h2", "Checked pages"), block("\n".join(pages) or "none")]
+    if notes:
+        parts += [el("h2", "Not checked, and why"), el("ul", *[el("li", item) for item in notes])]
+    parts.append(
+        el("p", link("Download this report", f"/r/{report_id}/report.html"), link("Check another site", "/"), class_="actions")
+    )
+    return join(parts)
+
+
 def runs_page(projects: Sequence[ProjectRuns]) -> Safe:
     if not projects:
         return note('No project is registered. Use "qa project add" on the machine of the tool.')
@@ -533,6 +716,42 @@ main.solo { background: var(--white); border: 1px solid var(--line); border-radi
   max-width: 26rem; box-shadow: 0 10px 30px rgba(15, 58, 85, .08); }
 main.solo .brand { padding: 0; margin-bottom: 1.2rem; }
 main.solo h1 { margin-bottom: 1rem; }
+main.solo.wide { max-width: 64rem; padding: 2rem 2.4rem; }
+.solo-head { display: flex; justify-content: space-between; align-items: center; gap: 1rem; flex-wrap: wrap; margin-bottom: 1.2rem; }
+.solo-head .brand { margin: 0; }
+nav.visitor { display: flex; gap: 1.2rem; font-weight: 550; }
+.lead { font-size: 1.08rem; color: var(--soft); margin: 0 0 1.4rem; max-width: 46rem; }
+form.check { display: grid; gap: .2rem; background: var(--ice); border: 1px solid var(--line); border-radius: 16px; padding: 1.2rem 1.4rem; }
+form.check .devices { display: flex; gap: 1.2rem; flex-wrap: wrap; }
+form.check .devices label { display: flex; gap: .4rem; align-items: center; margin: .2rem 0; color: var(--ink); }
+textarea { font: inherit; padding: .6rem .8rem; width: 100%; min-height: 4.5rem; border: 1px solid var(--line); border-radius: 10px;
+  background: var(--white); color: var(--ink); resize: vertical; }
+main.solo form.check button, main form.check button { width: auto; justify-self: start; padding: .7rem 1.6rem; margin-top: 1rem; }
+.facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr)); gap: 1rem; margin: 1.6rem 0 0; }
+.facts section { background: var(--white); border: 1px solid var(--line); border-radius: 14px; padding: 1rem 1.2rem; }
+.facts ul { margin: .4rem 0 0; padding-left: 1.1rem; color: var(--soft); }
+.facts li { margin: .25rem 0; }
+section.issue { border: 1px solid var(--line); border-left: 5px solid var(--blue); border-radius: 12px; padding: .9rem 1.1rem;
+  margin: .8rem 0; background: var(--white); }
+section.issue.critical, section.issue.high { border-left-color: var(--bad); }
+section.issue.medium { border-left-color: var(--warn); }
+section.issue h3 { text-transform: none; letter-spacing: 0; font-size: 1rem; color: var(--ink); margin: 0 0 .3rem;
+  display: flex; gap: .6rem; align-items: center; flex-wrap: wrap; }
+section.issue p { margin: .3rem 0; }
+.fix { background: var(--ice); border-radius: 10px; padding: .6rem .9rem; margin-top: .6rem; }
+.fix b { color: var(--blue-dark); }
+.pill.critical, .pill.high { background: #fde9e8; color: var(--bad); }
+.pill.medium { background: #fdf1dc; color: var(--warn); }
+.pill.low, .pill.info, .pill.unknown { background: var(--ice-2); color: var(--blue-dark); }
+.shots { display: flex; gap: 1rem; flex-wrap: wrap; align-items: flex-start; }
+.shots figure { margin: 0; background: var(--ice); border: 1px solid var(--line); border-radius: 12px; padding: .5rem; }
+.shots img { display: block; max-height: 22rem; max-width: 100%; border-radius: 8px; }
+.shots figcaption { color: var(--soft); font-size: .85rem; text-align: center; margin-top: .3rem; }
+.waiting { text-align: center; padding: 2rem 0; color: var(--soft); }
+svg.spin { width: 3rem; height: 3rem; }
+.spin-arc { fill: none; stroke: var(--blue); stroke-width: 5; stroke-linecap: round; transform-origin: 25px 25px; animation: turn 1s linear infinite; }
+@keyframes turn { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .spin-arc { animation: none; } }
 
 /* cards and numbers */
 .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr)); gap: 1rem; margin-bottom: 1.4rem; }

@@ -111,6 +111,7 @@ class ScopeClient:
         self._clock = clock
         self._pinned: dict[int, str] = {}  # target (by position) -> the checked address
         self._proven: set[int] = set()
+        self._read_only: set[int] = set()  # targets that may only get GET and HEAD
         self._last_start: float | None = None
         self.requests_sent = 0
 
@@ -171,6 +172,15 @@ class ScopeClient:
             )
         self._proven.add(index)
 
+    def read_only_without_proof(self, target: Target) -> None:
+        """Allow requests to a site that is not yours, for the visitor check of qa.publiccheck.
+
+        That check only reads (GET), asks few pages, and has its own strict
+        address check. Every other part of the tool needs the proof file.
+        """
+        self._proven.add(self._index(target))
+        self._read_only.add(self._index(target))
+
     # ------------------------------------------------------------- request
 
     def request(
@@ -187,6 +197,8 @@ class ScopeClient:
         index = self._index(target)
         if not target.is_local and index not in self._proven:
             raise ScopeError(f"The target {target.origin} has not shown its proof file yet. No request was sent.")
+        if index in self._read_only and method not in ("GET", "HEAD"):
+            raise ScopeError("This site is not yours, so it only gets requests that read.")
         return self._send(target, method, path, query, headers or {}, body)
 
     def _send(

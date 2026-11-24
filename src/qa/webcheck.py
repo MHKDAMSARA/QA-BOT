@@ -24,12 +24,13 @@ Rules:
 from __future__ import annotations
 
 import urllib.parse
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
 
+from qa import browsercheck
 from qa.apiapp import AppError, TestApp
 from qa.apiclient import ApiResponse, ScopeClient
 from qa.fingerprint import api_finding_fingerprint
@@ -58,6 +59,8 @@ class WebStage:
     not_tested: list[NotTested] = field(default_factory=list)
     incomplete: bool = False  # True: older website findings must stay known
     detail: dict[str, Any] = field(default_factory=dict)
+    pages: list[str] = field(default_factory=list)  # the paths of the HTML pages that loaded
+    pictures: list[tuple[str, Path]] = field(default_factory=list)  # (screen size, picture file)
 
 
 class _Skip(Exception):
@@ -105,7 +108,13 @@ def _is_html(answer: ApiResponse) -> bool:
     return "html" in answer.headers.get("content-type", "").lower()
 
 
-def _crawl(config: WebConfig, client: ScopeClient, target: Target, stage: WebStage) -> None:
+def _crawl(
+    config: WebConfig,
+    client: ScopeClient,
+    target: Target,
+    stage: WebStage,
+    allowed: Callable[[str], bool] | None = None,
+) -> None:
     queue = [path for path in config.pages if path.startswith("/")] or ["/"]
     linked_from: dict[str, str] = {}
     seen: set[str] = set()
@@ -121,6 +130,8 @@ def _crawl(config: WebConfig, client: ScopeClient, target: Target, stage: WebSta
         if path in seen:
             continue
         seen.add(path)
+        if allowed is not None and not allowed(path):
+            continue  # robots.txt of the site asks not to read this page
         try:
             answer = client.request(target, "GET", path)
         except LimitReached as err:
@@ -153,6 +164,7 @@ def _crawl(config: WebConfig, client: ScopeClient, target: Target, stage: WebSta
             add(_finding("slow", path, "", Severity.LOW, message, answer, False))
         if not _is_html(answer):
             continue
+        stage.pages.append(path)
         sent = answer.headers
         missing = [(name, words) for name, words in HEADERS.items() if name not in sent]
         if "x-frame-options" not in sent and "frame-ancestors" not in sent.get("content-security-policy", ""):
@@ -191,6 +203,59 @@ def _crawl(config: WebConfig, client: ScopeClient, target: Target, stage: WebSta
         )
 
 
+# Files that must never be public. (path, a text that the real file has, what it is)
+PRIVATE_FILES = (
+    ("/.env", "=", "a file with settings and often passwords (.env)"),
+    ("/.git/config", "[core]", "the settings of the git repository (.git/config)"),
+    ("/.git/HEAD", "ref:", "the git repository of the site (.git/HEAD)"),
+)
+
+
+def private_files(client: ScopeClient, target: Target) -> list[Finding]:
+    """Ask for files that must not be public. Only for your own site (the scope file).
+
+    A site that answers every address with its start page is not counted:
+    the file must look like the real file, and not like a web page. The
+    content of a found file is never kept.
+    """
+    found: list[Finding] = []
+    for path, mark, what in PRIVATE_FILES:
+        answer = client.request(target, "GET", path)
+        body = answer.text[:2000]
+        if answer.status == 200 and mark in body and "<html" not in body.lower() and "<!doctype" not in body.lower():
+            message = f"The file {path} can be downloaded by anyone. It is {what}. Its content is not kept in this report."
+            found.append(_finding("public-file", path, "", Severity.CRITICAL, message, answer, True))
+    return found
+
+
+def _extras(config: WebConfig, client: ScopeClient, target: Target, address: str, out_dir: Path, stage: WebStage) -> None:
+    """What only your own site gets: private files, the browser, and the words that must be there."""
+    if config.private_files:
+        stage.findings += private_files(client, target)
+    if not config.browser:
+        return
+    pages = stage.pages[: config.browser_pages]
+    if not pages:
+        return
+    result = browsercheck.check_pages(
+        target.origin + target.prefix,
+        target.host,
+        target.port,
+        address,
+        pages,
+        config.devices,
+        out_dir / "web-pictures",
+        https=target.scheme == "https",
+        local=target.is_local,
+    )
+    stage.findings += result.findings
+    stage.not_tested += result.not_tested
+    stage.pictures += result.pictures
+    if result.texts:
+        stage.findings += browsercheck.missing_texts(config.expect, result.texts)
+    stage.detail.update(browser_pages=result.pages, pictures=len(result.pictures))
+
+
 def run_web_stage(
     config: WebConfig, scope_path: Path, work_dir: Path, out_dir: Path, sandbox: SandboxLevel, environ: Mapping[str, str]
 ) -> WebStage:
@@ -212,10 +277,12 @@ def run_web_stage(
                 with TestApp(config.start, work_dir, out_dir / APP_LOG, environ) as app:
                     app.wait_until_listening(address, target.port, config.start_timeout_s)
                     _crawl(config, client, target, stage)
+                    _extras(config, client, target, address, out_dir, stage)
             except AppError as err:
                 raise _Skip(f"{err} Its output is in the file {APP_LOG} of this run.") from None
         else:
             _crawl(config, client, target, stage)
+            _extras(config, client, target, address, out_dir, stage)
     except (_Skip, ScopeError) as skip:  # ScopeError: the limit was reached in the middle of a page
         stage.incomplete = True
         stage.not_tested.append(NotTested(area=AREA, reason=str(skip)))

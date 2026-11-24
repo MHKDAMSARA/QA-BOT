@@ -536,6 +536,13 @@ def hub_serve(
         list[str] | None,
         typer.Option("--name", help="The name of this machine in your private network, if you reach the hub through it."),
     ] = None,
+    public: Annotated[
+        bool, typer.Option("--public", help="Visitors without a login may use the check of a website (and only that).")
+    ] = False,
+    behind_proxy: Annotated[
+        bool, typer.Option("--behind-proxy", help="The hub runs behind a web server (for example Caddy) on this machine.")
+    ] = False,
+    model: Annotated[str, typer.Option("--model", help="A local model for the summary of a website check, for example qwen2.5:1.5b.")] = "",
 ) -> None:
     """Start the hub. It listens on this machine only. Stop it with Ctrl+C."""
     paths = default_paths()
@@ -543,7 +550,7 @@ def hub_serve(
         _stop('There is no login token yet. Use "qa hub token" first.')
     typer.echo(f"The hub listens on http://127.0.0.1:{port} (this machine only). Stop it with Ctrl+C.")
     try:
-        hub.serve(paths, port, name or [])
+        hub.serve(paths, port, name or [], public=public, trust_proxy=behind_proxy, model=model)
     except OSError:
         _stop(f"The hub cannot use port {port}. Another program may use it.")
 

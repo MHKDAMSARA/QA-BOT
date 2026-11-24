@@ -22,10 +22,13 @@ Safety rules of the hub:
 
 from __future__ import annotations
 
+import base64
+import re
 import sqlite3
 import sys
 import threading
 import time
+from datetime import UTC, datetime
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from http.cookies import CookieError, SimpleCookie
@@ -38,6 +41,7 @@ from qa import chat, hubpages, recipes, review, runqueue
 from qa import scope as scopes
 from qa.checkout import CheckoutError, commit_id
 from qa.config import ConfigError, load_config
+from qa.fixes import fix_for
 from qa.doctor import collect, render_text
 from qa.hubauth import (
     COOKIE,
@@ -56,6 +60,7 @@ from qa.index import index_file
 from qa.llm import LlmClient, LlmError
 from qa.models import FindingKind, JobStatus, ProofLevel, QaConfig, ReviewChoice
 from qa.paths import QaPaths
+from qa.publiccheck import PublicChecker, PublicError, PublicReport
 from qa.report import render_markdown
 from qa.safe_text import one_line
 from qa.store import Store, StoreError
@@ -93,6 +98,7 @@ class Request:
     query: dict[str, str]
     headers: dict[str, str]  # names in small letters
     form: dict[str, str] = field(default_factory=dict)
+    client: str = ""  # the address of the visitor, for the limits of the visitor check
 
 
 @dataclass
@@ -123,8 +129,16 @@ class Hub:
         sleep: Callable[[float], None] = time.sleep,
         clock: Callable[[], float] = time.monotonic,
         start_worker: Callable[[], None] | None = None,
+        public: bool = False,
+        trust_proxy: bool = False,
+        model: str = "",
+        checker: PublicChecker | None = None,
     ) -> None:
         self.paths = paths
+        # public: a visitor without a login may use the check of a website (and only that).
+        self.public = public
+        self.trust_proxy = trust_proxy  # the hub runs behind a web server on this machine
+        self.checker = checker or PublicChecker(paths.home / "public", model=model, llm_log=paths.llm_log)
         self._start_worker = start_worker if start_worker is not None else self._worker_thread
         self._working = threading.Event()
         self.port = port
@@ -155,6 +169,9 @@ class Hub:
             return _plain(500, str(err))
         if request.method == "POST" and not self._from_own_page(request):
             return _plain(403, "This request did not come from a page of the hub.")
+        visitor = self._visitor(request, session)
+        if visitor is not None:
+            return visitor
         if request.path == "/login":
             return self._login(request, session)
         if session is None:
@@ -165,6 +182,98 @@ class Hub:
                 return _plain(403, "This form is too old. Open the page again.")
             return self._post(request, session, session_id)
         return self._get(request, session)
+
+    # ------------------------------------------------------ website check
+
+    def _any_page(self, title: str, body: Safe, session: Session | None, status: int = 200, refresh: int = 0) -> Response:
+        """A page in the frame of a logged-in device, or in the frame for a visitor."""
+        if session is not None:
+            stopped = runqueue.is_stopped(self.paths)
+            page = hubpages.page(title, body, csrf=session.csrf, active="/new", stopped=stopped, refresh=refresh)
+        else:
+            page = hubpages.page(title, body, wide=True, refresh=refresh, visitor_links=self.public)
+        return Response(status, page)
+
+    def _visitor(self, request: Request, session: Session | None) -> Response | None:
+        """The pages of the website check. None: the request is for another page."""
+        path, method = request.path, request.method
+        csrf = session.csrf if session is not None else ""
+        if method != "POST" and ((path == "/" and self.public) or (path == "/new" and session is not None)):
+            return self._any_page("Check a website", hubpages.landing_page(csrf=csrf), session)
+        if path == "/check" and method == "POST":
+            # Your own check (a logged-in device with the secret of its session) may also take
+            # an address on this machine. A visitor gets the strict check.
+            own = session is not None and same(request.form.get("csrf", ""), session.csrf)
+            if not own and not self.public:
+                return _plain(403, "Log in first.")
+            devices = [name for name in ("desktop", "tablet", "phone") if request.form.get(f"device-{name}") == "on"]
+            try:
+                report_id = self.checker.start(
+                    request.form.get("url", ""),
+                    devices,
+                    request.form.get("purpose", ""),
+                    request.form.get("words", ""),
+                    request.client or "unknown",
+                    strict=not own,
+                )
+            except PublicError as err:
+                return self._any_page("Check a website", hubpages.landing_page(str(err), csrf if own else ""), session, 400)
+            return _redirect(f"/r/{report_id}")
+        if path.startswith("/r/") and method != "POST":
+            if session is None and not self.public:
+                return _redirect("/login")
+            return self._report(path, session)
+        return None
+
+    def _report(self, path: str, session: Session | None) -> Response:
+        parts = path.split("/")
+        report = self.checker.get(parts[2]) if len(parts) in (3, 4) else None
+        if report is None:
+            return self._any_page("Not found", hubpages.note("There is no such report, or it is older than a day.", "warn"), session, 404)
+        if len(parts) == 4:
+            if parts[3] == "report.html" and report.state in ("done", "failed"):
+                return self._download(report)
+            device = parts[3].removesuffix(".png")
+            image = self.checker.picture(report.id, device) if parts[3].endswith(".png") else None
+            if image is None:
+                return _plain(404, "There is no such picture.")
+            return Response(200, image, "image/png")
+        if report.state in ("waiting", "working"):
+            return self._any_page("Checking", hubpages.waiting_page(report.state, report.url), session, refresh=3)
+        return self._any_page("Audit report", self._report_body(report), session)
+
+    @staticmethod
+    def _report_body(report: PublicReport) -> Safe:
+        issues = []
+        for finding in report.findings:
+            fix = fix_for(finding)
+            issues.append(
+                hubpages.IssueView(
+                    severity=finding.severity.value,
+                    title=fix.title if fix is not None else finding.rule_id,
+                    message=finding.message,
+                    evidence=finding.snippet or "",
+                    why=fix.why if fix is not None else "",
+                    how=fix.how if fix is not None else "",
+                )
+            )
+        made = datetime.fromtimestamp(report.made_at, tz=UTC).strftime("%Y-%m-%d %H:%M UTC")
+        return hubpages.report_page(
+            report.id, report.url, made, report.seconds, report.pages, issues, report.pictures,
+            report.checklist, report.summary, report.notes, report.error,
+        )  # fmt: skip
+
+    def _download(self, report: PublicReport) -> Response:
+        """The report as one HTML file, with its style and its pictures inside."""
+        html = hubpages.page("Audit report", self._report_body(report), wide=True).decode("utf-8")
+        html = re.sub(r'<link rel="stylesheet"[^>]*>', lambda _m: f"<style>{hubpages.CSS}</style>", html, count=1)
+        for device in report.pictures:
+            image = self.checker.picture(report.id, device)
+            if image is not None:
+                data = "data:image/png;base64," + base64.b64encode(image).decode("ascii")
+                html = html.replace(f'src="/r/{report.id}/{device}.png"', f'src="{data}"')
+        headers = {"Content-Disposition": 'attachment; filename="qa-audit-report.html"'}
+        return Response(200, html.encode("utf-8"), headers=headers)
 
     def _session(self, request: Request) -> tuple[str, Session | None]:
         cookie: SimpleCookie = SimpleCookie()
@@ -603,6 +712,10 @@ def _handler(hub: Hub) -> type[BaseHTTPRequestHandler]:
             except ValueError:
                 query = {}
             headers = {name.lower(): value for name, value in self.headers.items()}
+            client = str(self.client_address[0])
+            if hub.trust_proxy and client in ("127.0.0.1", "::1"):
+                # Behind the web server of this machine, the visitor is the last address it adds.
+                client = headers.get("x-forwarded-for", "").split(",")[-1].strip() or client
             form: dict[str, str] | None = {}
             if self.command == "POST":
                 form = self._form()
@@ -610,7 +723,7 @@ def _handler(hub: Hub) -> type[BaseHTTPRequestHandler]:
                 response = _plain(400, "This request cannot be read.")
             else:
                 try:
-                    response = hub.respond(Request(self.command, parts.path, query, headers, form))
+                    response = hub.respond(Request(self.command, parts.path, query, headers, form, client))
                 except Exception as exc:  # noqa: BLE001 - one broken page must not stop the hub
                     # Only the class name: the text of an unknown error could hold a secret.
                     print(f"qa hub: a request failed ({type(exc).__name__})", file=sys.stderr)
@@ -639,9 +752,17 @@ def make_server(hub: Hub) -> ThreadingHTTPServer:
     return server
 
 
-def serve(paths: QaPaths, port: int = DEFAULT_PORT, names: list[str] | None = None) -> None:
+def serve(
+    paths: QaPaths,
+    port: int = DEFAULT_PORT,
+    names: list[str] | None = None,
+    *,
+    public: bool = False,
+    trust_proxy: bool = False,
+    model: str = "",
+) -> None:
     """Run the hub until it is stopped with Ctrl+C."""
-    hub = Hub(paths, port, names)
+    hub = Hub(paths, port, names, public=public, trust_proxy=trust_proxy, model=model)
     server = make_server(hub)
     try:
         server.serve_forever()
