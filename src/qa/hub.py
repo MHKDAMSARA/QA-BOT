@@ -13,15 +13,18 @@ Safety rules of the hub:
 * Every text from tests, scanners, the API and the model is shown as
   plain text (see qa.hubpages). The pages have no script.
 * The hub shows the scope file. It cannot change it.
-* The hub starts no run and no command by itself. It reads the store,
-  stores your review decisions, asks the fixed questions, and turns the
-  stop switch.
+* The hub can start one thing: the button "Run all checks now" puts a run
+  of a registered project into the queue and lets the worker run it.
+  It runs what qa.toml of that project says, nothing that a request
+  names. Besides that it reads the store, stores your review decisions,
+  asks the fixed questions, and turns the stop switch.
 """
 
 from __future__ import annotations
 
 import sqlite3
 import sys
+import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -33,6 +36,7 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 from qa import backup as backups
 from qa import chat, hubpages, recipes, review, runqueue
 from qa import scope as scopes
+from qa.checkout import CheckoutError, commit_id
 from qa.config import ConfigError, load_config
 from qa.doctor import collect, render_text
 from qa.hubauth import (
@@ -118,8 +122,11 @@ class Hub:
         *,
         sleep: Callable[[float], None] = time.sleep,
         clock: Callable[[], float] = time.monotonic,
+        start_worker: Callable[[], None] | None = None,
     ) -> None:
         self.paths = paths
+        self._start_worker = start_worker if start_worker is not None else self._worker_thread
+        self._working = threading.Event()
         self.port = port
         self.names = [name.strip().lower() for name in (names or []) if name.strip()]
         self.hosts = allowed_hosts(port, self.names)
@@ -238,7 +245,8 @@ class Hub:
         if path == "/":
             return _redirect("/dashboard")
         if path == "/dashboard":
-            return self._page("Dashboard", self._dashboard(), session, "/dashboard")
+            body = self._dashboard(session.csrf, one_line(request.query.get("done", ""), 300))
+            return self._page("Dashboard", body, session, "/dashboard")
         if path == "/runs":
             return self._page("Runs", self._runs(), session, "/runs")
         if path.startswith("/runs/") and path[6:].isdigit() and len(path) < 20:
@@ -260,6 +268,8 @@ class Hub:
             return response
         if path == "/review/decide":
             return self._decide(request.form)
+        if path == "/run":
+            return self._run_now(request.form)
         if path == "/ask":
             return self._ask(request.form, session)
         if path in ("/status/stop", "/status/resume"):
@@ -272,7 +282,55 @@ class Hub:
 
     # ----------------------------------------------------------- dashboard
 
-    def _dashboard(self) -> Safe:
+    def _worker_thread(self) -> None:
+        """Run what waits in the queue, in the background. Only one such thread works at a time."""
+        if self._working.is_set():
+            return
+
+        def work() -> None:
+            try:
+                for _ in range(120):  # another worker can be busy: wait for it, at most ten minutes
+                    if not runqueue.work_once(self.paths).busy:
+                        break
+                    time.sleep(5)
+            except Exception as exc:  # noqa: BLE001 - a broken run must not stop the hub
+                print(f"qa hub: the worker failed ({type(exc).__name__})", file=sys.stderr)
+            finally:
+                self._working.clear()
+
+        self._working.set()
+        threading.Thread(target=work, daemon=True).start()
+
+    def _run_now(self, form: dict[str, str]) -> Response:
+        """The button "Run all checks now": put a run of the newest commit into the queue."""
+        picked = self._pick(form.get("project", ""))
+        if picked is None or not form.get("project"):
+            return _plain(400, "This project is not known.")
+        name, folder, _config = picked
+        if runqueue.is_stopped(self.paths):
+            return _redirect("/dashboard", done="Runs are stopped. Turn them on again on the Status page.")
+        try:
+            added = runqueue.add_run(self.paths, folder, commit_id(folder, "HEAD"))
+        except (runqueue.QueueError, CheckoutError, StoreError, sqlite3.Error) as err:
+            return _redirect("/dashboard", done=str(err))
+        self._start_worker()
+        text = f"A run of {name} was started." if added else f"A run of {name} already waits."
+        return _redirect("/dashboard", done=text + " Open this page again in a minute.")
+
+    @staticmethod
+    def _checks(config: QaConfig) -> list[tuple[str, bool, str]]:
+        """What qa.toml turns on for a project, for the dashboard."""
+        return [
+            ("Tests", True, "your own tests, with coverage and a second try for a failing test"),
+            ("Code scanners", bool(config.scanners.enabled), "security scanners for code, dependencies and secrets"),
+            ("API", config.api.enabled, "requests to a test copy of your API"),
+            ("Website", config.web.enabled, "pages, links, safety headers and cookies of your site"),
+            ("Gaps in the tests", config.mutation.enabled, "small changes that a test must notice"),
+            ("Local model", config.llm.enabled, "summaries and ideas, on this machine only"),
+            ("Android app", False, "not built yet: it needs an Android emulator on this machine"),
+        ]
+
+    def _dashboard(self, csrf: str = "", message: str = "") -> Safe:
         """One card per project, with the numbers of its newest run. Every number comes from the store."""
         cards: list[hubpages.ProjectCard] = []
         listed = self._projects()
@@ -316,11 +374,12 @@ class Hub:
                         gaps=sum(1 for f in seen if f.kind is FindingKind.MUTANT),
                         not_tested=len(report.not_tested),
                         kinds=sorted((kind.replace("_", " "), number) for kind, number in counts.by_kind.items()),
+                        checks=self._checks(config),
                     )
                 )
         except (StoreError, sqlite3.Error, review.ReviewError):
             return hubpages.note("The store cannot be read.", "warn")
-        return hubpages.dashboard_page(cards, runqueue.is_stopped(self.paths))
+        return hubpages.dashboard_page(cards, runqueue.is_stopped(self.paths), csrf, self._working.is_set(), message)
 
     # ---------------------------------------------------------------- runs
 

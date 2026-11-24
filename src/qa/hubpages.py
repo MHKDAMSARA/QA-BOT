@@ -82,7 +82,7 @@ def page(title: str, body: Safe, *, csrf: str = "", active: str = "", stopped: b
     if csrf:
         tabs = [el("a", name, href=path, class_="tab on" if path == active else "tab") for name, path in TABS]
         logout = form("/logout", csrf, el("button", "Log out", type="submit", class_="quiet"), class_="inline")
-        parts.append(el("nav", *tabs, logout))
+        parts.append(el("nav", el("span", "QA hub", class_="brand"), *tabs, logout))
     if stopped:
         parts.append(el("p", "Stopped by you: no new run is started. Turn it on again on the Status page.", class_="warn"))
     parts.append(el("main", el("h1", title), body))
@@ -158,16 +158,37 @@ class ProjectCard:
     gaps: int = 0  # gaps in the tests
     not_tested: int = 0
     kinds: list[tuple[str, int]] = field(default_factory=list)
+    # What is checked for this project: (name, is it on, a few words).
+    checks: list[tuple[str, bool, str]] = field(default_factory=list)
 
 
 def _tile(number: object, label: str, kind: str = "") -> Safe:
     return el("div", el("b", str(number)), el("span", label), class_=f"tile {kind}".strip())
 
 
-def dashboard_page(cards: Sequence[ProjectCard], stopped: bool) -> Safe:
+def _checks(card: ProjectCard) -> Safe:
+    rows = [
+        el("li", el("span", "ON" if on else "OFF", class_="pill good" if on else "pill off"), " ", el("strong", name), " ", words)
+        for name, on, words in card.checks
+    ]
+    return el("ul", *rows, class_="checks")
+
+
+def dashboard_page(cards: Sequence[ProjectCard], stopped: bool, csrf: str = "", working: bool = False, message: str = "") -> Safe:
     if not cards:
         return note('No project yet. On the machine of the tool, use "qa auto" in a project folder.')
-    parts: list[object] = []
+    ready = [card for card in cards if not card.problem]
+    top = el(
+        "div",
+        _tile(len(cards), "projects"),
+        _tile(sum(1 for card in ready if card.green), "with all tests green", "good"),
+        _tile(sum(card.bugs for card in ready), "bugs with proof", "bad" if any(card.bugs for card in ready) else "good"),
+        _tile(sum(card.waiting for card in ready), "items wait for you", "warn" if any(card.waiting for card in ready) else "good"),
+        class_="tiles hero",
+    )
+    parts: list[object] = [note(message), top]
+    if working:
+        parts.append(note("A run is working now. Open this page again in a minute to see the result."))
     for card in cards:
         if card.problem:
             parts.append(el("section", el("h2", card.name), note(card.problem, "warn"), class_="card"))
@@ -185,13 +206,25 @@ def dashboard_page(cards: Sequence[ProjectCard], stopped: bool) -> Safe:
             class_="tiles",
         )
         kinds = ", ".join(f"{number} {name}" for name, number in card.kinds) or "none"
+        bars = el(
+            "p",
+            el("label", "Tests that pass ", el("meter", min="0", max=str(max(card.tests_total, 1)), value=str(card.tests_passed))),
+            class_="bars",
+        )
+        run_now = form(
+            "/run", csrf, hidden("project", card.name), el("button", "Run all checks now", type="submit"), class_="inline run"
+        ) if csrf and not stopped else Safe("")
         parts.append(
             el(
                 "section",
                 el("h2", card.name, " ", state),
                 el("p", f"Run {card.run_id}, commit {card.commit}, started {card.started}.", class_="small"),
                 tiles,
+                bars,
                 el("p", f"Findings by kind: {kinds}.", class_="small"),
+                el("h3", "What is checked"),
+                _checks(card),
+                run_now,
                 el(
                     "p",
                     link("Full report", f"/runs/{card.run_id}"),
@@ -423,6 +456,15 @@ div.tile.warn b { color: var(--warn); }
 span.pill { display: inline-block; padding: .15em .7em; border-radius: 999px; font-size: .85em; font-weight: 600; }
 span.pill.good { background: #e7f6ef; color: var(--good); }
 span.pill.bad { background: #fdecec; color: var(--bad); }
+span.pill.off { background: #eef2f4; color: var(--soft); }
+span.brand { font-weight: 700; color: var(--blue-dark); margin-right: .8em; letter-spacing: .02em; }
+div.tiles.hero div.tile { background: var(--white); border: 1px solid var(--line); }
+ul.checks { list-style: none; padding: 0; margin: .3em 0; }
+ul.checks li { padding: .25em 0; color: var(--soft); }
+ul.checks strong { color: var(--ink); font-weight: 600; }
+meter { width: 100%; height: 1em; }
+form.run { margin: .6em 0 0; }
+section.card { box-shadow: 0 2px 10px rgba(43, 140, 196, .08); }
 """
 
 MANIFEST = """\

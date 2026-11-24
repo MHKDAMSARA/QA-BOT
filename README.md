@@ -592,7 +592,10 @@ these tabs:
 
 - **Dashboard**: one card per project with the numbers of its newest
   run: tests passed, coverage, bugs with proof, gaps in the tests, items
-  that wait for you, and areas that were not tested.
+  that wait for you, and areas that were not tested. Each card lists
+  what is checked for that project (ON or OFF), and has the button "Run
+  all checks now". The button starts a run of the newest commit, with
+  the checks that the `qa.toml` of the project turns on.
 - **Runs**: the last runs of every registered project, and each report.
 - **Review**: the review list, with buttons for accept, later and
   reject.
@@ -638,9 +641,9 @@ Never put the hub on the open internet.
 - An action (a review decision, the stop button) only works from a page
   of the hub itself, and each form carries a secret value of its
   session. A request under a wrong host name is refused.
-- The hub shows the scope file but cannot change it. It starts no run
-  and no command. It reads the store, stores your review decisions,
-  asks the questions and turns the stop switch.
+- The hub shows the scope file but cannot change it. The run button can
+  only start a run of a project that you registered, with the settings
+  of its `qa.toml`. A request cannot name a command or a folder.
 
 **Stop everything.** The button on the Status page, or `qa stop`, turns
 the stop switch on: the worker starts no run from the queue and none at

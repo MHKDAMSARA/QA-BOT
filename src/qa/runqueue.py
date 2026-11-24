@@ -356,6 +356,18 @@ def _add_job(store: Store, project: Path, commit: str, trigger: str) -> bool:
     return True
 
 
+def add_run(paths: QaPaths, project_dir: Path, commit: str, trigger: str = "manual") -> bool:
+    """Put one run of a registered project into the queue. False: the same run already waits."""
+    project = _registered_folder(paths, str(project_dir))
+    if project is None:
+        raise QueueError('This project is not registered. Use "qa project add" first.')
+    if not is_commit_id(commit):
+        raise QueueError("A run needs a full commit ID.")
+    paths.ensure()
+    with Store.open(paths.store) as store:
+        return _add_job(store, project, commit, trigger)
+
+
 def _refuse(store: Store, path: Path, reason: str, report: WorkReport) -> None:
     name = path.name if _NOTE_NAME.fullmatch(path.name) else "(a file with an unusual name)"
     report.notes_refused.append(f"{name}: {reason}")

@@ -280,6 +280,27 @@ def test_the_dashboard_shows_the_numbers_of_the_newest_run(world: World) -> None
     assert world.browser(logged_in=False).get("/dashboard")[0] == 303
 
 
+def test_the_run_button_puts_a_run_into_the_queue(world: World) -> None:
+    started: list[int] = []
+    world.hub._start_worker = lambda: started.append(1)  # the test starts no real run
+    browser = world.browser()
+    text = browser.get("/dashboard")[2]
+    assert 'action="/run"' in text and "What is checked" in text and "Android app" in text
+    token = browser.csrf("/dashboard")
+    status, headers, _text = browser.post("/run", {"csrf": token, "project": "demo"})
+    assert status == 303 and "A+run+of+demo+was+started." in headers["location"] and started == [1]
+    with Store.open(world.paths.store) as store:
+        (job,) = store.jobs_with_status("queued")  # type: ignore[arg-type]
+    assert runqueue.job_facts(job)[0] == str(world.project) and runqueue.job_facts(job)[2] == "manual"
+    assert "already+waits" in browser.post("/run", {"csrf": token, "project": "demo"})[1]["location"]
+    # Only a registered project, only with the secret of the session, and not while runs are stopped.
+    assert browser.post("/run", {"csrf": token, "project": "secret-other-project"})[0] == 400
+    assert browser.post("/run", {"project": "demo"})[0] == 403
+    runqueue.set_stopped(world.paths, True)
+    assert "Runs+are+stopped" in browser.post("/run", {"csrf": token, "project": "demo"})[1]["location"]
+    assert 'action="/run"' not in browser.get("/dashboard")[2] and started == [1, 1]
+
+
 def test_runs_are_listed_and_a_report_is_plain_text(world: World) -> None:
     browser = world.browser()
     status, _headers, text = browser.get("/runs")
