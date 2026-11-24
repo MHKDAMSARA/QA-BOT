@@ -26,7 +26,7 @@ from qa.models import (
     Severity,
     StoredFinding,
 )
-from qa.report import PROOF_WORDS, item_name
+from qa.report import PROOF_WORDS, evidence_line, item_name
 from qa.safe_text import one_line
 from qa.store import Store
 
@@ -189,6 +189,9 @@ def describe(finding: StoredFinding) -> list[str]:
     # A secret shows only file, line and rule: its message can hold a part of the secret.
     if finding.kind is not FindingKind.SECRET and finding.message:
         lines.append(one_line(finding.message, 300))
+    # An API finding shows its evidence: the request and the start of the answer.
+    if finding.kind is FindingKind.API and finding.snippet:
+        lines.append("Evidence: " + one_line(evidence_line(finding.snippet), 500))
     return lines
 
 

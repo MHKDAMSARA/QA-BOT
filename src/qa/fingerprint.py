@@ -62,3 +62,12 @@ def test_failure_fingerprint(test_id: str, exception_type: str, top_frame: str) 
 
 def flaky_test_fingerprint(test_id: str) -> str:
     return _digest("flaky", test_id.strip())
+
+
+def api_finding_fingerprint(check: str, method: str, path: str, example: str = "") -> str:
+    """ID for a finding of the API tests: which check, which operation, which example.
+
+    ``path`` is the path as the contract writes it ("/baskets/{id}"), with
+    no real value in it. The answer and the time are not part of the ID.
+    """
+    return _digest("api", check.strip(), method.strip().upper(), path.strip(), example.strip())

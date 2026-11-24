@@ -34,7 +34,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-from qa.scope import LOCALHOST, PROOF_PATH, Scope, ScopeError, Target
+from qa.scope import LOCALHOST, PROOF_PATH, LimitReached, Scope, ScopeError, Target
 
 METHODS = ("GET", "HEAD", "OPTIONS", "POST", "PUT", "PATCH", "DELETE")
 MAX_BODY_BYTES = 1024 * 1024  # of one answer
@@ -220,7 +220,7 @@ class ScopeClient:
     def _wait_for_turn(self) -> None:
         limits = self._scope.limits
         if self.requests_sent >= limits.max_requests:
-            raise ScopeError(f"The limit of {limits.max_requests} requests for one run is reached.")
+            raise LimitReached(f"The limit of {limits.max_requests} requests for one run is reached.")
         now = self._clock()
         if self._last_start is not None:
             wait = self._last_start + 1.0 / limits.requests_per_second - now

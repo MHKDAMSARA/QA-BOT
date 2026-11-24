@@ -43,6 +43,7 @@ class FindingKind(StrEnum):
     SAST = "sast"  # static analysis of source code
     DEPENDENCY = "dependency"  # known vulnerability in a dependency
     SECRET = "secret"  # a secret (key, password) found in the code
+    API = "api"  # an answer of the test system that is wrong (API tests)
 
 
 class Severity(StrEnum):

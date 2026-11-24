@@ -44,6 +44,10 @@ class ScopeError(Exception):
     """The scope does not allow this, or the scope file is not valid. One simple sentence."""
 
 
+class LimitReached(ScopeError):
+    """The number of requests that the scope file allows for one run is used up."""
+
+
 def _ip(text: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
     try:
         return ipaddress.ip_address(text)

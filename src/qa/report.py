@@ -71,6 +71,7 @@ KIND_TITLES: dict[FindingKind, str] = {
     FindingKind.SAST: "Code scan findings",
     FindingKind.DEPENDENCY: "Dependency findings",
     FindingKind.SECRET: "Secret findings",
+    FindingKind.API: "API findings",
 }
 
 
@@ -185,10 +186,19 @@ def _finding_line(finding: StoredFinding) -> Line:
             line.append(f" line {finding.line}")
     line += [", tool ", Data(finding.tool), "."]
     # A secret shows only file, line and rule. The message of a secret scanner
-    # can hold a part of the secret, so it is not printed. Snippets are never printed.
+    # can hold a part of the secret, so it is not printed. Snippets of scanners are never printed.
     if finding.kind != FindingKind.SECRET and finding.message:
         line += [" Message: ", Data(finding.message)]
+    # The evidence of an API finding is the request and the answer. The tool
+    # wrote it itself, with test values shown by name only, so it is printed.
+    if finding.kind == FindingKind.API and finding.snippet:
+        line += [" Evidence: ", Data(evidence_line(finding.snippet))]
     return line
+
+
+def evidence_line(snippet: str) -> str:
+    """The evidence of an API finding as one line."""
+    return " | ".join(part.strip() for part in snippet.splitlines() if part.strip())
 
 
 def _coverage_text(counts: RunCounts) -> str:
