@@ -56,8 +56,9 @@ def _subprocess(args: list[str], data: bytes | None, timeout: float) -> tuple[in
 
 
 def _said(raw: bytes, limit: int = 400) -> str:
+    """What docker said, in one line. A long answer (a build) keeps its end: the error is there."""
     text = " ".join(raw.decode("utf-8", "replace").split())
-    return text if len(text) <= limit else text[: limit - 1] + "…"
+    return text if len(text) <= limit else "…" + text[-(limit - 1):]
 
 
 class Docker:
@@ -106,8 +107,8 @@ class Docker:
         code, _out, _err = self._call([self.exe, "image", "inspect", "--format", "{{.Id}}", name], None, 30)
         return code == 0
 
-    def build(self, name: str, context: Path, timeout: float = 3600) -> None:
-        self.run("build", "--tag", name, str(context), timeout=timeout)
+    def build(self, name: str, context: Path, *, target: str = "", timeout: float = 3600) -> None:
+        self.run("build", "--tag", name, *(["--target", target] if target else []), str(context), timeout=timeout)
 
     # ------------------------------------------------------------ containers
 

@@ -115,6 +115,8 @@ Desktop app**. Every test case gets a fresh Docker container (`qa/lab`) with:
 - `qa-screen`, a small helper that lists the windows, reads the words on the screen with
   Tesseract OCR, takes pictures, and clicks and types with xdotool.
 
+![A Windows program tested live in the Wine machine](docs/images/desktop-live.jpg)
+
 QA Bot reads the first screen of the app and writes the cases of every desktop app (it
 starts, fits the screen, keeps running, has a title, closes with its close button), one
 case for every safe button on the screen, and an empty-form case when there are fields.
@@ -123,13 +125,21 @@ of every step and the last lines the app wrote.
 
 ```bash
 python -m qa lab check            # is Docker there, which machines are built, can Android run
-python -m qa lab build linux      # optional: the machine is also built on first use
-python -m qa lab build windows    # the Wine machine (about 1.5 GB)
+python -m qa lab build linux      # optional: a machine is also built on first use (about 0.9 GB)
+python -m qa lab build windows    # the Wine machine (about 4.5 GB)
 ```
 
-On Windows this needs Docker Desktop with WSL 2. The test app `tests/desktop_app.py` has
-two known faults (a crash on Help, a form that takes empty fields), and
-`tests/test_lab.py` checks that exactly those two are found.
+Both machines are stages of one Dockerfile (`qa/lab/images/desktop`). Their image tags
+are made from the files, so a new version of the tool builds new machines by itself, and
+a change of the small helper builds in seconds. A build that the network stops is tried
+again.
+
+On Windows this needs Docker Desktop with WSL 2 (and the Virtual Machine Platform
+feature). Two test apps have the same two known faults, a crash on Help and a form that
+takes empty fields: `tests/desktop_app.py` (Python with Tk) and `tests/windows_app.c`
+(a Win32 program, compiled with mingw-w64 in a container). `tests/test_lab.py` runs each
+in its real machine and checks that exactly those two faults are found: on the Windows
+11 PC with Docker Desktop, 9 cases ran in about 90 seconds on Linux and in Wine.
 
 ## On a small server
 

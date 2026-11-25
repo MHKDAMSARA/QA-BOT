@@ -625,7 +625,9 @@ class StudioWeb:
             done = counts["passed"] + counts["failed"] + counts["skipped"] + counts["blocked"]
             device = run.devices[0] if run.devices else "desktop"
             frame = el("div",
-                       el("div", el("i"), el("i"), el("i"), el("span", project.url), class_="chrome"),
+                       el("div", el("i"), el("i"), el("i"), el("span", project.url if project.kind == "web" else
+                                                                 f"{project.url.removeprefix('app:')} · {TEMPLATES[project.kind].title} test machine"),
+                          class_="chrome"),
                        el("div", class_="notch"),
                        el("div", el("img", alt="The screen of the test browser", data_shot=True, hidden=True),
                           el("p", "The first picture comes with the first step.", class_="faint", data_noshot=True), class_="screen"),
@@ -645,7 +647,8 @@ class StudioWeb:
                          el("ol", class_="feed"),
                          class_="panel"),
                       class_="live-grid", data_live=f"/api/run/{run.id}/live")
-            return self._page(title, body, csrf, "/", heading(title, back=back, sub=f"On {', '.join(run.devices)} · started {when(run.started_at or run.created_at)}",
+            where = f"On {', '.join(run.devices)}" if project.kind == "web" else f"A fresh {TEMPLATES[project.kind].title} machine for each case"
+            return self._page(title, body, csrf, "/", heading(title, back=back, sub=f"{where} · started {when(run.started_at or run.created_at)}",
                                                               actions=[stop], tile="play"))
         return self._summary(run, project, counts, csrf, title, back)
 
@@ -773,6 +776,9 @@ class StudioWeb:
                 values = evidence.get(key) or []
                 if values:
                     rows.append(el("div", el("h3", names[key]), el("pre", "\n".join(str(v) for v in values))))
+            if not evidence.get("windows"):
+                rows.append(el("p", "At the end no window of the app was on the screen."
+                                    + ("" if evidence.get("log") else " The app wrote nothing."), class_="faint"))
             return el("section", el("div", el("h2", el("span", icon("window"), class_="icon-tile"), "What the test machine saw"),
                                     class_="card-head"), *rows, class_="panel")
         for key, label in names.items():

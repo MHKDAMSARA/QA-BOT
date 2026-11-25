@@ -124,7 +124,12 @@ def screen_size():
 
 
 def words():
-    picture = run(["import", "-silent", "-window", "root", "-colorspace", "Gray", "-resize", f"{SCALE * 100}%", "png:-"]).stdout
+    screen = run(["import", "-silent", "-window", "root", "png:-"]).stdout
+    # Black and white with a threshold in the middle of the darkest and the lightest
+    # grey: a grey window on a light background stays white, so dark text stays
+    # readable (the OCR's own choice turned such a window black).
+    picture = run(["convert", "png:-", "-colorspace", "Gray", "-resize", f"{SCALE * 100}%", "-normalize", "-threshold", "50%",
+                   "png:-"], data=screen).stdout
     out = run(["tesseract", "stdin", "stdout", "--psm", "11", "-l", "eng", "tsv"], data=picture, timeout=120).stdout
     found = []
     for row in out.decode("utf-8", "replace").splitlines()[1:]:

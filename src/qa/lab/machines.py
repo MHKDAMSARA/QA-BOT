@@ -7,6 +7,8 @@ Wine machine, everything else in the Linux machine).
 
 from __future__ import annotations
 
+import functools
+import hashlib
 import threading
 import time
 import uuid
@@ -21,13 +23,24 @@ IMAGES = Path(__file__).parent / "images"
 LABEL = "qa.lab=1"
 
 
+@functools.lru_cache(maxsize=None)
+def _content(folder: str) -> str:
+    """A fingerprint of the files of a machine (line ends do not count)."""
+    digest = hashlib.sha256()
+    for path in sorted((IMAGES / folder).rglob("*")):
+        if path.is_file():
+            digest.update(path.relative_to(IMAGES).as_posix().encode("utf-8") + b"\0")
+            digest.update(path.read_bytes().replace(b"\r\n", b"\n") + b"\0")
+    return digest.hexdigest()
+
+
 @dataclass(frozen=True)
 class Template:
     name: str
     title: str
-    image: str
+    repo: str  # the image name without its tag
     folder: str  # its Dockerfile, in qa/lab/images/<folder>
-    base: str = ""  # a template that must be built first
+    target: str  # the stage of the Dockerfile
     width: int = 1280
     height: int = 800
     cpus: str = "2"
@@ -35,10 +48,16 @@ class Template:
     pids: int = 512
     first_window_s: int = 40  # how long the app may take to show its first window
 
+    @property
+    def image(self) -> str:
+        """The image with a tag made from its files: a new version of the files builds a new machine."""
+        seed = f"{_content(self.folder)}:{self.target}"
+        return f"{self.repo}:{hashlib.sha256(seed.encode('utf-8')).hexdigest()[:12]}"
+
 
 TEMPLATES = {
-    "linux": Template("linux", "Linux desktop", "qa-lab/linux:1", "linux"),
-    "windows": Template("windows", "Windows programs (Wine)", "qa-lab/windows:1", "windows", base="linux", first_window_s=90),
+    "linux": Template("linux", "Linux desktop", "qa-lab/linux", "desktop", "linux"),
+    "windows": Template("windows", "Windows programs (Wine)", "qa-lab/windows", "desktop", "windows", first_window_s=90),
 }
 
 # The kinds of file each machine takes. A file of another kind is refused.
@@ -79,9 +98,13 @@ def machine_name(template: Template) -> str:
 class Lab:
     """The lab of this computer: what it can run, and building its machines."""
 
+    BUILD_TRIES = 3
+    BUILD_PAUSE_S = 20.0
+
     def __init__(self, docker: Docker | None = None, *, cache_s: float = 20.0, wait_s: float = 3.0,
-                 clock: Callable[[], float] = time.monotonic) -> None:
+                 clock: Callable[[], float] = time.monotonic, sleep: Callable[[float], None] = time.sleep) -> None:
         self.docker = docker or Docker()
+        self._sleep = sleep
         self._cache_s = cache_s
         self._wait_s = wait_s
         self._clock = clock
@@ -138,17 +161,36 @@ class Lab:
         return bool(self.check()["server"])
 
     def ensure(self, template: Template, say: Callable[[str], None] = lambda _text: None) -> None:
-        """Build the machine (and the one it is made from) when it is not built yet."""
+        """Build the machine when it is not built yet (or when its files changed)."""
         with self._build_lock:
-            for needed in ([TEMPLATES[template.base]] if template.base else []) + [template]:
-                if self.docker.has_image(needed.image):
-                    continue
-                say(f"Building the {needed.title} test machine. This happens once and can take a few minutes.")
+            if not self.docker.has_image(template.image):
+                say(f"Building the {template.title} test machine. This happens once and can take a few minutes.")
                 started = time.monotonic()
-                self.docker.build(needed.image, IMAGES / needed.folder)
-                say(f"The {needed.title} test machine is built ({time.monotonic() - started:.0f} s).")
+                for attempt in range(1, self.BUILD_TRIES + 1):
+                    try:
+                        self.docker.build(template.image, IMAGES / template.folder, target=template.target)
+                        break
+                    except LabError as err:
+                        if attempt == self.BUILD_TRIES:
+                            raise
+                        # Mostly the network (a download of a package stopped). The parts that
+                        # are built stay in the cache of Docker, so the next try goes on from there.
+                        say(f"The build stopped ({err}). Trying again ({attempt + 1} of {self.BUILD_TRIES}).")
+                        self._sleep(self.BUILD_PAUSE_S)
+                say(f"The {template.title} test machine is built ({time.monotonic() - started:.0f} s).")
+                self._drop_old(template)
             with self._lock:
                 self._checked = None
+
+    def _drop_old(self, template: Template) -> None:
+        """Remove the images of older versions of a machine (they only take disk space)."""
+        try:
+            out = self.docker.run("images", template.repo, "--format", "{{.Tag}}", timeout=30, check=False)
+            for tag in out.decode("utf-8", "replace").split():
+                if tag != "<none>" and f"{template.repo}:{tag}" != template.image:
+                    self.docker.run("rmi", f"{template.repo}:{tag}", timeout=120, check=False)
+        except LabError:
+            pass
 
     def clean(self) -> int:
         """Remove machines that a crash left behind."""

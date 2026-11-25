@@ -22,7 +22,7 @@ import pytest
 from qa import upload
 from qa.lab.docker import Docker, LabError
 from qa.lab.machines import LABEL, TEMPLATES, Lab, run_args, template_for
-from qa.lab.screen import Look, Machine, Window, Word, parse_look
+from qa.lab.screen import Look, Window, Word, parse_look
 from qa.studio.db import Studio
 from qa.studio.desktop import DesktopRunner, buttons, desktop_cases, fields
 from qa.studio.worker import Worker
@@ -69,7 +69,7 @@ def test_a_machine_has_no_network_and_hard_limits() -> None:
                  "--memory 2g", "--memory-swap 2g", "--cpus 2", f"--label {LABEL}", "--rm", "--init"):
         assert part in joined
     assert "--privileged" not in args and "-v" not in args and "--volume" not in args  # nothing of this machine is shared
-    assert args[-1] == "qa-lab/linux:1"
+    assert args[-1] == TEMPLATES["linux"].image and args[-1].startswith("qa-lab/linux:")
 
 
 def test_the_kind_of_file_chooses_the_machine() -> None:
@@ -83,7 +83,7 @@ def test_the_check_says_why_docker_cannot_be_used() -> None:
     lab = Lab(Docker(FakeDocker(server=False), exe="docker"))
     found = lab.check()
     assert not found["server"] and "daemon" in found["why"] and found["images"] == {"linux": False, "windows": False}
-    ready = Lab(Docker(FakeDocker(images={"qa-lab/linux:1"}), exe="docker")).check()
+    ready = Lab(Docker(FakeDocker(images={TEMPLATES["linux"].image}), exe="docker")).check()
     assert ready["server"]["version"] == "27.3.1" and ready["server"]["cpus"] == "8" and ready["images"]["linux"]
     assert ready["binder"] is False  # the fake kernel has no binder
 
@@ -103,13 +103,54 @@ def test_a_page_does_not_hang_while_docker_starts() -> None:
     assert lab.check()["server"]  # and a page then gets it at once
 
 
-def test_the_windows_machine_is_built_on_the_linux_machine() -> None:
-    fake = FakeDocker()
+def test_each_machine_is_a_stage_of_one_dockerfile() -> None:
+    fake = FakeDocker(images={"qa-lab/windows:old"})
     said: list[str] = []
-    Lab(Docker(fake, exe="docker")).ensure(TEMPLATES["windows"], said.append)
+    lab = Lab(Docker(fake, exe="docker"))
+    lab.ensure(TEMPLATES["windows"], said.append)
+    lab.ensure(TEMPLATES["linux"], said.append)
     builds = [call for call in fake.calls if call[0] == "build"]
-    assert [b[2] for b in builds] == ["qa-lab/linux:1", "qa-lab/windows:1"]
-    assert builds[0][-1].endswith(str(Path("images") / "linux")) and "once" in said[0]
+    assert builds == [["build", "--tag", TEMPLATES["windows"].image, "--target", "windows", builds[0][-1]],
+                      ["build", "--tag", TEMPLATES["linux"].image, "--target", "linux", builds[1][-1]]]
+    assert builds[0][-1].endswith(str(Path("images") / "desktop")) and "once" in said[0]
+    lab.ensure(TEMPLATES["linux"], said.append)
+    assert len([call for call in fake.calls if call[0] == "build"]) == 2  # built once
+
+
+def test_a_build_that_the_network_stops_is_tried_again() -> None:
+    fake = FakeDocker()
+    failures = [b"E: Failed to fetch http://deb.debian.org/... Could not resolve 'deb.debian.org'"]
+
+    def flaky(args: list[str], data: bytes | None, timeout: float) -> tuple[int, bytes, bytes]:
+        if args[1] == "build" and failures:
+            return 100, b"", failures.pop()
+        return fake(args, data, timeout)
+
+    said: list[str] = []
+    paused: list[float] = []
+    Lab(Docker(flaky, exe="docker"), sleep=paused.append).ensure(TEMPLATES["linux"], said.append)
+    assert TEMPLATES["linux"].image in fake.images and paused == [20.0]
+    assert "Could not resolve" in said[1] and "2 of 3" in said[1] and "is built" in said[2]
+
+
+def test_a_new_version_of_the_machine_files_gets_a_new_tag(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from qa.lab import machines
+
+    (tmp_path / "desktop").mkdir()
+    (tmp_path / "desktop" / "Dockerfile").write_bytes(b"FROM x\n")
+    monkeypatch.setattr(machines, "IMAGES", tmp_path)
+    machines._content.cache_clear()
+    try:
+        first = (TEMPLATES["linux"].image, TEMPLATES["windows"].image)
+        assert first[0].split(":")[1] != first[1].split(":")[1]  # two stages, two tags
+        (tmp_path / "desktop" / "Dockerfile").write_bytes(b"FROM x\r\n")  # only the line ends: the same machines
+        machines._content.cache_clear()
+        assert (TEMPLATES["linux"].image, TEMPLATES["windows"].image) == first
+        (tmp_path / "desktop" / "Dockerfile").write_bytes(b"FROM y\n")
+        machines._content.cache_clear()
+        assert TEMPLATES["linux"].image != first[0] and TEMPLATES["windows"].image != first[1]
+    finally:
+        machines._content.cache_clear()
 
 
 def test_files_go_into_the_machine_as_a_tar_stream(tmp_path: Path) -> None:
@@ -352,27 +393,57 @@ def test_the_hub_takes_an_app_file_only_from_a_logged_in_device(tmp_path: Path) 
 # ---- the real thing: Docker ------------------------------------------------------
 
 
-def _docker_lab() -> Lab | None:
-    lab = Lab()
-    found = lab.check(fresh=True)
-    if not found["server"]:
-        return None
-    if not found["images"]["linux"] and os.environ.get("QA_LAB_BUILD") != "1":
-        return None
-    return lab
+_LAB: dict[str, Any] = {}
 
 
-@pytest.mark.skipif(_docker_lab() is None, reason="needs Docker and the Linux test machine (qa lab build linux, or QA_LAB_BUILD=1)")
-def test_the_real_linux_machine_finds_the_two_faults(tmp_path: Path) -> None:
-    lab = _docker_lab()
-    assert lab is not None
-    lab.ensure(TEMPLATES["linux"], print)
-    app = tmp_path / "apps" / "1" / "contact.py"
-    app.parent.mkdir(parents=True)
-    app.write_bytes((HERE / "desktop_app.py").read_bytes())
+def _docker_lab(machine: str) -> Lab | None:
+    """The lab of this computer when Docker runs and the machine is built (or may be built)."""
+    if "check" not in _LAB:
+        lab = Lab()
+        _LAB["lab"], _LAB["check"] = lab, lab.check(fresh=True)
+    found = _LAB["check"]
+    if not found["server"] or (not found["images"][machine] and os.environ.get("QA_LAB_BUILD") != "1"):
+        return None
+    return _LAB["lab"]  # type: ignore[no-any-return]
+
+
+MINGW = """FROM debian:bookworm-slim
+RUN apt-get -o Acquire::Retries=5 update && apt-get -o Acquire::Retries=5 install --yes --no-install-recommends gcc-mingw-w64-x86-64 \\
+ && rm -rf /var/lib/apt/lists/*
+"""
+
+
+def build_windows_app(lab: Lab, folder: Path) -> Path:
+    """tests/windows_app.c as a Windows program, made with mingw-w64 in a container (cached by Docker)."""
+    docker = lab.docker
+    docker.run("build", "--tag", "qa-test/mingw:1", "-", data=MINGW.encode(), timeout=1800)
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "windows_app.c").write_bytes((HERE / "windows_app.c").read_bytes())
+    container = docker.run("create", "qa-test/mingw:1", "x86_64-w64-mingw32-gcc", "-mwindows", "-O2", "-o", "/tmp/contact.exe",
+                           "/tmp/windows_app.c").decode().strip()
+    try:
+        docker.put(container, "/tmp", {"windows_app.c": folder / "windows_app.c"})
+        docker.run("start", "--attach", container, timeout=300)
+        out = docker.run("cp", f"{container}:/tmp/contact.exe", "-", timeout=120)
+    finally:
+        docker.remove(container)
+    with tarfile.open(fileobj=io.BytesIO(out)) as tar:
+        member = tar.extractfile("contact.exe")
+        assert member is not None
+        exe = folder / "contact.exe"
+        exe.write_bytes(member.read())
+    assert exe.read_bytes()[:2] == b"MZ"
+    return exe
+
+
+def run_for_real(tmp_path: Path, lab: Lab, kind: str, app: Path) -> tuple[Studio, int, float]:
+    lab.ensure(TEMPLATES[kind], print)
+    target = tmp_path / "apps" / "1" / app.name
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(app.read_bytes())
     studio = Studio(tmp_path / "studio.sqlite")
     worker = Worker(studio, tmp_path, lab=lab)
-    project = studio.add_project(name="Contact book", url="app:contact.py", description="", devices=["desktop"], may_change=True, kind="linux")
+    project = studio.add_project(name="Contact book", url=f"app:{app.name}", description="", devices=["desktop"], may_change=True, kind=kind)
     started = time.monotonic()
     worker._prepare(project.id)
     assert studio.project(project.id).state == "ready", [e.text for e in studio.events(project_id=project.id)]
@@ -383,5 +454,22 @@ def test_the_real_linux_machine_finds_the_two_faults(tmp_path: Path) -> None:
     titles = sorted(b.title for b in studio.bugs(project.id))
     assert titles == ["Click “Help”: Contact book stops (crash)", "“Save” with every field empty is accepted"], \
         [(r.state, r.actual) for r in studio.results(run.id)]
-    print(f"the real run took {time.monotonic() - started:.0f} s")
-    assert isinstance(Machine, type)
+    assert studio.counts(run.id)["passed"] == 7
+    return studio, run.id, time.monotonic() - started
+
+
+@pytest.mark.skipif(_docker_lab("linux") is None, reason="needs Docker and the Linux test machine (qa lab build linux, or QA_LAB_BUILD=1)")
+def test_the_real_linux_machine_finds_the_two_faults(tmp_path: Path) -> None:
+    lab = _docker_lab("linux")
+    assert lab is not None
+    _studio, _run, took = run_for_real(tmp_path, lab, "linux", HERE / "desktop_app.py")
+    print(f"the real Linux run took {took:.0f} s")
+
+
+@pytest.mark.skipif(_docker_lab("windows") is None, reason="needs Docker and the Windows test machine (qa lab build windows, or QA_LAB_BUILD=1)")
+def test_the_real_windows_machine_finds_the_two_faults(tmp_path: Path) -> None:
+    lab = _docker_lab("windows")
+    assert lab is not None
+    exe = build_windows_app(lab, tmp_path / "build")
+    _studio, _run, took = run_for_real(tmp_path, lab, "windows", exe)
+    print(f"the real Windows (Wine) run took {took:.0f} s")

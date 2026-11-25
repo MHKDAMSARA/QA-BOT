@@ -550,7 +550,7 @@ def lab_check() -> None:
 
 @lab_app.command("build")
 def lab_build(
-    machine: Annotated[str, typer.Argument(help="linux or windows (windows also builds linux).")] = "linux",
+    machine: Annotated[str, typer.Argument(help="linux or windows.")] = "linux",
 ) -> None:
     """Build a test machine now (it is also built on first use). This takes a few minutes."""
     from qa.lab.docker import LabError

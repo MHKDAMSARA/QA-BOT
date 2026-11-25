@@ -271,7 +271,7 @@ class DesktopRunner(Runner):
             if _ERROR_WORDS.search(message):
                 return True, f"Refused: {short(message, 120)}"
             if message:
-                return False, f"The app took the empty form: it showed “{short(message, 120)}”."
+                return False, f"The app took the empty form: it showed “{short(message, 120)}” and no error message."
             return True, "Nothing happened: the app did not take the empty form (it showed no message)."
         if name == "closed":
             errors = [w for w in after.windows if w.id not in known and ERROR_TITLE.search(w.title)]
