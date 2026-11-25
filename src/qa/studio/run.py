@@ -69,10 +69,13 @@ def describe(step: dict[str, Any]) -> str:
         return f"Wait {step.get('s')} seconds"
     if action == "click_text":
         return f"Click “{short(str(step.get('text')))}”"
+    if action == "tap_text":
+        return f"Tap “{short(str(step.get('text')))}”"
     if action == "type":
         return f"Type “{short(str(step.get('value', '')))}”"
     if action == "key":
-        return f"Press {step.get('keys')}"
+        keys = str(step.get("keys"))
+        return {"KEYCODE_BACK": "Press the Back button", "KEYCODE_HOME": "Press the Home button"}.get(keys, f"Press {keys}")
     if action == "close":
         return "Click the close button of the window"
     return str(action)
@@ -105,6 +108,12 @@ def bug_title(case: Case, check: str, actual: str) -> str:
         "no_error_window": f"{case.title}: an error window opens",
         "still_running": case.title.replace("keeps running for", "stops within").replace("keeps running", "stops (crash)"),
         "closed": "The app does not close with the close button",
+        # Android apps
+        "app_opens": "The app does not open",
+        "no_crash": f"{case.title.replace(' keeps running', '').replace(' works', '')}: the app crashes"
+        if not case.title.endswith("installs and opens") else "The app crashes when it opens",
+        "labels": "Buttons without a label for TalkBack",
+        "touch_targets": "Touch targets smaller than 48 dp",
     }
     return short(titles.get(check, case.title), 90)
 
@@ -113,7 +122,7 @@ class Runner:
     # An error of this kind ends the whole run (the browser or the test machine is gone).
     FATAL: tuple[type[Exception], ...] = (devtools.BrowserError,)
     FATAL_WORDS = "The browser stopped"
-    SEVERE = ("opens", "no_script_errors", "not_logged_in", "window_shown", "still_running", "no_error_window")
+    SEVERE = ("opens", "no_script_errors", "not_logged_in", "window_shown", "still_running", "no_error_window", "app_opens", "no_crash")
 
     def __init__(self, studio: Studio, shots: Path, *, should_stop: Callable[[int], bool] = lambda _run: False,
                  executable: str | None = None, browse_factory: Callable[[str], Browse] | None = None,

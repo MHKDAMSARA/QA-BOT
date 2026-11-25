@@ -93,7 +93,7 @@ APP_JS = r"""
       const step = $('[data-step]', box); if (step) step.textContent = d.step || '';
       const address = $('[data-address]', box); if (address && d.url) address.textContent = d.url;
       const device = $('[data-device]', box);
-      if (device && ['desktop', 'tablet', 'phone'].includes(d.device)) device.className = 'device ' + d.device;
+      if (device && ['desktop', 'tablet', 'phone', 'android'].includes(d.device)) device.className = 'device ' + d.device;
       if (d.frame && d.frame !== frame) { frame = d.frame; show(frameUrl + '?f=' + frame); }
       else if (!d.frame && d.picture && d.picture !== picture) { picture = d.picture; show(d.picture); }
       if (cursor && d.point_seq !== undefined && d.point_seq !== point) {

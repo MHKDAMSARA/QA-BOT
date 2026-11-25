@@ -148,6 +148,26 @@ takes empty fields: `tests/desktop_app.py` (Python with Tk) and `tests/windows_a
 in its real machine and checks that exactly those two faults are found: on the Windows
 11 PC with Docker Desktop, 9 cases ran in about 90 seconds on Linux and in Wine.
 
+## Mobile apps (Android)
+
+QA Bot tests an Android app (`.apk`) on a real phone, through adb. Everything is done
+from the web page: **Test lab → Android phone** gets the official platform-tools of
+Google into the folder of the hub, and pairs and connects a phone by Wi-Fi (Android 11
+or newer: Wireless debugging, a pairing code) or shows the steps for a USB cable. Then
+**New project → Mobile app** takes the `.apk`.
+
+QA Bot installs the app, clears its data before every test case, opens it and reads the
+screen as the UI tree of Android (every text, field and button with its place). The rules
+of every Android app: it opens, keeps running, every button has a label for TalkBack,
+touch targets are at least 48 dp, the Back button works; then every button of the first
+screen, and an empty form. A crash comes with the exception from the crash log of
+Android. The live view shows the phone screen in a phone frame.
+
+It touches only the app under test, and it refuses to clear an app that was on the
+phone before QA Bot installed it (that app may hold real data). The test app
+`tests/android_app` (built with the Android SDK in Docker, no Gradle) has three known
+faults: a crash on Help, a form that takes empty fields, a star button without a label.
+
 ## On a small server
 
 Only one job runs at a time, with one browser. A 3B model needs about 2.5 GB of memory

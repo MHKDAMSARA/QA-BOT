@@ -1018,6 +1018,10 @@ table.sheet td[data-edit=priority] { text-transform: capitalize; }
 .device.phone { width: 300px; border-radius: 40px; padding: 10px; background: #1e293b; box-shadow: var(--sh-2); }
 .device.phone .screen { height: 600px; border-radius: 30px; overflow-y: hidden; padding-top: 34px; align-content: start; }
 .device.phone .notch { display: block; position: absolute; top: 18px; left: 50%; transform: translateX(-50%); width: 80px; height: 20px; border-radius: 99px; background: #0b1220; z-index: 2; }
+.device.android { width: 300px; border-radius: 34px; padding: 9px; background: #1e293b; box-shadow: var(--sh-2); }
+.device.android .screen { height: 620px; border-radius: 26px; overflow-y: hidden; background: #000; }
+.device.android .notch { display: block; position: absolute; top: 19px; left: 50%; transform: translateX(-50%); width: 12px; height: 12px;
+  border-radius: 50%; background: #0b1220; z-index: 2; }
 .device.tablet { width: 440px; border-radius: 26px; padding: 12px; background: #1e293b; box-shadow: var(--sh-2); }
 .device.tablet .screen { height: 580px; border-radius: 14px; }
 .device.desktop { width: 100%; border-radius: 8px; background: #fff; border: 1px solid var(--line-2); box-shadow: var(--sh-2); overflow: hidden; }
@@ -1059,6 +1063,8 @@ ol.steps li.waiting { color: var(--ink-3); }
 ol.live-steps { gap: 4px; font-size: 13px; margin-bottom: 4px; max-height: 300px; overflow: auto; }
 ol.live-steps li { padding: 5px 8px; }
 .card-head.spaced { margin-top: 18px; }
+.grid-2.spaced { margin-top: 14px; margin-bottom: 6px; }
+#android ol.repro li { padding: 3px 0; font-size: 13px; }
 ol.steps .shot { margin-top: 8px; display: block; width: fit-content; }
 ol.steps .shot img { max-height: 160px; max-width: 100%; width: auto; border: 1px solid var(--line-2); border-radius: 6px; display: block; background: #fff; }
 ol.steps .shot:hover img { border-color: var(--blue); }

@@ -23,6 +23,7 @@ from qa.lab.screen import Machine
 from qa.studio import plan
 from qa.studio.browse import Browse
 from qa.studio.db import Case, Project, Studio
+from qa.studio import android
 from qa.studio.desktop import DesktopRunner, app_file, read_app, template_of
 from qa.studio.explore import explore
 from qa.studio.live import LiveScreen
@@ -41,6 +42,7 @@ class Worker:
         self.ai_planner = ai_planner
         self.lab = lab
         self.live = LiveScreen()  # what a working run shows on its live page
+        self.android = android.AndroidLab()
         self._factory = browse_factory or (lambda url: Browse(url))
         self._machine_factory = machine_factory
         self._jobs: queue.Queue[tuple[str, int]] = queue.Queue()
@@ -84,6 +86,9 @@ class Worker:
                 elif kind == "run":
                     if item in self._stop:
                         self.studio.set_run_state(item, "stopped", "Stopped before it started.")
+                    elif self.studio.project(self.studio.run(item).project_id).kind == "android":
+                        android.AndroidRunner(self.studio, self.shots, lab=self.android, folder=self.folder, live=self.live,
+                                              should_stop=lambda run_id: run_id in self._stop).run(item)
                     elif self.studio.project(self.studio.run(item).project_id).kind != "web":
                         DesktopRunner(self.studio, self.shots, machine=self.machine, live=self.live,
                                       should_stop=lambda run_id: run_id in self._stop).run(item)
@@ -118,6 +123,9 @@ class Worker:
     def _prepare(self, project_id: int) -> None:
         studio = self.studio
         project = studio.project(project_id)
+        if project.kind == "android":
+            self._prepare_android(project)
+            return
         if project.kind != "web":
             self._prepare_desktop(project)
             return
@@ -190,6 +198,25 @@ class Worker:
         except LabError as err:
             studio.set_project_state(project.id, "failed", str(err))
             say(f"The test machine could not be used: {err}")
+            return
+        studio.set_project_state(project.id, "planning", "Writing the test cases.")
+        self._keep(project.id, drafts)
+        studio.set_project_state(project.id, "ready", "")
+        studio.say(project.id, "ready", "The test plan is ready. Check the cases, then start a run.")
+
+
+    def _prepare_android(self, project: Project) -> None:
+        studio = self.studio
+
+        def say(text: str) -> None:
+            studio.say(project.id, "explore", text)
+
+        studio.set_project_state(project.id, "exploring", "Installing the app on the phone.")
+        try:
+            drafts = android.read_app(studio, project, self.android, self.folder, self.shots, say)
+        except LabError as err:
+            studio.set_project_state(project.id, "failed", str(err))
+            say(f"The phone could not be used: {err}")
             return
         studio.set_project_state(project.id, "planning", "Writing the test cases.")
         self._keep(project.id, drafts)

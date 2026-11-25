@@ -49,7 +49,8 @@ STATE_WORDS = {"new": "New", "exploring": "Reading the app", "planning": "Writin
                "retest": "Retest", "closed": "Closed", "high": "High", "medium": "Medium", "low": "Low", "working": "Working"}
 FEED_ICONS = {"explore": "search", "plan": "sparkle", "start": "play", "case": "cursor", "retry": "refresh", "flaky": "refresh",
               "pass": "check", "done": "check", "ready": "check", "bug": "bug", "fail": "x", "stop": "stop"}
-APP_KINDS = {"web": ("globe", "Web app"), "linux": ("window", "Linux app"), "windows": ("window", "Windows app")}
+APP_KINDS = {"web": ("globe", "Web app"), "linux": ("window", "Linux app"), "windows": ("window", "Windows app"),
+             "android": ("phone", "Android app")}
 _ID = r"(\d{1,9})"
 
 
@@ -118,6 +119,19 @@ def heading(title: str, *, sub: object = "", crumbs: list[tuple[str, str]] | Non
         trail = el("nav", *parts, class_="crumbs", aria_label="Breadcrumb")
     left = el("div", trail, el("h1", title), el("p", sub, class_="sub") if sub else Safe(""))
     return el("div", left, el("div", *(actions or []), class_="actions-row"), class_="page-head")
+
+
+def machine_of(project: Project) -> str:
+    """Where the app of a project runs, in words (not for web apps)."""
+    if project.kind == "android":
+        return "Android phone"
+    return f"{TEMPLATES[project.kind].title} test machine" if project.kind in TEMPLATES else ""
+
+
+def picture_answer(data: bytes, cache: str) -> Answer:
+    """A picture of a screen: a JPEG (browser, test machine) or a PNG (Android)."""
+    kind = "image/png" if data.startswith(b"\x89PNG") else "image/jpeg"
+    return Answer(200, data, kind, {"Cache-Control": cache})
 
 
 def type_badge(project: Project) -> Safe:
@@ -272,7 +286,7 @@ class StudioWeb:
             if path == "/bugs":
                 return self._bugs(csrf, query.get("show", "open"))
             if path == "/machines":
-                return self._machines(csrf)
+                return self._machines(csrf, query.get("done", ""), query.get("problem", ""))
             if m := re.fullmatch(rf"/p/{_ID}", path):
                 return self._overview(int(m[1]), csrf, query.get("done", ""))
             if m := re.fullmatch(rf"/p/{_ID}/cases", path):
@@ -290,7 +304,7 @@ class StudioWeb:
             if m := re.fullmatch(rf"/p/{_ID}/screen\.jpg", path):
                 picture = self.folder / "shots" / "apps" / f"{int(m[1])}.jpg"
                 if picture.is_file():
-                    return Answer(200, picture.read_bytes(), "image/jpeg", {"Cache-Control": "no-cache"})
+                    return picture_answer(picture.read_bytes(), "no-cache")
                 return Answer(404, b"There is no picture.", "text/plain; charset=utf-8")
             if m := re.fullmatch(rf"/run/{_ID}", path):
                 return self._run(int(m[1]), csrf)
@@ -343,6 +357,8 @@ class StudioWeb:
                 return redirect(f"/bug/{bug.id}?done=" + urllib.parse.quote(f"{bug.code} is now {STATE_WORDS[bug.state].lower()}."))
             if m := re.fullmatch(rf"/api/case/{_ID}", path):
                 return self._edit_case(int(m[1]), form)
+            if path.startswith("/lab/android/"):
+                return self._android_action(path.removeprefix("/lab/android/"), form)
         except StudioError as err:
             if path.startswith("/api/"):
                 return as_json({"ok": False, "error": str(err)}, 400)
@@ -416,6 +432,7 @@ class StudioWeb:
     def _kind_picker(self, kind: str) -> Safe:
         browser = bool(self.machine()["browser"])
         docker = self.lab.ready() if self.lab is not None else False
+        adb = bool(self.worker.android.check()["adb"])
 
         def option(key: str, ic: str, title: str, text: str, ready: bool, href: str) -> Safe:
             inner = [el("b", icon(ic), title), el("span", text)]
@@ -427,12 +444,15 @@ class StudioWeb:
                          "Needs Edge, Chrome or Chromium on this machine.", browser, "/test/new"),
                   option("desktop", "window", "Desktop app", "A Linux program, or a Windows program (.exe) in Wine, in a sealed machine."
                          if docker else "Needs Docker on this machine (see Test lab).", docker, "/test/new?kind=desktop"),
-                  option("mobile", "phone", "Mobile app", "Android apps (.apk). Needs an Android device or emulator (see Test lab).", False, ""),
+                  option("mobile", "phone", "Mobile app", "An Android app (.apk), tested on your phone with USB debugging." if adb else
+                         "Needs adb (Android platform-tools) and a phone with USB debugging (see Test lab).", adb, "/test/new?kind=mobile"),
                   class_="kind-picker")
 
     def _new(self, csrf: str, problem: str = "", values: dict[str, str] | None = None, *, kind: str = "") -> Answer:
         if kind == "desktop":
             return self._new_desktop(csrf, problem, values)
+        if kind == "mobile":
+            return self._new_mobile(csrf, problem, values)
         v = values or {}
         devices = set(v.get("devices", "desktop,phone").split(","))
         sizes = {"desktop": "1366 × 900", "tablet": "820 × 1180", "phone": "390 × 844"}
@@ -516,6 +536,79 @@ class StudioWeb:
                                                               sub="QA Bot starts the app in a sealed test machine, reads its screen and writes the test plan."),
                           section="projects")
 
+    def _new_mobile(self, csrf: str, problem: str = "", values: dict[str, str] | None = None) -> Answer:
+        v = values or {}
+        check = self.worker.android.check(fresh=True)
+        ready = [d for d in check["devices"] if d["state"] == "device"]
+
+        def part(title: str, *children: object) -> Safe:
+            return el("section", el("div", el("h2", title), class_="card-head"), *children, class_="panel")
+        connect = el("a", "Connect a phone in the Test lab", href="/machines#android")
+        if not check["adb"]:
+            state = el("p", "adb (Android platform-tools) is not on this machine yet. ", connect, class_="warn")
+        elif not ready:
+            waiting = [d for d in check["devices"] if d["state"] == "unauthorized"]
+            state = el("p", "The phone asks to allow USB debugging: unlock it and tap Allow, then open this page again. " if waiting else
+                       "No Android device is connected. ", connect, class_="warn")
+        else:
+            state = el("p", "Connected: " + ", ".join(f"{d['model'] or d['serial']}" for d in ready), class_="info")
+        devices = el("select", *[el("option", f"{d['model'] or 'Android device'} · {d['serial']}", value=d["serial"]) for d in ready],
+                     name="serial", id="serial") if ready else Safe("")
+        body = join([
+            self._kind_picker("mobile"),
+            el("p", problem, class_="warn") if problem else Safe(""),
+            state,
+            hubpages.form("/test/new", csrf,
+                el("input", type="hidden", name="kind", value="mobile"),
+                part("1. The app",
+                     el("label", "The app file (.apk)", for_="app"),
+                     el("input", type="file", name="app", id="app", required=True, accept=".apk"),
+                     el("p", "An Android app. QA Bot installs it on the phone; at most 400 MB.", class_="hint"),
+                     el("label", "Name (optional)", for_="name"),
+                     el("input", type="text", name="name", id="name", value=v.get("name", ""), maxlength="60")),
+                part("2. What the app does",
+                     el("label", "Description", for_="about"),
+                     el("textarea", v.get("about", ""), name="about", id="about", maxlength="2000",
+                        placeholder="For example: a contact book. You add a person with a name and an email, and save it."),
+                     el("p", "Write it the way you would tell a new QA engineer.", class_="hint")),
+                part("3. The phone",
+                     el("label", "Device", for_="serial") if ready else Safe(""), devices,
+                     el("p", "QA Bot installs the app, clears the data of this app before every test case, and taps and types like a person. "
+                             "It touches no other app. It refuses to test an app that was already on the phone before (it may hold your data). "
+                             "Keep the phone unlocked and its screen on while it tests.", class_="hint")),
+                el("div", el("button", icon("play"), "Create the project and install the app", type="submit", class_="primary",
+                             disabled=not ready), class_="actions-row"),
+                enctype="multipart/form-data",
+            ),
+        ])
+        return self._page("New project", body, csrf, heading("New project", crumbs=[("Projects", "/")],
+                                                              sub="QA Bot installs the app on your Android phone, reads its screen and writes the test plan."),
+                          section="projects")
+
+    def _create_mobile(self, form: dict[str, str], csrf: str) -> Answer:
+        from qa.lab.android import AndroidError, apk_package
+        from qa.studio.android import save_config
+
+        values = {"name": form.get("name", "")[:60], "about": form.get("about", "")[:2000]}
+        sent = Path(form.get("_upload", ""))
+        name = safe_name(form.get("_upload_name", ""))
+        if not form.get("_upload") or sent.resolve().parent != self.uploads.resolve() or not sent.is_file():
+            return self._new_mobile(csrf, "Choose the .apk file of your app.", values)
+        if not name.lower().endswith(".apk"):
+            return self._new_mobile(csrf, "A mobile app is an Android .apk file.", values)
+        try:
+            package = apk_package(sent)
+        except AndroidError as err:
+            return self._new_mobile(csrf, str(err), values)
+        project = self.studio.add_project(name=values["name"].strip() or Path(name).stem[:60], url=f"app:{name}",
+                                          description=values["about"].strip(), devices=["phone"], may_change=True, kind="android")
+        target = app_file(self.folder, project)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(sent), target)
+        save_config(self.folder, project, {"package": package, "serial": form.get("serial", "")[:100], "ours": False})
+        self.worker.prepare(project.id)
+        return redirect(f"/p/{project.id}")
+
     def _create_desktop(self, form: dict[str, str], csrf: str) -> Answer:
         values = {"name": form.get("name", "")[:60], "about": form.get("about", "")[:2000]}
         sent = Path(form.get("_upload", ""))
@@ -537,6 +630,8 @@ class StudioWeb:
         return redirect(f"/p/{project.id}")
 
     def _create(self, form: dict[str, str], csrf: str) -> Answer:
+        if form.get("kind") == "mobile" or form.get("_upload_name", "").lower().endswith(".apk"):
+            return self._create_mobile(form, csrf)
         if form.get("kind") == "desktop" or form.get("_upload"):
             return self._create_desktop(form, csrf)
         values = {"url": form.get("url", "")[:500], "name": form.get("name", "")[:60], "about": form.get("about", "")[:2000],
@@ -622,6 +717,7 @@ class StudioWeb:
                    *([el("dt", "Forms"), el("dd", "Sent (the app is yours)" if project.may_change else "Not sent (read-only)")]
                      if project.kind == "web" else []),
                    *([el("dt", "Machine"), el("dd", TEMPLATES[project.kind].title + ", no network")] if project.kind in TEMPLATES else []),
+                   *([el("dt", "Phone"), el("dd", self._phone_line(project))] if project.kind == "android" else []),
                    *([el("dt", "Test account"), el("dd", project.login_user)] if project.login_user else []),
                    el("dt", "Description"), el("dd", project.description or "-"),
                    el("dt", "Created"), el("dd", when(project.created_at)),
@@ -642,6 +738,14 @@ class StudioWeb:
                     activity, class_="panel")]
         parts.append(el("div", el("div", *left), el("div", *right), class_="split"))
         return self._page(project.name, join(parts), csrf, head, project=project, section="overview")
+
+    def _phone_line(self, project: Project) -> str:
+        from qa.studio.android import describe_device, load_config
+
+        config = load_config(self.folder, project)
+        device = config.get("device") or {}
+        return (describe_device(device) if device else config.get("serial") or "the first connected device") + \
+            (f" · {config.get('package')}" if config.get("package") else "")
 
     def _cases(self, project_id: int, csrf: str) -> Answer:
         project = self.studio.project(project_id)
@@ -852,8 +956,8 @@ class StudioWeb:
         stop = hubpages.form(f"/run/{run.id}/stop", csrf, el("button", icon("stop"), "Stop", type="submit", class_="danger"), class_="inline",
                              data_confirm="Stop this run? The results so far are kept.")
         done = counts["passed"] + counts["failed"] + counts["skipped"] + counts["blocked"]
-        device = run.devices[0] if run.devices else "desktop"
-        address = project.url if project.kind == "web" else f"{project.url.removeprefix('app:')} · {TEMPLATES[project.kind].title} test machine"
+        device = "android" if project.kind == "android" else run.devices[0] if run.devices else "desktop"
+        address = project.url if project.kind == "web" else f"{project.url.removeprefix('app:')} · {machine_of(project)}"
         frame = el("div",
                    el("div", el("i"), el("i"), el("i"), el("span", address, data_address=True), class_="chrome"),
                    el("div", class_="notch"),
@@ -861,7 +965,8 @@ class StudioWeb:
                                     el("span", class_="cursor", data_cursor=True, hidden=True), class_="shot-wrap"),
                       el("p", "The screen shows here as soon as the test starts.", class_="faint", data_noshot=True), class_="screen"),
                    class_=f"device {device}", data_device=True)
-        where = f"On {', '.join(run.devices)}" if project.kind == "web" else f"A fresh {TEMPLATES[project.kind].title} machine for each case"
+        where = f"On {', '.join(run.devices)}" if project.kind == "web" else \
+            f"On the phone: {self._phone_line(project)}" if project.kind == "android" else f"A fresh {TEMPLATES[project.kind].title} machine for each case"
         body = el("div",
                   el("section", el("div", el("h2", el("span", "LIVE", class_="pill live"), el("span", "Starting…", data_now=True)), class_="card-head"),
                      frame, el("p", "", data_action=True, class_="action-line"), el("p", "", data_step=True, class_="now-line"), class_="panel stage"),
@@ -1130,7 +1235,8 @@ class StudioWeb:
                                el("select", *[el("option", STATE_WORDS[s], value=s, selected=s == bug.state) for s in BUG_STATES], name="state",
                                   aria_label="State"),
                                el("button", "Change", type="submit"), class_="row")
-        start = [f"Start {project.url.removeprefix('app:')} in a fresh {TEMPLATES[project.kind].title} test machine"] if project.kind in TEMPLATES else []
+        start = [f"Start {project.url.removeprefix('app:')} in a fresh {TEMPLATES[project.kind].title} test machine"] if project.kind in TEMPLATES else \
+            [f"Install {project.url.removeprefix('app:')} on an Android phone, clear its data and open it"] if project.kind == "android" else []
         repro = el("ol", *[el("li", text) for text in start + [describe(step) for step in case.steps]], class_="repro") if case else el("p", "-")
         facts = el("dl",
                    el("dt", "Test case"), el("dd", f"{case.code} · {case.title}" if case else "-"),
@@ -1167,7 +1273,77 @@ class StudioWeb:
                 "cpus": os.cpu_count() or 0, "models": model_server(self.model_url), "adb": shutil.which("adb") or "",
                 "docker": shutil.which("docker") or "", "lab": self.lab.check() if self.lab is not None else None}
 
-    def _machines(self, csrf: str) -> Answer:
+    def _android_action(self, action: str, form: dict[str, str]) -> Answer:
+        """Set up the Android phone from the Test lab page: get adb, pair and connect by Wi-Fi, disconnect."""
+        from qa.lab.android import AndroidError
+
+        lab = self.worker.android
+        try:
+            if action == "tools":
+                done = f"adb is ready: {lab.get_tools()}"
+            elif action == "pair":
+                done = f"Paired: {lab.pair(form.get('address', ''), form.get('code', ''))}. Now connect with the address under IP address & Port."
+            elif action == "connect":
+                done = f"Connected: {lab.connect(form.get('address', ''))}"
+            elif action == "disconnect":
+                lab.disconnect(form.get("serial", ""))
+                done = "The phone was disconnected."
+            else:
+                return Answer(404, b"", "text/plain; charset=utf-8")
+        except AndroidError as err:
+            return redirect("/machines?problem=" + urllib.parse.quote(str(err)[:300]) + "#android")
+        return redirect("/machines?done=" + urllib.parse.quote(done[:300]) + "#android")
+
+    def _android_panel(self, csrf: str) -> Safe:
+        check = self.worker.android.check(fresh=True)
+        if not check["adb"]:
+            return el("section",
+                      el("div", el("h2", "Android phone"), pill("off", "adb is missing"), class_="card-head"),
+                      el("p", "QA Bot talks to an Android phone with adb, the official tool of Google (Android platform-tools). "
+                              "Get it once; it is kept in the folder of the hub."),
+                      hubpages.form("/lab/android/tools", csrf, el("button", icon("download"), "Get the Android platform-tools from Google (about 8 MB)",
+                                                                   type="submit", class_="primary"), class_="inline"),
+                      class_="panel", id="android")
+        rows = [el("tr", el("td", el("b", d["model"] or "Android device"), el("span", d["serial"], class_="sub")),
+                   el("td", f"Android {d['android']}" if d["android"] else "-"),
+                   el("td", pill("ready", "Ready") if d["state"] == "device" else pill("failed", "Tap Allow on the phone") if d["state"] == "unauthorized"
+                      else pill("off", d["state"])),
+                   el("td", "Wi-Fi" if ":" in d["serial"] else "USB", class_="hide-sm"),
+                   el("td", hubpages.form("/lab/android/disconnect", csrf, el("input", type="hidden", name="serial", value=d["serial"]),
+                                          el("button", "Disconnect", type="submit", class_="small"), class_="inline") if ":" in d["serial"] else Safe("")))
+                for d in check["devices"]]
+        table = el("div", el("table", el("thead", el("tr", el("th", "Device"), el("th", "Android"), el("th", "State"), el("th", "Link", class_="hide-sm"),
+                                                            el("th", ""))), el("tbody", *rows)), class_="scroll-x") if rows             else el("p", "No phone is connected yet.", class_="faint")
+        usb = el("div",
+                 el("h3", "With a USB cable"),
+                 el("ol", el("li", "On the phone: Settings → About device → tap Build number 7 times (Developer options)."),
+                    el("li", "Settings → Developer options → turn on USB debugging (and Stay awake)."),
+                    el("li", "Connect the phone with a data cable, and tap Allow on the phone."),
+                    el("li", "Open this page again: the phone shows in the list."), class_="repro"))
+        wifi = el("div",
+                  el("h3", "By Wi-Fi (Android 11 or newer)"),
+                  el("ol", el("li", "Developer options → turn on Wireless debugging (the phone and this computer in the same Wi-Fi)."),
+                     el("li", "Tap Pair device with pairing code, and type here what the phone shows."), class_="repro"),
+                  hubpages.form("/lab/android/pair", csrf,
+                                el("div", el("div", el("label", "Pairing address", for_="pair-address"),
+                                             el("input", type="text", name="address", id="pair-address", placeholder="192.168.1.23:37155", required=True)),
+                                   el("div", el("label", "Pairing code", for_="pair-code"),
+                                      el("input", type="text", name="code", id="pair-code", placeholder="123456", inputmode="numeric",
+                                         maxlength="6", required=True)), class_="field-row"),
+                                el("div", el("button", "Pair", type="submit"), class_="actions-row")),
+                  el("p", "Then type the address under IP address & Port (on the Wireless debugging screen):", class_="hint"),
+                  hubpages.form("/lab/android/connect", csrf,
+                                el("div", el("input", type="text", name="address", placeholder="192.168.1.23:41239", required=True,
+                                             aria_label="IP address and port"),
+                                   el("button", "Connect", type="submit", class_="primary"), class_="row")))
+        ready = sum(d["state"] == "device" for d in check["devices"])
+        return el("section",
+                  el("div", el("h2", "Android phone"), pill("ready", f"{ready} ready") if ready else pill("off", "No phone"), class_="card-head"),
+                  table, el("div", usb, wifi, class_="grid-2 spaced"),
+                  el("p", f"adb: {check['adb']}", class_="small"),
+                  class_="panel", id="android")
+
+    def _machines(self, csrf: str, done: str = "", problem: str = "") -> Answer:
         m = self.machine()
         memory = m["memory"]
         models = m["models"]
@@ -1183,11 +1359,7 @@ class StudioWeb:
              + ". The fixed QA rules work without a model."),
             ("Worker", "box", "running" if self.worker.busy else "ready", "Busy" if self.worker.busy else "Idle",
              f"Now: {self.worker.busy}" if self.worker.busy else f"{self.worker.waiting()} job(s) waiting. One job runs at a time, so a small server is not filled up."),
-            ("Android apps", "phone", "off", "Not on this machine",
-             "Needs an Android device: a phone with USB debugging, the Android emulator, or Android in Docker (redroid) on a Linux "
-             "server whose kernel has binder"
-             + (": this Docker has it." if (m.get("lab") or {}).get("binder") else
-                ": this Docker does not have it." if (m.get("lab") or {}).get("binder") is False else ".")),
+            self._android_card(),
             *self._lab_cards(m.get("lab"), m["docker"]),
         ]
         grid = el("div", *[el("section", el("div", el("span", icon(ic), class_="icon-tile" + ("" if state in ("ready", "running") else " off")),
@@ -1197,7 +1369,20 @@ class StudioWeb:
         note = el("p", "A 7B model needs about 5 GB of memory, a 3B model about 2.5 GB. On a server with 12 GB that also runs other "
                        "things, use a 3B model (for example qwen2.5:3b).", class_="small")
         head = heading("Test lab", crumbs=[("Projects", "/")], sub="What this computer can test now. Every value is read from this machine.")
-        return self._page("Test lab", join([grid, note]), csrf, head, section="lab")
+        messages = join([el("p", done[:300], class_="note") if done else Safe(""), el("p", problem[:300], class_="warn") if problem else Safe("")])
+        return self._page("Test lab", join([messages, grid, self._android_panel(csrf), note]), csrf, head, section="lab")
+
+    def _android_card(self) -> tuple[str, str, str, str, str]:
+        check = self.worker.android.check()
+        ready = [d for d in check["devices"] if d["state"] == "device"]
+        if not check["adb"]:
+            return ("Android apps", "phone", "off", "Not on this machine",
+                    "Needs adb (Android platform-tools) and a phone with USB debugging on, or the Android emulator.")
+        if ready:
+            return ("Android apps", "phone", "ready", "Ready", "Connected: " + ", ".join(d["model"] or d["serial"] for d in ready) + f" · adb: {check['adb']}")
+        if any(d["state"] == "unauthorized" for d in check["devices"]):
+            return ("Android apps", "phone", "failed", "Allow USB debugging", "The phone is connected: unlock it and tap Allow.")
+        return ("Android apps", "phone", "off", "No phone", f"adb is here ({check['adb']}); connect a phone with USB debugging on.")
 
     @staticmethod
     def _lab_cards(lab: dict[str, Any] | None, docker: str) -> list[tuple[str, str, str, str, str]]:
@@ -1237,7 +1422,10 @@ class StudioWeb:
             case = self.studio.case(result.case_id)
             now = f"{case.code} on {result.device}: {case.title}"
             device = result.device
-            case_steps = self._case_steps(self.studio.project(run.project_id), case, result)
+            project = self.studio.project(run.project_id)
+            case_steps = self._case_steps(project, case, result)
+            if project.kind == "android":
+                device = "android"
             steps = self.studio.steps(result.id)
             if steps:
                 step = f"Step {steps[-1].n}: {steps[-1].text}"
@@ -1255,11 +1443,11 @@ class StudioWeb:
         live = self.worker.live.get(run_id)
         if live is None or not live.jpeg:
             return Answer(404, b"", "text/plain; charset=utf-8")
-        return Answer(200, live.jpeg, "image/jpeg", {"Cache-Control": "no-store"})
+        return picture_answer(live.jpeg, "no-store")
 
     def _case_steps(self, project: Project, case: Case, result: Result) -> list[dict[str, str]]:
         """The steps of the case that runs now: the done ones with their result, then the ones to come."""
-        planned = ([f"Start {project.name}"] if project.kind in TEMPLATES else []) + \
+        planned = ([f"Start {project.name}"] if project.kind in TEMPLATES else [f"Open {project.name}"] if project.kind == "android" else []) + \
             [describe(step) for step in case.steps] + [f"Check: {case.expected}"]
         done = self.studio.steps(result.id)
         steps = [{"text": s.text, "state": s.state} for s in done]
@@ -1271,7 +1459,7 @@ class StudioWeb:
         path = self.folder / "shots" / str(run_id) / name
         if not path.is_file():
             return Answer(404, b"", "text/plain; charset=utf-8")
-        return Answer(200, path.read_bytes(), "image/jpeg", {"Cache-Control": "private, max-age=86400"})
+        return picture_answer(path.read_bytes(), "private, max-age=86400")
 
 
 def _number(text: str) -> int:

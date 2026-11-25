@@ -13,7 +13,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any
 
-MAX_FRAME = 2 * 1024 * 1024  # a bigger picture is not kept
+MAX_FRAME = 6 * 1024 * 1024  # a bigger picture is not kept (a phone screen as PNG can be a few MB)
 
 
 @dataclass
@@ -40,7 +40,7 @@ class LiveScreen:
         return self._runs.setdefault(run_id, Live())
 
     def frame(self, run_id: int, jpeg: bytes) -> None:
-        if not jpeg.startswith(b"\xff\xd8") or len(jpeg) > MAX_FRAME:
+        if not (jpeg.startswith(b"\xff\xd8") or jpeg.startswith(b"\x89PNG")) or len(jpeg) > MAX_FRAME:
             return
         with self._lock:
             live = self._live(run_id)
