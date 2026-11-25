@@ -25,6 +25,7 @@ from qa.studio.browse import Browse
 from qa.studio.db import Case, Project, Studio
 from qa.studio.desktop import DesktopRunner, app_file, read_app, template_of
 from qa.studio.explore import explore
+from qa.studio.live import LiveScreen
 from qa.studio.run import Runner
 
 Planner = Callable[[Studio, Project, list[dict]], int]  # adds the model's cases, returns how many
@@ -39,6 +40,7 @@ class Worker:
         self.shots = folder / "shots"
         self.ai_planner = ai_planner
         self.lab = lab
+        self.live = LiveScreen()  # what a working run shows on its live page
         self._factory = browse_factory or (lambda url: Browse(url))
         self._machine_factory = machine_factory
         self._jobs: queue.Queue[tuple[str, int]] = queue.Queue()
@@ -50,7 +52,8 @@ class Worker:
     def start(self) -> None:
         with self._lock:
             if self._thread is None or not self._thread.is_alive():
-                self.studio.end_unfinished()
+                # Not end_unfinished() here: the job that starts this thread is already queued.
+                # The hub marks the runs of an earlier process as stopped when it starts.
                 self._thread = threading.Thread(target=self._loop, name="studio-worker", daemon=True)
                 self._thread.start()
 
@@ -82,11 +85,11 @@ class Worker:
                     if item in self._stop:
                         self.studio.set_run_state(item, "stopped", "Stopped before it started.")
                     elif self.studio.project(self.studio.run(item).project_id).kind != "web":
-                        DesktopRunner(self.studio, self.shots, machine=self.machine,
+                        DesktopRunner(self.studio, self.shots, machine=self.machine, live=self.live,
                                       should_stop=lambda run_id: run_id in self._stop).run(item)
                     else:
                         Runner(self.studio, self.shots, should_stop=lambda run_id: run_id in self._stop,
-                               browse_factory=self._factory).run(item)
+                               browse_factory=self._factory, live=self.live).run(item)
             except Exception as err:  # noqa: BLE001 - one broken job must not stop the worker
                 self._failed(kind, item, err)
             finally:

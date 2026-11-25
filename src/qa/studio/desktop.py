@@ -13,6 +13,7 @@ fixed meanings and code decides them.
 from __future__ import annotations
 
 import re
+import threading
 import time
 from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager, contextmanager, nullcontext
@@ -21,8 +22,9 @@ from typing import Any
 
 from qa.lab.docker import LabError
 from qa.lab.machines import TEMPLATES, Template
-from qa.lab.screen import Look, Machine
+from qa.lab.screen import Line, Look, Machine
 from qa.studio.db import Case, Project, Run, Studio
+from qa.studio.live import LiveScreen
 from qa.studio.plan import Draft
 from qa.studio.run import _ERROR_WORDS, Outcome, Runner, describe, short
 
@@ -69,6 +71,12 @@ def buttons(look: Look) -> list[str]:
 
 def fields(look: Look) -> list[str]:
     return [line.text.strip() for line in look.lines() if FIELD_LABEL.match(line.text.strip())][:10]
+
+
+def _words(line: Line) -> str:
+    """The words of a line without OCR noise: marks without a letter, and short words the OCR is unsure of."""
+    kept = [w.text for w in line.words if re.search(r"[A-Za-z0-9]", w.text) and not (len(w.text) <= 2 and w.conf < 80)]
+    return " ".join(kept)
 
 
 def first_screen(look: Look) -> dict[str, Any]:
@@ -131,10 +139,35 @@ class DesktopRunner(Runner):
     FATAL_WORDS = "The test machine could not be used"
 
     def __init__(self, studio: Studio, shots: Path, *, machine: Callable[[Project], AbstractContextManager[Machine]],
-                 should_stop: Callable[[int], bool] = lambda _run: False, sleep: Callable[[float], None] = time.sleep) -> None:
-        super().__init__(studio, shots, should_stop=should_stop)
+                 should_stop: Callable[[int], bool] = lambda _run: False, sleep: Callable[[float], None] = time.sleep,
+                 live: LiveScreen | None = None, live_every_s: float = 0.6) -> None:
+        super().__init__(studio, shots, should_stop=should_stop, live=live)
         self._machine = machine
         self._sleep = sleep
+        self._live_every_s = live_every_s
+        self._run_id = 0
+
+    @contextmanager
+    def _pictures(self, machine: Machine, run_id: int) -> Iterator[None]:
+        """Pictures of the screen of the machine for the live view, a few times a second, while a case works."""
+        stop = threading.Event()
+
+        def feed() -> None:
+            while not stop.is_set():
+                try:
+                    picture = machine.picture()
+                except Exception:  # noqa: BLE001 - the live view must never break a case
+                    picture = b""
+                if picture:
+                    self.live.frame(run_id, picture)
+                stop.wait(self._live_every_s)
+        thread = threading.Thread(target=feed, name="live-pictures", daemon=True)
+        thread.start()
+        try:
+            yield
+        finally:
+            stop.set()
+            thread.join(timeout=5)
 
     def _open(self, project: Project) -> Any:
         return nullcontext(None)  # every case gets its own machine
@@ -155,7 +188,11 @@ class DesktopRunner(Runner):
         studio = self.studio
         studio.clear_steps(result_id)
         template = template_of(project)
-        with self._fresh(project) as machine:
+        self._run_id = run.id
+        self.live.new_case(run.id)
+        self.live.address(run.id, f"{project.url.removeprefix('app:')} · {template.title} test machine")
+        self.live.doing(run.id, f"Start {project.name} in a fresh test machine")
+        with self._fresh(project) as machine, self._pictures(machine, run.id):
             first = machine.wait_for_window(template.first_window_s)
             picture = self._save(run, result_id, 1, machine.picture())
             if first is None:
@@ -174,12 +211,14 @@ class DesktopRunner(Runner):
             n = 1
             for n, step in enumerate(case.steps, start=2):
                 text = describe(step)
+                self.live.doing(run.id, text)
                 try:
                     current = self._do(machine, step, current, typed)
                 except (LabError, StepFailed) as problem:
                     studio.add_step(result_id, n, f"{text}: {problem}", "failed", self._save(run, result_id, n, machine.picture()))
                     return Outcome(False, f"{text}: {problem}", "step", self._evidence_of(machine, current, machine.log()))
                 studio.add_step(result_id, n, text, "done", self._save(run, result_id, n, machine.picture()))
+            self.live.doing(run.id, f"Check: {case.expected}")
             after = machine.look()
             failures: list[tuple[str, str]] = []
             notes: list[str] = []
@@ -209,6 +248,7 @@ class DesktopRunner(Runner):
             box = look.find(str(step.get("text", "")))
             if box is None:
                 raise StepFailed(f"“{short(str(step.get('text')), 60)}” is not on the screen.")
+            self.live.click(self._run_id, box.center[0], box.center[1], machine.template.width, machine.template.height)
             machine.click(*box.center)
             return None
         if action == "type":
@@ -263,9 +303,9 @@ class DesktopRunner(Runner):
             return True, ""
         if name == "rejected":
             before_lines = {_plain(line.text) for line in first.lines()}
-            new = [line.text for line in after.lines() if _plain(line.text) not in before_lines
+            new = [_words(line) for line in after.lines() if _plain(line.text) not in before_lines
                    and not any(_plain(value) and _plain(value) in _plain(line.text) for value in typed)]
-            message = " ".join(new)
+            message = " ".join(text for text in new if text)
             if not machine.running(after):
                 return False, "The app stopped when the empty form was sent."
             if _ERROR_WORDS.search(message):

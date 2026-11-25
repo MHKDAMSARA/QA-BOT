@@ -133,6 +133,13 @@ CREATE TABLE IF NOT EXISTS events (
   kind TEXT NOT NULL,
   text TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS audits (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  project_id INTEGER NOT NULL,
+  report_id TEXT NOT NULL,
+  url TEXT NOT NULL,
+  made_at TEXT NOT NULL
+);
 CREATE INDEX IF NOT EXISTS events_by_run ON events (run_id, id);
 CREATE INDEX IF NOT EXISTS events_by_project ON events (project_id, id);
 CREATE INDEX IF NOT EXISTS results_by_run ON results (run_id);
@@ -327,7 +334,22 @@ class Studio:
     def delete_project(self, project_id: int) -> None:
         with self._conn() as conn:
             conn.execute("DELETE FROM events WHERE project_id = ?", (project_id,))
+            conn.execute("DELETE FROM audits WHERE project_id = ?", (project_id,))
             conn.execute("DELETE FROM projects WHERE id = ?", (project_id,))
+
+    # -------------------------------------------------------------- audits
+
+    def add_audit(self, project_id: int, report_id: str, url: str) -> None:
+        """A website audit that was started for a project (the report itself is kept by the audit tool)."""
+        with self._conn() as conn:
+            conn.execute("INSERT INTO audits (project_id, report_id, url, made_at) VALUES (?, ?, ?, ?)", (project_id, report_id, url, now()))
+
+    def audits(self, project_id: int, limit: int = 20) -> list[tuple[str, str, str]]:
+        """(report id, address, when) of the newest audits of a project."""
+        with self._conn() as conn:
+            rows = conn.execute("SELECT report_id, url, made_at FROM audits WHERE project_id = ? ORDER BY id DESC LIMIT ?",
+                                (project_id, limit)).fetchall()
+        return [(row["report_id"], row["url"], row["made_at"]) for row in rows]
 
     # --------------------------------------------------------------- pages
 

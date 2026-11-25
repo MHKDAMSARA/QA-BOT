@@ -12,7 +12,7 @@ engineer would write, runs them in a real browser at desktop, tablet and phone s
 and reports every bug with its steps, the expected and the actual result, and a picture
 of every step. The AI model runs locally, so the app's data never leaves your machine.
 
-![The home page: what do you want to test today?](docs/images/home.jpg)
+![The projects: every app under test, with its newest run](docs/images/home.jpg)
 
 ## What it does
 
@@ -28,19 +28,25 @@ of every step. The AI model runs locally, so the app's data never leaves your ma
    The local model reads your description of the app and adds cases for its own
    journeys. The cases are shown in a sheet like Excel: you can edit a cell, turn a case
    off, or filter.
-3. **Runs the tests.** A headless Edge, Chrome or Chromium does every step. It clicks like
-   a mouse, so a button that something else covers fails the same way it does for a user.
-   It takes a picture after every step, and you can watch the run live. A case that fails
-   is run once more: when the second try passes, it is marked as flaky, not as a bug.
+3. **Runs the tests, live.** A headless Edge, Chrome or Chromium does every step. It clicks
+   like a mouse, so a button that something else covers fails the same way it does for a
+   user. While it works, the **Live** page shows the screen of the test browser (a
+   screencast, several pictures a second) in a browser or phone frame, with the address,
+   a marker where it clicks, the step it is doing and the steps of the case. A picture of
+   every step is saved. A case that fails is run once more: when the second try passes,
+   it is marked as flaky, not as a bug.
 4. **Reports.** A bug gets its steps, the expected and the actual result, the pictures,
    and what the browser saw (script errors, failed files, data sent, the server's
    answers). Bugs have states (new, confirmed, fixed, retest, closed), and a bug closes
    itself when its test passes again. Each run can be downloaded as an Excel workbook
    (Summary, Test cases, Test run, Bugs) or printed as a report.
 
-| The test plan, in a sheet like Excel | Watching a run live |
+Everything about one app is in its project: **Overview, Test cases, Runs, Live, Bugs,
+App map** and, for a web app, **Website audit**.
+
+| A project: its newest run, open bugs and facts | Watching a run live |
 | --- | --- |
-| ![The test cases of an app](docs/images/project.jpg) | ![A run, live](docs/images/run-live.jpg) |
+| ![The overview of a project](docs/images/project.jpg) | ![A run, live](docs/images/run-live.jpg) |
 | **The results of a run** | **A bug report** |
 | ![Results](docs/images/results.jpg) | ![A bug](docs/images/bug.jpg) |
 

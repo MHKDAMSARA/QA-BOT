@@ -118,7 +118,7 @@ def test_without_public_mode_only_you_can_check(private: Place, monkeypatch: pyt
     assert _start(visitor, "https://shop.example")[0] == 403
     you = private.browser(logged_in=True)
     text = you.get("/new")[2]
-    assert "Check the site" in text and 'name="csrf"' in text and 'href="/new" class="tab on"' in text
+    assert "Check the site" in text and 'name="csrf"' in text and 'href="/new" class="nav on"' in text
     token = you.csrf("/new")
     # Your own check may take this machine (a test copy), and has no limit per hour.
     status, headers, _text = _start(you, "http://127.0.0.1:8787", csrf=token)

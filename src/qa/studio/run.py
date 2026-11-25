@@ -22,6 +22,7 @@ from typing import Any
 from qa import devtools
 from qa.studio.browse import Browse, StepProblem
 from qa.studio.db import Case, Project, Run, Studio
+from qa.studio.live import LiveScreen
 
 _ERROR_WORDS = re.compile(
     r"required|invalid|not valid|please (?:enter|fill|provide|select|choose|use)|is wrong|incorrect|error|"
@@ -115,10 +116,12 @@ class Runner:
     SEVERE = ("opens", "no_script_errors", "not_logged_in", "window_shown", "still_running", "no_error_window")
 
     def __init__(self, studio: Studio, shots: Path, *, should_stop: Callable[[int], bool] = lambda _run: False,
-                 executable: str | None = None, browse_factory: Callable[[str], Browse] | None = None) -> None:
+                 executable: str | None = None, browse_factory: Callable[[str], Browse] | None = None,
+                 live: LiveScreen | None = None) -> None:
         self.studio = studio
         self.shots = shots
         self.should_stop = should_stop
+        self.live = live or LiveScreen()
         self._factory = browse_factory or (lambda url: Browse(url, executable=executable))
 
     # ------------------------------------------------------------------ run
@@ -135,6 +138,7 @@ class Runner:
         passed_everywhere: dict[int, bool] = {case.id: True for case in cases}
         try:
             with self._open(project) as browse:
+                self._watch(browse, run.id)
                 for case, device, result in jobs:
                     if self.should_stop(run.id):
                         raise RunStopped
@@ -163,6 +167,8 @@ class Runner:
             studio.set_run_state(run.id, "failed", str(err))
             studio.say(project.id, "fail", f"{self.FATAL_WORDS}: {err}", run.id)
             return
+        finally:
+            self.live.end(run.id)
         for case in cases:
             if passed_everywhere.get(case.id):
                 for check in case.checks:
@@ -177,6 +183,17 @@ class Runner:
     def _open(self, project: Project) -> Any:
         """What the cases of a run share: here one browser for the whole run."""
         return self._factory(project.url)
+
+    def _watch(self, browse: Any, run_id: int) -> None:
+        """Send the screen of the browser to the live view while the run works."""
+        if not isinstance(browse, Browse):
+            return
+        live = self.live
+        try:
+            browse.watch(lambda jpeg: live.frame(run_id, jpeg), lambda x, y, w, h: live.click(run_id, x, y, w, h),
+                         lambda url: live.address(run_id, url))
+        except devtools.BrowserError:
+            pass  # no live pictures: the pictures of the steps are still saved
 
     # ------------------------------------------------------------- one case
 
@@ -228,6 +245,7 @@ class Runner:
     def _attempt(self, browse: Browse, project: Project, run: Run, case: Case, device: str, result_id: int) -> Outcome:
         studio = self.studio
         studio.clear_steps(result_id)
+        self.live.new_case(run.id)
         browse.use_device(device)
         browse.fresh()
         browse.mark()
@@ -237,6 +255,7 @@ class Runner:
         for n, step in enumerate(case.steps, start=1):
             last = n
             text = describe(step)
+            self.live.doing(run.id, text if step.get("do") != "secret" else "Type the test password")
             try:
                 action = step.get("do")
                 if action == "open":
@@ -262,6 +281,7 @@ class Runner:
                 return Outcome(False, f"{text}: {problem}", "step", self._evidence(browse))
             studio.add_step(result_id, n, text, "done", self._save(run, result_id, n, self._safe_picture(browse)))
         browse._pump(0.2)
+        self.live.doing(run.id, f"Check: {case.expected}")
         state = browse.state()
         failures: list[tuple[str, str]] = []
         notes: list[str] = []

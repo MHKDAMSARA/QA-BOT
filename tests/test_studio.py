@@ -15,6 +15,7 @@ from qa.studio import ai, plan, xlsx
 from qa.studio.browse import Browse, Guard
 from qa.studio.db import Studio, StudioError
 from qa.studio.explore import explore, worth_opening
+from qa.studio.live import LiveScreen
 from qa.studio.run import Runner, bug_title, describe
 from qa.studio.web import check_url
 from qa.studio.worker import Worker, add_draft
@@ -223,6 +224,42 @@ def test_the_pages_show_real_data_only_and_an_empty_start(tmp_path: Path) -> Non
 # ---- a real run in a real browser -----------------------------------------------------
 
 
+class WatchedScreen(LiveScreen):
+    """The live screen of a run, counting what it got."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.frames = self.clicks = 0
+        self.addresses: list[str] = []
+
+    def frame(self, run_id: int, jpeg: bytes) -> None:
+        self.frames += 1
+        super().frame(run_id, jpeg)
+
+    def click(self, run_id: int, x: float, y: float, width: float, height: float) -> None:
+        self.clicks += 1
+        super().click(run_id, x, y, width, height)
+
+    def address(self, run_id: int, url: str) -> None:
+        self.addresses.append(url)
+        super().address(run_id, url)
+
+
+def test_the_live_screen_keeps_the_newest_picture_and_the_last_click() -> None:
+    live = LiveScreen()
+    live.frame(1, b"not a picture")
+    assert live.get(1) is None
+    live.frame(1, b"\xff\xd8one")
+    live.frame(1, b"\xff\xd8two")
+    live.click(1, 683, 225, 1366, 900)
+    live.doing(1, "Click “Send”")
+    state = live.get(1).state()  # type: ignore[union-attr]
+    assert state == {"frame": 2, "url": "", "doing": "Click “Send”", "point": [0.5, 0.25], "point_seq": 1}
+    assert live.get(1).jpeg == b"\xff\xd8two"  # type: ignore[union-attr]
+    live.end(1)
+    assert live.get(1) is None
+
+
 @pytest.mark.skipif(find_browser() is None, reason="needs Edge, Chrome or Chromium")
 def test_a_real_run_finds_the_faults_of_the_test_app(tmp_path: Path) -> None:
     server, url = studio_app.start()
@@ -236,7 +273,11 @@ def test_a_real_run_finds_the_faults_of_the_test_app(tmp_path: Path) -> None:
         for draft in plan.rule_cases(pages, (studio_app.USER, studio_app.PASSWORD)):
             add_draft(studio, project.id, draft)
         run = studio.add_run(project.id, ["desktop"])
-        Runner(studio, tmp_path / "shots").run(run.id)
+        live = WatchedScreen()
+        Runner(studio, tmp_path / "shots", live=live).run(run.id)
+        # The live view got the screen of the browser while it worked, every click, and the address.
+        assert live.frames > 5 and live.clicks > 3 and live.addresses[0].startswith(url)
+        assert live.get(run.id) is None  # nothing is kept after the run
         cases = {c.id: c for c in studio.cases(project.id)}
         failed = sorted(cases[r.case_id].title for r in studio.results(run.id) if r.state == "failed")
         assert failed == [

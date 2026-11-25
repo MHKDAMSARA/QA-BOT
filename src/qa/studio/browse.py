@@ -217,6 +217,11 @@ class Browse:
         self._main: set[str] = set()  # ids of the requests for pages of the main frame
         self.traffic = Traffic()
         self.device = "desktop"
+        self.url = ""
+        # For the live view of a run: the pictures of the screencast, where a click lands, the address.
+        self.on_frame: Callable[[bytes], None] | None = None
+        self.on_point: Callable[[float, float, float, float], None] | None = None
+        self.on_url: Callable[[str], None] | None = None
 
     def __enter__(self) -> Browse:
         self._browser.__enter__()
@@ -240,8 +245,27 @@ class Browse:
 
     # ---------------------------------------------------------------- events
 
+    def watch(self, on_frame: Callable[[bytes], None], on_point: Callable[[float, float, float, float], None] | None = None,
+              on_url: Callable[[str], None] | None = None) -> None:
+        """Send the screen of the browser while it changes (a screencast), for the live view of a run."""
+        self.on_frame, self.on_point, self.on_url = on_frame, on_point, on_url
+        self.cdp.call("Page.startScreencast", {"format": "jpeg", "quality": 60, "maxWidth": 1366, "maxHeight": 1200, "everyNthFrame": 1})
+
+    def _point(self, x: float, y: float) -> None:
+        if self.on_point is not None:
+            width, height = SIZES.get(self.device, SIZES["desktop"])
+            self.on_point(x, y, width, height)
+
     def _event(self, event: dict[str, Any]) -> bool:
         method, params = event.get("method"), event.get("params") or {}
+        if method == "Page.screencastFrame":
+            self.cdp.send("Page.screencastFrameAck", {"sessionId": params.get("sessionId")})
+            if self.on_frame is not None:
+                try:
+                    self.on_frame(base64.b64decode(str(params.get("data", ""))))
+                except ValueError:
+                    pass
+            return True
         if method == "Fetch.requestPaused":
             url = str((params.get("request") or {}).get("url", ""))
             if self.guard.allows(url):
@@ -284,6 +308,9 @@ class Browse:
             frame = params.get("frame") or {}
             if not frame.get("parentId"):
                 self.traffic.navigated = True
+                self.url = str(frame.get("url", ""))[:500]
+                if self.on_url is not None:
+                    self.on_url(self.url)
         return False
 
     def _same_app(self, url: str) -> bool:
@@ -383,13 +410,16 @@ class Browse:
         if box.get("covered"):
             raise StepProblem(f"Something covers it, so it cannot be clicked ({box['covered']}).")
         x, y = float(box["x"]), float(box["y"])
+        self._point(x, y)
         self.cdp.call("Input.dispatchMouseEvent", {"type": "mouseMoved", "x": x, "y": y})
         self.cdp.call("Input.dispatchMouseEvent", {"type": "mousePressed", "x": x, "y": y, "button": "left", "clickCount": 1})
         self.cdp.call("Input.dispatchMouseEvent", {"type": "mouseReleased", "x": x, "y": y, "button": "left", "clickCount": 1})
         self.settle()
 
     def fill(self, selector: str, value: str) -> None:
-        self._find(selector)
+        box = self._find(selector)
+        if box.get("x") is not None:
+            self._point(float(box["x"]), float(box["y"]))
         ok = self.evaluate(
             "(() => { const el = document.querySelector(" + json.dumps(selector) + "); if (!el) return false; el.focus();"
             " const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;"

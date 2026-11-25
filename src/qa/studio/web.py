@@ -1,9 +1,13 @@
 """The pages of the AI QA engineer in the hub.
 
+Everything about one app lives in its project: the overview, the test cases, the runs,
+the live view, the bugs, the map of the app and (for a web app) its website audits. The
+sidebar shows the project you are in; Projects, All bugs and the tools are always there.
+
 Every page is built with qa.hubpages.el, so text from an app, a page or the model is
 always shown as text. The pages load one script of the tool (/static/app.js) and
-nothing else: their answers carry a policy that allows only that script and asks
-for news only from the hub itself.
+nothing else: their answers carry a policy that allows only that script and asks for
+news only from the hub itself.
 """
 
 from __future__ import annotations
@@ -17,21 +21,21 @@ import urllib.request
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 from qa import hubpages
 from qa.browsercheck import find_browser
 from qa.hubpages import Safe, el, join
 from qa.lab.machines import APP_FILES, TEMPLATES, Lab, template_for
 from qa.studio import xlsx
-from qa.studio.desktop import app_file
-from qa.upload import safe_name
-from qa.studio.icons import art, icon
 from qa.studio.db import BUG_STATES, DEVICES, Bug, Case, Project, Result, Run, Studio, StudioError
+from qa.studio.desktop import app_file
+from qa.studio.icons import icon
 from qa.studio.run import describe
 from qa.studio.worker import Worker
+from qa.upload import safe_name
 
 STUDIO_CSP = (
     "default-src 'none'; style-src 'self'; img-src 'self'; script-src 'self'; connect-src 'self'; "
@@ -42,8 +46,19 @@ KIND_WORDS = {"positive": "Positive", "negative": "Negative", "boundary": "Bound
 STATE_WORDS = {"new": "New", "exploring": "Reading the app", "planning": "Writing test cases", "ready": "Ready", "failed": "Failed",
                "queued": "Waiting", "running": "Running", "done": "Done", "stopped": "Stopped", "passed": "Passed",
                "skipped": "Not run", "waiting": "Waiting", "blocked": "Blocked", "confirmed": "Confirmed", "fixed": "Fixed",
-               "retest": "Retest", "closed": "Closed", "high": "High", "medium": "Medium", "low": "Low"}
+               "retest": "Retest", "closed": "Closed", "high": "High", "medium": "Medium", "low": "Low", "working": "Working"}
+FEED_ICONS = {"explore": "search", "plan": "sparkle", "start": "play", "case": "cursor", "retry": "refresh", "flaky": "refresh",
+              "pass": "check", "done": "check", "ready": "check", "bug": "bug", "fail": "x", "stop": "stop"}
+APP_KINDS = {"web": ("globe", "Web app"), "linux": ("window", "Linux app"), "windows": ("window", "Windows app")}
 _ID = r"(\d{1,9})"
+
+
+class Auditor(Protocol):
+    """The website audit of the hub (qa.publiccheck.PublicChecker)."""
+
+    def start(self, url: str, devices: list[str], purpose: str, words: str, client: str, *, strict: bool = True) -> str: ...
+
+    def get(self, report_id: str) -> Any: ...
 
 
 @dataclass
@@ -91,13 +106,30 @@ def duration(seconds: int) -> str:
     return f"{seconds // 60} min {seconds % 60:02d} s" if seconds < 3600 else f"{seconds // 3600} h {seconds % 3600 // 60} min"
 
 
-def heading(title: str, *, sub: object = "", back: tuple[str, str] | None = None, actions: list[Safe] | None = None,
-            tile: str = "") -> Safe:
-    top = el("a", icon("back"), back[0], href=back[1], class_="back") if back else Safe("")
-    name = el("h1", title)
-    left = el("div", top, el("div", el("span", icon(tile), class_="icon-tile"), el("div", name, el("p", sub) if sub else Safe("")),
-                             class_="title-row") if tile else join([name, el("p", sub) if sub else Safe("")]))
+def heading(title: str, *, sub: object = "", crumbs: list[tuple[str, str]] | None = None, actions: list[Safe] | None = None) -> Safe:
+    """The head of a page: where you are, the title, a line under it, and the buttons."""
+    trail = Safe("")
+    if crumbs:
+        parts: list[object] = []
+        for n, (name, href) in enumerate(crumbs):
+            if n:
+                parts.append(el("span", "/", class_="sep"))
+            parts.append(el("a", name, href=href))
+        trail = el("nav", *parts, class_="crumbs", aria_label="Breadcrumb")
+    left = el("div", trail, el("h1", title), el("p", sub, class_="sub") if sub else Safe(""))
     return el("div", left, el("div", *(actions or []), class_="actions-row"), class_="page-head")
+
+
+def type_badge(project: Project) -> Safe:
+    ic, label = APP_KINDS.get(project.kind, ("box", project.kind))
+    return el("span", icon(ic), label, class_="type-badge")
+
+
+def rate(passed: int, ran: int) -> Safe:
+    if not ran:
+        return el("span", "-", class_="faint")
+    share = round(100 * passed / ran)
+    return el("div", el("progress", value=str(passed), max=str(ran), class_="good" if share == 100 else ""), el("b", f"{share}%"), class_="rate")
 
 
 def check_url(text: str) -> str:
@@ -164,24 +196,70 @@ def model_server(base_url: str, timeout: float = 2.0) -> list[str] | None:
 class StudioWeb:
     def __init__(self, studio: Studio, worker: Worker, folder: Path, *, model: str = "",
                  model_url: str = "http://127.0.0.1:11434", machine: Callable[[], dict[str, Any]] | None = None,
-                 lab: Lab | None = None, uploads: Path | None = None) -> None:
+                 lab: Lab | None = None, uploads: Path | None = None, auditor: Auditor | None = None) -> None:
         self.studio = studio
         self.worker = worker
         self.folder = folder
-        self.lab = lab
-        self.uploads = uploads or folder / "uploads"
         self.model = model
         self.model_url = model_url
         self._machine = machine
+        self.lab = lab
+        self.uploads = uploads or folder / "uploads"
+        self.auditor = auditor
 
     # ---------------------------------------------------------------- frame
 
-    def _page(self, title: str, body: Safe, csrf: str, active: str, head: Safe | None = None, status: int = 200) -> Answer:
-        data = hubpages.page(title, body, csrf=csrf, active=active, script=True, head=head)
+    def sidebar(self, project: Project | None = None, section: str = "") -> Safe:
+        """The links on the left: the projects, the project you are in with all its parts, and the tools."""
+        code_paths = {path for _name, path in hubpages.CODE_TABS}
+        if section in code_paths:
+            section = "code"
+
+        def link(name: str, href: str, ic: str, key: str, count: object = None, count_class: str = "") -> Safe:
+            badge = el("span", str(count), class_=f"count {count_class}".strip()) if count not in (None, 0, "") else Safe("")
+            return el("a", icon(ic), el("span", name), badge, href=href, class_="nav on" if key == section else "nav")
+        open_bugs = len(self.studio.bugs(open_only=True))
+        parts: list[Safe] = [link("Projects", "/", "folder", "projects"), link("All bugs", "/bugs", "bug", "bugs", open_bugs)]
+        if project is not None:
+            base = f"/p/{project.id}"
+            last = (self.studio.runs(project.id, limit=1) or [None])[0]
+            live = last is not None and last.state in ("queued", "running")
+            where = project.url if project.kind == "web" else project.url.removeprefix("app:")
+            parts += [
+                el("div", "Project", class_="group-title"),
+                el("div", el("b", icon(APP_KINDS.get(project.kind, ("box", ""))[0]), project.name), el("span", where), class_="proj-switch"),
+                link("Overview", base, "home", "overview"),
+                link("Test cases", f"{base}/cases", "grid", "cases", len(self.studio.cases(project.id))),
+                link("Runs", f"{base}/runs", "play", "runs"),
+                link("Live", f"{base}/live", "eye", "live", "LIVE" if live else None, "live"),
+                link("Bugs", f"{base}/bugs", "bug", "pbugs", len(self.studio.bugs(project.id, open_only=True)), "bad"),
+                link("App map", f"{base}/map", "network", "map"),
+            ]
+            if project.kind == "web":
+                parts.append(link("Website audit", f"{base}/audit", "audit", "audit"))
+        else:
+            recent = self.studio.projects()[:6]
+            if recent:
+                parts.append(el("div", "Recent projects", class_="group-title"))
+                parts += [link(p.name, f"/p/{p.id}", APP_KINDS.get(p.kind, ("box", ""))[0], f"p{p.id}") for p in recent]
+        parts += [el("div", "Tools", class_="group-title"),
+                  link("Audit any website", "/new", "audit", "/new"),
+                  link("Code checks", "/dashboard", "code", "code"),
+                  link("Test lab", "/machines", "lab", "lab")]
+        return el("nav", *parts, class_="side-nav", aria_label="Main")
+
+    def _page(self, title: str, body: Safe, csrf: str, head: Safe | None = None, *, status: int = 200,
+              project: Project | None = None, section: str = "") -> Answer:
+        data = hubpages.page(title, body, csrf=csrf, script=True, head=head, nav=self.sidebar(project, section))
         return Answer(status, data, headers={"Content-Security-Policy": STUDIO_CSP})
 
-    def _missing(self, csrf: str, what: str = "This page") -> Answer:
-        return self._page("Not found", el("p", f"{what} does not exist.", class_="warn"), csrf, "", status=404)
+    def _project_head(self, project: Project, csrf: str, title: str, *, sub: object = "", extra: list[Safe] | None = None) -> Safe:
+        busy = project.state in ("exploring", "planning")
+        cases = self.studio.cases(project.id, enabled_only=True)
+        run = hubpages.form(f"/p/{project.id}/run", csrf, el("button", icon("play"), "Run all tests", type="submit", class_="primary",
+                                                             disabled=busy or not cases), class_="inline")
+        crumbs = [("Projects", "/"), (project.name, f"/p/{project.id}")] if title != project.name else [("Projects", "/")]
+        return heading(title, sub=sub, crumbs=crumbs, actions=[*(extra or []), run])
 
     # -------------------------------------------------------------- routing
 
@@ -196,9 +274,19 @@ class StudioWeb:
             if path == "/machines":
                 return self._machines(csrf)
             if m := re.fullmatch(rf"/p/{_ID}", path):
-                return self._project(int(m[1]), csrf, query.get("done", ""))
-            if m := re.fullmatch(rf"/p/{_ID}/pages", path):
-                return self._pages(int(m[1]), csrf)
+                return self._overview(int(m[1]), csrf, query.get("done", ""))
+            if m := re.fullmatch(rf"/p/{_ID}/cases", path):
+                return self._cases(int(m[1]), csrf)
+            if m := re.fullmatch(rf"/p/{_ID}/runs", path):
+                return self._runs(int(m[1]), csrf)
+            if m := re.fullmatch(rf"/p/{_ID}/live", path):
+                return self._live_page(int(m[1]), csrf)
+            if m := re.fullmatch(rf"/p/{_ID}/bugs", path):
+                return self._project_bugs(int(m[1]), csrf, query.get("show", "open"))
+            if m := re.fullmatch(rf"/p/{_ID}/(?:map|pages)", path):
+                return self._map(int(m[1]), csrf)
+            if m := re.fullmatch(rf"/p/{_ID}/audit", path):
+                return self._audit(int(m[1]), csrf)
             if m := re.fullmatch(rf"/p/{_ID}/screen\.jpg", path):
                 picture = self.folder / "shots" / "apps" / f"{int(m[1])}.jpg"
                 if picture.is_file():
@@ -218,10 +306,12 @@ class StudioWeb:
                 return self._feed(int(m[1]), _number(query.get("after", "0")))
             if m := re.fullmatch(rf"/api/run/{_ID}/live", path):
                 return self._live(int(m[1]), _number(query.get("after", "0")))
+            if m := re.fullmatch(rf"/api/run/{_ID}/frame\.jpg", path):
+                return self._frame(int(m[1]))
             if m := re.fullmatch(rf"/shot/{_ID}/({_ID}-{_ID}\.jpg)", path):
                 return self._shot(int(m[1]), m[2])
         except StudioError as err:
-            return self._page("Not found", el("p", str(err), class_="warn"), csrf, "", status=404)
+            return self._page("Not found", el("p", str(err), class_="warn"), csrf, status=404)
         return None
 
     def post(self, path: str, form: dict[str, str], csrf: str) -> Answer | None:
@@ -234,6 +324,8 @@ class StudioWeb:
                 project = self.studio.project(int(m[1]))
                 self.worker.prepare(project.id)
                 return redirect(f"/p/{project.id}")
+            if m := re.fullmatch(rf"/p/{_ID}/audit", path):
+                return self._start_audit(int(m[1]))
             if m := re.fullmatch(rf"/p/{_ID}/delete", path):
                 project = self.studio.project(int(m[1]))
                 for run in self.studio.runs(project.id, limit=100000):
@@ -254,87 +346,89 @@ class StudioWeb:
         except StudioError as err:
             if path.startswith("/api/"):
                 return as_json({"ok": False, "error": str(err)}, 400)
-            return self._page("Not done", el("p", str(err), class_="warn"), csrf, "", status=400)
+            return self._page("Not done", el("p", str(err), class_="warn"), csrf, status=400)
         return None
 
-    # ----------------------------------------------------------------- home
+    # ------------------------------------------------------------- projects
+
+    def _project_numbers(self, project: Project) -> dict[str, Any]:
+        last = (self.studio.runs(project.id, limit=1) or [None])[0]
+        counts = self.studio.counts(last.id) if last else {}
+        return {"last": last, "passed": counts.get("passed", 0), "ran": counts.get("passed", 0) + counts.get("failed", 0),
+                "bugs": self.studio.bugs(project.id, open_only=True), "cases": len(self.studio.cases(project.id))}
 
     def _home(self, csrf: str, done: str) -> Answer:
         projects = self.studio.projects()
         message = el("p", done[:200], class_="note") if done else Safe("")
-        machine = self.machine()
-        ready_parts = sum(1 for ok in (bool(machine["browser"]), machine["models"] is not None and self.model in (machine["models"] or []),
-                                       bool(machine["adb"]), bool(machine["docker"])) if ok)
-        runs = self.studio.runs(limit=500)
+        head = heading("Projects", sub="Every app you test, with its newest run.",
+                       actions=[el("a", icon("plus"), "New project", href="/test/new", class_="btn primary")])
+        if not projects:
+            empty = el("section", el("h2", "Test your first app"),
+                       el("p", "Give QA Bot a web app, or the file of a desktop app. It reads the app, writes the test cases a QA "
+                               "engineer would write, runs them and reports every bug with its steps and pictures."),
+                       el("div", el("a", icon("plus"), "New project", href="/test/new", class_="btn primary"),
+                          el("a", icon("audit"), "Website audit (read-only)", href="/new", class_="btn"), class_="actions-row"),
+                       class_="panel empty")
+            return self._page("Projects", join([message, empty]), csrf, head, section="projects")
+        week_ago = (datetime.now(UTC) - timedelta(days=7)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        runs = self.studio.runs(limit=1000)
         bugs = self.studio.bugs(open_only=True)
-        hero = el("section",
-                  el("div", el("h1", "What do you want to test today?"),
-                     el("p", "Pick the kind of app. QA Bot reads it, writes the test cases a QA engineer would write, runs them in a real "
-                             "browser, and reports every bug with its steps and pictures.", class_="lead")),
-                  el("div", el("a", el("b", str(len(runs))), el("span", "runs"), href="#recent"),
-                     el("a", el("b", str(len(bugs))), el("span", "open bugs"), href="/bugs"),
-                     el("a", el("b", str(ready_parts)), el("span", "of 4 test parts ready"), href="/machines"), class_="hero-stats"),
-                  class_="hero")
-        parts = [message, hero, self._types()]
-        if projects:
-            names = {p.id: p.name for p in projects}
-            rows = []
-            for project in projects:
-                last = (self.studio.runs(project.id, limit=1) or [None])[0]
-                counts = self.studio.counts(last.id) if last else {}
-                open_bugs = len(self.studio.bugs(project.id, open_only=True))
-                ran = counts.get("passed", 0) + counts.get("failed", 0)
-                line = f"{len(self.studio.cases(project.id))} test cases · " + (f"run {last.number} · {when(last.started_at or last.created_at)}" if last else "no run yet")
-                rows.append(el("a",
-                               el("span", icon("globe" if project.kind == "web" else "window"), class_="icon-tile"),
-                               el("div", el("b", project.name), el("span", line, class_="small"),
-                                  el("progress", value=str(counts.get("passed", 0)), max=str(max(1, ran))) if ran else Safe(""), class_="grow"),
-                               el("div", el("span", f"{round(100 * counts['passed'] / ran)}%" if ran else "-"),
-                                  pill("high", f"{open_bugs} open bugs" if open_bugs != 1 else "1 open bug") if open_bugs else pill(project.state), class_="proj-end"),
-                               href=f"/p/{project.id}", class_="proj"))
-            recent = self.studio.runs(limit=6)
-            run_rows = [el("tr", el("td", el("a", f"{names.get(r.project_id, '?')} · run {r.number}", href=f"/run/{r.id}")),
-                           el("td", pill(r.state)), el("td", ", ".join(r.devices), class_="hide-sm"),
-                           el("td", when(r.started_at or r.created_at), class_="faint hide-sm"))
-                        for r in recent]
-            parts.append(el("div",
-                            el("section", el("div", el("h2", "Projects"), el("a", icon("plus"), "New test", href="/test/new", class_="btn small soft"),
-                                             class_="card-head"), el("div", *rows, class_="proj-list"), class_="panel"),
-                            el("section", el("div", el("h2", "Recent runs", id="recent"), class_="card-head"),
-                               el("div", el("table", el("thead", el("tr", el("th", "Run"), el("th", "State"), el("th", "Screens", class_="hide-sm"),
-                                                         el("th", "Started", class_="hide-sm"))), el("tbody", *run_rows)), class_="scroll-x") if run_rows else el("p", "No run yet. Open a project and click Run all tests.", class_="faint"),
-                               class_="panel"),
-                            class_="grid-2"))
-        else:
-            parts.append(el("section", el("h2", "Test your first app"),
-                            el("p", "Give QA Bot the address of a web app that runs now, on this computer or on the internet. "
-                                    "Nothing is sent before you start a run, and forms are sent only when you say the app is yours."),
-                            el("div", el("a", icon("plus"), "New test", href="/test/new", class_="btn primary"),
-                               el("a", icon("audit"), "Website audit (read-only)", href="/new", class_="btn"), class_="actions-row"),
-                            class_="panel empty"))
-        return self._page("Projects", join(parts), csrf, "/", Safe(""))
+        high = sum(b.severity == "high" for b in bugs)
+        stats = el("div",
+                   el("div", el("span", "Projects"), el("b", str(len(projects))), class_="stat"),
+                   el("div", el("span", "Runs in the last 7 days"), el("b", str(sum((r.created_at or "") >= week_ago for r in runs))),
+                      el("small", f"{len(runs)} in all"), class_="stat"),
+                   el("div", el("span", "Open bugs"), el("b", str(len(bugs))), el("small", f"{high} high" if high else "none high"),
+                      class_="stat bad" if high else "stat"),
+                   el("div", el("span", "Running now"), el("b", str(sum(r.state in ("queued", "running") for r in runs))),
+                      el("small", "one job at a time"), class_="stat"),
+                   class_="stats")
+        rows = []
+        for project in projects:
+            n = self._project_numbers(project)
+            last = n["last"]
+            where = project.url if project.kind == "web" else project.url.removeprefix("app:")
+            rows.append(el("tr",
+                           el("td", el("a", el("b", project.name), href=f"/p/{project.id}"), el("span", where, class_="sub")),
+                           el("td", type_badge(project), class_="hide-sm"),
+                           el("td", str(n["cases"]), class_="num hide-sm"),
+                           el("td", pill(last.state) if last else pill(project.state),
+                              el("span", f"Run {last.number} · {when(last.started_at or last.created_at)}" if last else "No run yet", class_="sub")),
+                           el("td", rate(n["passed"], n["ran"]), class_="hide-sm"),
+                           el("td", el("a", str(len(n["bugs"])), href=f"/p/{project.id}/bugs", class_="code") if n["bugs"] else el("span", "0", class_="faint"),
+                              class_="num")))
+        table = el("section", el("div", el("table",
+                                           el("thead", el("tr", el("th", "Project"), el("th", "Type", class_="hide-sm"), el("th", "Cases", class_="num hide-sm"),
+                                                          el("th", "Newest run"), el("th", "Pass rate", class_="hide-sm"), el("th", "Open bugs", class_="num"))),
+                                           el("tbody", *rows)), class_="scroll-x"), class_="panel")
+        names = {p.id: p.name for p in projects}
+        recent = [el("tr", el("td", el("a", f"{names.get(r.project_id, '?')} · run {r.number}", href=f"/run/{r.id}")), el("td", pill(r.state)),
+                     el("td", ", ".join(r.devices), class_="hide-sm"), el("td", when(r.started_at or r.created_at), class_="faint hide-sm"))
+                  for r in runs[:8]]
+        recent_panel = el("section", el("div", el("h2", "Recent runs"), class_="card-head"),
+                          el("div", el("table", el("thead", el("tr", el("th", "Run"), el("th", "State"), el("th", "Screens", class_="hide-sm"),
+                                                                    el("th", "Started", class_="hide-sm"))), el("tbody", *recent)), class_="scroll-x"),
+                          class_="panel") if recent else Safe("")
+        return self._page("Projects", join([message, stats, table, recent_panel]), csrf, head, section="projects")
 
-    def _types(self) -> Safe:
+    # -------------------------------------------------------------- new project
+
+    def _kind_picker(self, kind: str) -> Safe:
         browser = bool(self.machine()["browser"])
         docker = self.lab.ready() if self.lab is not None else False
 
-        def card(kind: str, title: str, text: str, ready: bool, why: str, go: str, href: str, note: str) -> Safe:
-            state = pill("ready", "Ready") if ready else pill("off", why)
-            inner = [el("div", art(kind), class_="art"), el("div", el("b", title), state, class_="row"), el("p", text),
-                     el("span", go, icon("arrow"), class_="go") if ready else el("span", note, class_="small")]
-            return el("a", *inner, href=href, class_="type") if ready else el("div", *inner, class_="type off")
+        def option(key: str, ic: str, title: str, text: str, ready: bool, href: str) -> Safe:
+            inner = [el("b", icon(ic), title), el("span", text)]
+            if not ready:
+                return el("div", *inner, class_="kind-opt off")
+            return el("a", *inner, href=href, class_="kind-opt on" if key == kind else "kind-opt")
         return el("div",
-                  card("web", "Web app", "Websites and web apps, on desktop, tablet and phone screens.", browser, "No browser",
-                       "Test a web app", "/test/new", "Install Edge, Chrome or Chromium"),
-                  card("tablet", "Tablet", "Web apps at tablet size (820 × 1180). Pick the tablet screen in a new test.", browser,
-                       "No browser", "Test on a tablet", "/test/new", "Install Edge, Chrome or Chromium"),
-                  card("mobile", "Mobile app", "Android apps (.apk), installed on Android in a container.", False, "Needs Android",
-                       "", "", "Needs Android in Docker on a Linux server"),
-                  card("desktop", "Desktop app", "Linux programs, and Windows programs (.exe) in Wine, in a sealed test machine.",
-                       docker, "Needs Docker", "Test a desktop app", "/test/new?kind=desktop", "Start Docker to test desktop apps"),
-                  class_="types")
-
-    # ------------------------------------------------------------- new test
+                  option("web", "globe", "Web app", "A website or web app, at desktop, tablet and phone size." if browser else
+                         "Needs Edge, Chrome or Chromium on this machine.", browser, "/test/new"),
+                  option("desktop", "window", "Desktop app", "A Linux program, or a Windows program (.exe) in Wine, in a sealed machine."
+                         if docker else "Needs Docker on this machine (see Test lab).", docker, "/test/new?kind=desktop"),
+                  option("mobile", "phone", "Mobile app", "Android apps (.apk). Needs an Android device or emulator (see Test lab).", False, ""),
+                  class_="kind-picker")
 
     def _new(self, csrf: str, problem: str = "", values: dict[str, str] | None = None, *, kind: str = "") -> Answer:
         if kind == "desktop":
@@ -344,30 +438,31 @@ class StudioWeb:
         sizes = {"desktop": "1366 × 900", "tablet": "820 × 1180", "phone": "390 × 844"}
         device_icons = {"desktop": "laptop", "tablet": "tablet", "phone": "phone"}
 
-        def part(n: int, title: str, ic: str, *children: object) -> Safe:
-            return el("section", el("div", el("h2", el("span", icon(ic), class_="icon-tile"), f"{n}. {title}"), class_="card-head"), *children, class_="panel")
+        def part(title: str, *children: object) -> Safe:
+            return el("section", el("div", el("h2", title), class_="card-head"), *children, class_="panel")
         body = join([
+            self._kind_picker("web"),
             el("p", problem, class_="warn") if problem else Safe(""),
             hubpages.form("/test/new", csrf,
-                part(1, "Your app", "globe",
+                part("1. The app",
                      el("label", "Web address", for_="url"),
                      el("input", type="url", name="url", id="url", value=v.get("url", ""), placeholder="https://my-app.example", required=True),
                      el("p", "A web app that runs now: on this computer (http://localhost:3000) or on the internet.", class_="hint"),
                      el("label", "Name (optional)", for_="name"),
                      el("input", type="text", name="name", id="name", value=v.get("name", ""), maxlength="60")),
-                part(2, "Tell QA Bot about your app", "sparkle",
-                     el("label", "What does the app do?", for_="about"),
+                part("2. What the app does",
+                     el("label", "Description", for_="about"),
                      el("textarea", v.get("about", ""), name="about", id="about", maxlength="2000",
                         placeholder="For example: a hotel website. Guests search for rooms by date and book one with their name and email."),
                      el("p", "Write it the way you would tell a new QA engineer. The local AI model reads it and adds test cases for these journeys.", class_="hint")),
-                part(3, "Test account (optional)", "lock",
+                part("3. Test account (optional)",
                      el("p", "For apps with a login. The password is only typed into the login form. It never goes to the AI model and is never "
                              "shown in a report.", class_="hint"),
                      el("div",
                         el("div", el("label", "User name or email", for_="user"), el("input", type="text", name="user", id="user", value=v.get("user", ""), autocomplete="off")),
                         el("div", el("label", "Password", for_="secret"), el("input", type="password", name="secret", id="secret", autocomplete="new-password")),
                         class_="field-row")),
-                part(4, "Screens and permission", "shield",
+                part("4. Screens and permission",
                      el("div", *[el("label", el("input", type="checkbox", name=f"device_{d}", value="1", checked=d in devices),
                                     icon(device_icons[d]), f" {d.capitalize()} · {sizes[d]}", class_="check") for d in DEVICES], class_="device-picks"),
                      el("label", el("input", type="checkbox", name="may_change", value="1", checked=v.get("may_change") == "1"),
@@ -375,48 +470,51 @@ class StudioWeb:
                            el("span", " Without this, only read-only checks run: pages, links, layout, speed and field limits. "
                                       "Test a copy of your app, not the live one, when forms change real data.", class_="faint")),
                         class_="check consent")),
-                el("div", el("button", icon("play"), "Read the app and write the test plan", type="submit", class_="primary"), class_="actions-row"),
+                el("div", el("button", icon("play"), "Create the project and read the app", type="submit", class_="primary"), class_="actions-row"),
             ),
         ])
-        return self._page("New test", body, csrf, "/", heading("New test", back=("Projects", "/"),
-                                                                sub="QA Bot reads your app first and writes the test plan. Nothing runs before you start a run."))
+        return self._page("New project", body, csrf, heading("New project", crumbs=[("Projects", "/")],
+                                                              sub="QA Bot reads the app first and writes the test plan. Nothing runs before you start a run."),
+                          section="projects")
 
     def _new_desktop(self, csrf: str, problem: str = "", values: dict[str, str] | None = None) -> Answer:
         v = values or {}
         check = self.lab.check() if self.lab is not None else {"server": {}, "why": "This hub has no test lab."}
 
-        def part(n: int, title: str, ic: str, *children: object) -> Safe:
-            return el("section", el("div", el("h2", el("span", icon(ic), class_="icon-tile"), f"{n}. {title}"), class_="card-head"), *children, class_="panel")
-        docker = el("p", "Docker is ready: " + ", ".join(f"{k} {v}" for k, v in check["server"].items() if v), class_="note") if check["server"] else \
+        def part(title: str, *children: object) -> Safe:
+            return el("section", el("div", el("h2", title), class_="card-head"), *children, class_="panel")
+        docker = el("p", "Docker is ready: " + ", ".join(f"{k} {v}" for k, v in check["server"].items() if v), class_="info") if check["server"] else \
             el("p", f"Desktop apps run in Docker test machines, and Docker cannot be used now: {check['why']}", class_="warn")
         body = join([
+            self._kind_picker("desktop"),
             el("p", problem, class_="warn") if problem else Safe(""),
             docker,
             hubpages.form("/test/new", csrf,
                 el("input", type="hidden", name="kind", value="desktop"),
-                part(1, "Your app", "window",
+                part("1. The app",
                      el("label", "The app file", for_="app"),
                      el("input", type="file", name="app", id="app", required=True, accept=",".join(e for k in APP_FILES.values() for e in k)),
                      el("p", f"A Windows program ({', '.join(APP_FILES['windows'])}) runs in Wine; a Linux program "
                              f"({', '.join(APP_FILES['linux'])}) runs as it is. At most 400 MB.", class_="hint"),
                      el("label", "Name (optional)", for_="name"),
                      el("input", type="text", name="name", id="name", value=v.get("name", ""), maxlength="60")),
-                part(2, "Tell QA Bot about your app", "sparkle",
-                     el("label", "What does the app do?", for_="about"),
+                part("2. What the app does",
+                     el("label", "Description", for_="about"),
                      el("textarea", v.get("about", ""), name="about", id="about", maxlength="2000",
                         placeholder="For example: a contact book. You add a person with a name and an email, and save it."),
                      el("p", "Write it the way you would tell a new QA engineer.", class_="hint")),
-                part(3, "Where it runs", "shield",
+                part("3. Where it runs",
                      el("p", "Every test case starts a new test machine: Linux with a 1280 × 800 screen, no network, at most 2 CPUs and "
                              "2 GB of memory, and a user without rights. The app cannot reach this computer or the internet, and the machine "
                              "is deleted after the test. QA Bot reads the screen with OCR and clicks like a person.", class_="hint")),
-                el("div", el("button", icon("play"), "Start the app and write the test plan", type="submit", class_="primary",
+                el("div", el("button", icon("play"), "Create the project and start the app", type="submit", class_="primary",
                              disabled=not check["server"]), class_="actions-row"),
                 enctype="multipart/form-data",
             ),
         ])
-        return self._page("New test", body, csrf, "/", heading("New test: a desktop app", back=("Projects", "/"), tile="window",
-                                                                sub="QA Bot starts your app in a sealed test machine, reads its screen and writes the test plan."))
+        return self._page("New project", body, csrf, heading("New project", crumbs=[("Projects", "/")],
+                                                              sub="QA Bot starts the app in a sealed test machine, reads its screen and writes the test plan."),
+                          section="projects")
 
     def _create_desktop(self, form: dict[str, str], csrf: str) -> Answer:
         values = {"name": form.get("name", "")[:60], "about": form.get("about", "")[:2000]}
@@ -458,78 +556,115 @@ class StudioWeb:
 
     # -------------------------------------------------------------- project
 
-    def _project(self, project_id: int, csrf: str, done: str) -> Answer:
+    def _overview(self, project_id: int, csrf: str, done: str) -> Answer:
         project = self.studio.project(project_id)
+        n = self._project_numbers(project)
         cases = self.studio.cases(project.id)
-        runs = self.studio.runs(project.id, limit=20)
-        bugs = self.studio.bugs(project.id, open_only=True)
+        runs = self.studio.runs(project.id, limit=1000)
+        bugs: list[Bug] = n["bugs"]
+        last: Run | None = n["last"]
         busy = project.state in ("exploring", "planning")
-        latest = self._latest_results(runs[0].id) if runs else {}
-        actions = [
-            hubpages.form(f"/p/{project.id}/run", csrf, el("button", icon("play"), "Run all tests", type="submit", class_="primary",
-                                                            disabled=busy or not any(c.enabled for c in cases)), class_="inline"),
-            hubpages.form(f"/p/{project.id}/prepare", csrf, el("button", icon("refresh"), "Read the app again", type="submit", disabled=busy), class_="inline",
-                          data_confirm="Read the app again? The cases are written again; their numbers, your changes and the old results stay."),
-            hubpages.form(f"/p/{project.id}/delete", csrf, el("button", icon("trash"), "Delete", type="submit", class_="danger"), class_="inline",
-                          data_confirm=f"Delete {project.name}, with its runs, pictures and bugs?"),
-        ]
-        if project.kind == "web":
-            sub = join([el("a", project.url, href=project.url, rel="noreferrer noopener", target="_blank"), " · ", pill(project.state), " · ",
-                        pill("info", "Sends forms") if project.may_change else pill("off", "Read-only")])
-        else:
-            sub = join([el("span", project.url.removeprefix("app:"), class_="code"), " · ", pill(project.state), " · ",
-                        pill("info", TEMPLATES[project.kind].title)])
-        head = heading(project.name, sub=sub, back=("Projects", "/"), actions=actions, tile="globe" if project.kind == "web" else "window")
+        sub = join([type_badge(project), " · ", pill(project.state)])
+        head = self._project_head(project, csrf, project.name, sub=sub)
         parts: list[Safe] = [el("p", done[:200], class_="note") if done else Safe("")]
         if busy or project.state == "failed" or not cases:
-            parts.append(el("section",
-                            el("div", el("h2", icon("sparkle"), "Reading the app" if busy else "Preparing stopped" if project.state == "failed" else "Not ready"),
-                               el("span", project.note or "", data_state=True, class_="small"), class_="card-head"),
+            title = "Reading the app" if busy else "Reading the app stopped" if project.state == "failed" else "Not ready"
+            parts.append(el("section", el("div", el("h2", title), el("span", project.note or "", data_state=True, class_="small"), class_="card-head"),
                             el("ol", class_="feed"), class_="panel", data_feed=f"/api/project/{project.id}/feed"))
-        features = sorted({c.feature for c in cases})
-        pages = len(self.studio.pages(project.id))
+        severities = Counter(b.severity for b in bugs)
         parts.append(el("div",
-                        el("div", el("b", str(len(cases))), el("span", "test cases"), class_="stat"),
-                        el("div", el("b", str(pages)), el("span", "pages read" if project.kind == "web" else "screens read"), class_="stat"),
-                        el("div", el("b", str(len(runs))), el("span", "runs"), class_="stat"),
-                        el("div", el("b", str(len(bugs))), el("span", "open bugs"), class_="stat bad" if bugs else "stat"),
+                        el("div", el("span", "Test cases"), el("b", str(len(cases))),
+                           el("small", f"{sum(c.source == 'rule' for c in cases)} from the QA rules · {sum(c.source == 'ai' for c in cases)} from the AI"),
+                           class_="stat"),
+                        el("div", el("span", "Newest run"), el("b", f"{round(100 * n['passed'] / n['ran'])}%" if n["ran"] else "-"),
+                           el("small", f"passed · run {last.number}, {when(last.started_at or last.created_at)}" if last else "no run yet"),
+                           class_="stat good" if n["ran"] and n["passed"] == n["ran"] else "stat"),
+                        el("div", el("span", "Open bugs"), el("b", str(len(bugs))),
+                           el("small", " · ".join(f"{severities[s]} {s}" for s in ("high", "medium", "low") if severities[s]) or "none"),
+                           class_="stat bad" if severities["high"] else "stat"),
+                        el("div", el("span", "Runs"), el("b", str(len(runs))), el("small", ", ".join(project.devices)), class_="stat"),
                         class_="stats"))
-        if cases:
-            rows = [self._case_row(n, case, latest.get(case.id)) for n, case in enumerate(cases, start=1)]
-            letters = el("tr", el("th", "", class_="rn"), *[el("th", chr(65 + i)) for i in range(9)], class_="letters")
-            heads = el("tr", el("th", "#", class_="rn"), *[el("th", h) for h in ("ID", "Feature", "Test case", "Type", "Priority", "Expected result",
-                                                                                  "Test data", "Last result", "On")], class_="heads")
-            tools = el("div",
-                       el("input", type="text", placeholder="Find a test case", data_find=True, aria_label="Find a test case"),
-                       el("select", el("option", "All features", value=""), *[el("option", f, value=f) for f in features], data_feature=True, aria_label="Feature"),
-                       el("span", el("span", str(len(cases)), data_shown=True), " shown · double-click a cell to edit · Enter saves · Esc cancels", class_="small"),
-                       class_="sheet-tools")
-            sheet = el("div", el("table", el("thead", letters, heads), el("tbody", *rows), class_="sheet"), class_="sheet-box")
-            parts.append(el("section",
-                            el("div", el("h2", el("span", icon("grid"), class_="icon-tile"), "Test cases"),
-                               el("div", el("span", f"{sum(c.source == 'rule' for c in cases)} from the QA rules · {sum(c.source == 'ai' for c in cases)} from the AI model",
-                                            class_="small"), el("a", icon("eye"), "Pages read" if project.kind == "web" else "Screen read", href=f"/p/{project.id}/pages",
-                                                 class_="btn small soft"), class_="actions-row"),
-                               class_="card-head"),
-                            tools, sheet, class_="panel"))
-        if runs:
-            run_rows = []
-            for run in runs:
-                counts = self.studio.counts(run.id)
-                ran = counts["passed"] + counts["failed"]
-                run_rows.append(el("tr", el("td", el("a", f"Run {run.number}", href=f"/run/{run.id}")), el("td", pill(run.state)),
-                                   el("td", f"{counts['passed']} passed, {counts['failed']} failed" + (f", {counts['skipped']} not run" if counts["skipped"] else "")),
-                                   el("td", el("progress", value=str(counts["passed"]), max=str(max(1, ran))), class_="hide-sm"),
-                                   el("td", ", ".join(run.devices), class_="hide-sm"), el("td", when(run.started_at or run.created_at), class_="faint hide-sm")))
-            run_table = el("div", el("table", el("thead", el("tr", el("th", "Run"), el("th", "State"), el("th", "Results"), el("th", "Passed", class_="hide-sm"),
-                                                                  el("th", "Screens", class_="hide-sm"), el("th", "Started", class_="hide-sm"))),
-                                  el("tbody", *run_rows)), class_="scroll-x")
-            parts.append(el("section", el("div", el("h2", el("span", icon("play"), class_="icon-tile"), "Runs"), class_="card-head"), run_table, class_="panel"))
-        if bugs:
-            parts.append(el("section", el("div", el("h2", el("span", icon("bug"), class_="icon-tile bad"), "Open bugs"),
-                                             el("a", "All bugs", href="/bugs", class_="small"), class_="card-head"),
-                            self._bug_table(bugs, {project.id: project.name}, with_project=False, boxed=False), class_="panel"))
-        return self._page(project.name, join(parts), csrf, "/", head)
+        left: list[Safe] = []
+        if last is not None:
+            counts = self.studio.counts(last.id)
+            by_feature: dict[str, Counter[str]] = {}
+            case_of = {c.id: c for c in self.studio.cases(project.id, retired=True)}
+            for result in self.studio.results(last.id):
+                case = case_of.get(result.case_id)
+                if case is not None:
+                    by_feature.setdefault(case.feature, Counter())[result.state] += 1
+            rows = [el("tr", el("td", feature), el("td", rate(c["passed"], c["passed"] + c["failed"])),
+                       el("td", el("span", f"{c['failed']} failed", class_="pill failed") if c["failed"] else el("span", "passed", class_="pill passed")))
+                    for feature, c in by_feature.items()]
+            left.append(el("section",
+                           el("div", el("h2", f"Newest run · run {last.number}"),
+                              el("div", el("a", "Open", href=f"/run/{last.id}", class_="btn small"),
+                                 el("a", icon("download"), "Excel", href=f"/run/{last.id}/export.xlsx", class_="btn small"), class_="actions-row"),
+                              class_="card-head"),
+                           el("p", pill(last.state), f"  {counts['passed']} passed · {counts['failed']} failed · "
+                                                      f"{counts['skipped'] + counts['blocked']} not run", class_="small"),
+                           el("div", el("table", el("thead", el("tr", el("th", "Feature"), el("th", "Passed"), el("th", "Result"))),
+                                        el("tbody", *rows)), class_="scroll-x") if rows else Safe(""),
+                           class_="panel"))
+        else:
+            left.append(el("section", el("div", el("h2", "Newest run"), class_="card-head"),
+                           el("p", "No run yet. Check the test cases, then click Run all tests.", class_="faint"), class_="panel"))
+        left.append(el("section",
+                       el("div", el("h2", "Open bugs"), el("a", "All bugs of this project", href=f"/p/{project.id}/bugs", class_="small"), class_="card-head"),
+                       self._bug_table(bugs[:8], {}, with_project=False, short=True) if bugs else el("p", "No open bug.", class_="faint"),
+                       class_="panel"))
+        where = el("a", project.url, href=project.url, rel="noreferrer noopener", target="_blank") if project.kind == "web" \
+            else el("span", project.url.removeprefix("app:"), class_="code")
+        facts = el("dl",
+                   el("dt", "Type"), el("dd", type_badge(project)),
+                   el("dt", "Address" if project.kind == "web" else "File"), el("dd", where),
+                   el("dt", "Screens"), el("dd", ", ".join(project.devices)),
+                   *([el("dt", "Forms"), el("dd", "Sent (the app is yours)" if project.may_change else "Not sent (read-only)")]
+                     if project.kind == "web" else []),
+                   *([el("dt", "Machine"), el("dd", TEMPLATES[project.kind].title + ", no network")] if project.kind in TEMPLATES else []),
+                   *([el("dt", "Test account"), el("dd", project.login_user)] if project.login_user else []),
+                   el("dt", "Description"), el("dd", project.description or "-"),
+                   el("dt", "Created"), el("dd", when(project.created_at)),
+                   class_="kv")
+        manage = el("div",
+                    hubpages.form(f"/p/{project.id}/prepare", csrf, el("button", icon("refresh"), "Read the app again", type="submit", disabled=busy),
+                                  class_="inline", data_confirm="Read the app again? The cases are written again; their numbers, your changes and "
+                                                                "the old results stay."),
+                    hubpages.form(f"/p/{project.id}/delete", csrf, el("button", icon("trash"), "Delete project", type="submit", class_="danger"),
+                                  class_="inline", data_confirm=f"Delete {project.name}, with its runs, pictures and bugs?"),
+                    class_="actions-row")
+        events = self.studio.events(project_id=project.id, limit=1000)[-8:]
+        activity = el("ol", *[el("li", el("span", icon(FEED_ICONS.get(e.kind, "cursor")), class_="bubble"), el("span", e.text),
+                                 el("time", when(e.at)[-5:]), class_=e.kind) for e in events],
+                      class_="feed") if events else el("p", "-", class_="faint")
+        right = [el("section", el("div", el("h2", "About this app"), class_="card-head"), facts, el("h3", "Manage"), manage, class_="panel"),
+                 el("section", el("div", el("h2", "Reading the app"), el("a", "App map", href=f"/p/{project.id}/map", class_="small"), class_="card-head"),
+                    activity, class_="panel")]
+        parts.append(el("div", el("div", *left), el("div", *right), class_="split"))
+        return self._page(project.name, join(parts), csrf, head, project=project, section="overview")
+
+    def _cases(self, project_id: int, csrf: str) -> Answer:
+        project = self.studio.project(project_id)
+        cases = self.studio.cases(project.id)
+        runs = self.studio.runs(project.id, limit=1)
+        latest = self._latest_results(runs[0].id) if runs else {}
+        sub = f"{len(cases)} cases · {sum(c.source == 'rule' for c in cases)} from the QA rules · {sum(c.source == 'ai' for c in cases)} from the AI model"
+        head = self._project_head(project, csrf, "Test cases", sub=sub)
+        if not cases:
+            body = el("section", el("h2", "No test cases yet"), el("p", "QA Bot writes them when it reads the app."), class_="panel empty")
+            return self._page("Test cases", body, csrf, head, project=project, section="cases")
+        features = sorted({c.feature for c in cases})
+        rows = [self._case_row(n, case, latest.get(case.id)) for n, case in enumerate(cases, start=1)]
+        letters = el("tr", el("th", "", class_="rn"), *[el("th", chr(65 + i)) for i in range(9)], class_="letters")
+        heads = el("tr", el("th", "#", class_="rn"), *[el("th", h) for h in ("ID", "Feature", "Test case", "Type", "Priority", "Expected result",
+                                                                              "Test data", "Last result", "On")], class_="heads")
+        tools = el("div",
+                   el("input", type="text", placeholder="Find a test case", data_find=True, aria_label="Find a test case"),
+                   el("select", el("option", "All features", value=""), *[el("option", f, value=f) for f in features], data_feature=True, aria_label="Feature"),
+                   el("span", el("span", str(len(cases)), data_shown=True), " shown · double-click a cell to edit · Enter saves · Esc cancels", class_="small"),
+                   class_="sheet-tools")
+        sheet = el("div", el("table", el("thead", letters, heads), el("tbody", *rows), class_="sheet"), class_="sheet-box")
+        return self._page("Test cases", join([tools, sheet]), csrf, head, project=project, section="cases")
 
     def _latest_results(self, run_id: int) -> dict[int, str]:
         found: dict[int, str] = {}
@@ -564,7 +699,57 @@ class StudioWeb:
         case = self.studio.update_case(case_id, **{name: value})
         return as_json({"ok": True, "value": getattr(case, name)})
 
-    def _pages(self, project_id: int, csrf: str) -> Answer:
+    def _runs(self, project_id: int, csrf: str) -> Answer:
+        project = self.studio.project(project_id)
+        runs = self.studio.runs(project.id, limit=200)
+        head = self._project_head(project, csrf, "Runs", sub=f"{len(runs)} runs of this project, the newest first.")
+        if not runs:
+            body = el("section", el("h2", "No run yet"), el("p", "Click Run all tests to run the test cases."), class_="panel empty")
+            return self._page("Runs", body, csrf, head, project=project, section="runs")
+        rows = []
+        for run in runs:
+            counts = self.studio.counts(run.id)
+            ran = counts["passed"] + counts["failed"]
+            took = seconds_between(run.started_at, run.ended_at)
+            rows.append(el("tr", el("td", el("a", el("b", f"Run {run.number}"), href=f"/run/{run.id}")), el("td", pill(run.state)),
+                           el("td", f"{counts['passed']} passed · {counts['failed']} failed" + (f" · {counts['skipped'] + counts['blocked']} not run"
+                                                                                                if counts["skipped"] + counts["blocked"] else "")),
+                           el("td", rate(counts["passed"], ran), class_="hide-sm"),
+                           el("td", ", ".join(run.devices), class_="hide-sm"),
+                           el("td", when(run.started_at or run.created_at), el("span", duration(took) if took else "", class_="sub"), class_="hide-sm"),
+                           el("td", el("a", icon("download"), "Excel", href=f"/run/{run.id}/export.xlsx", class_="btn small"), class_="hide-sm")))
+        table = el("section", el("div", el("table", el("thead", el("tr", el("th", "Run"), el("th", "State"), el("th", "Results"),
+                                                                       el("th", "Pass rate", class_="hide-sm"), el("th", "Screens", class_="hide-sm"),
+                                                                       el("th", "Started", class_="hide-sm"), el("th", "", class_="hide-sm"))),
+                                               el("tbody", *rows)), class_="scroll-x"), class_="panel")
+        return self._page("Runs", table, csrf, head, project=project, section="runs")
+
+    def _live_page(self, project_id: int, csrf: str) -> Answer:
+        project = self.studio.project(project_id)
+        last = (self.studio.runs(project.id, limit=1) or [None])[0]
+        if last is not None and last.state in ("queued", "running"):
+            return redirect(f"/run/{last.id}")
+        head = self._project_head(project, csrf, "Live", sub="Watch QA Bot test the app, step by step.")
+        body = el("section", el("h2", "No run is working now"),
+                  el("p", "Start a run and this page shows the screen of the test browser or test machine live, with every click and every result."),
+                  el("div", el("a", f"Open the newest run (run {last.number})", href=f"/run/{last.id}", class_="btn"), class_="actions-row") if last else Safe(""),
+                  class_="panel empty")
+        return self._page("Live", body, csrf, head, project=project, section="live")
+
+    def _project_bugs(self, project_id: int, csrf: str, show: str) -> Answer:
+        project = self.studio.project(project_id)
+        every = self.studio.bugs(project.id)
+        picked = [b for b in every if (b.state != "closed" if show == "open" else b.state == "closed" if show == "closed" else True)]
+        tabs = el("nav", *[el("a", f"{label} ({n})", href=f"/p/{project.id}/bugs?show={key}", class_="on" if show == key else "")
+                           for key, label, n in (("open", "Open", sum(b.state != "closed" for b in every)),
+                                                 ("closed", "Closed", sum(b.state == "closed" for b in every)), ("all", "All", len(every)))],
+                  class_="sub")
+        head = self._project_head(project, csrf, "Bugs", sub="Every bug that a run found in this app. A bug closes itself when its test passes again.")
+        body = join([tabs, el("section", self._bug_table(picked, {}, with_project=False), class_="panel") if picked
+                     else el("section", el("p", "No bugs here.", class_="faint"), class_="panel empty")])
+        return self._page("Bugs", body, csrf, head, project=project, section="pbugs")
+
+    def _map(self, project_id: int, csrf: str) -> Answer:
         project = self.studio.project(project_id)
         if project.kind != "web":
             return self._screen(project, csrf)
@@ -574,12 +759,14 @@ class StudioWeb:
             rows.append(el("tr", el("td", el("b", title or "(no title)"), el("span", url, class_="sub")),
                            el("td", str(len(forms)), class_="num"),
                            el("td", str(sum(len(f.get("fields") or []) for f in forms)), class_="num"),
-                           el("td", str(len(snap.get("links") or [])), class_="num"),
-                           el("td", ", ".join(h for h in snap.get("headings") or [])[:120] or "-", class_="faint")))
-        body = el("div", el("table", el("thead", el("tr", el("th", "Page"), el("th", "Forms", class_="num"), el("th", "Fields", class_="num"),
-                                                       el("th", "Links", class_="num"), el("th", "Headings"))), el("tbody", *rows)), class_="table-box")
-        return self._page("Pages read", body, csrf, "/", heading("Pages read", back=(project.name, f"/p/{project.id}"),
-                                                                  sub="What QA Bot found when it read the app (only by opening pages, never by sending forms)."))
+                           el("td", str(len(snap.get("links") or [])), class_="num hide-sm"),
+                           el("td", ", ".join(h for h in snap.get("headings") or [])[:120] or "-", class_="faint hide-sm")))
+        head = self._project_head(project, csrf, "App map", sub="The pages QA Bot found when it read the app (only by opening pages, never by sending forms).")
+        body = el("section", el("div", el("table", el("thead", el("tr", el("th", "Page"), el("th", "Forms", class_="num"), el("th", "Fields", class_="num"),
+                                                                     el("th", "Links", class_="num hide-sm"), el("th", "Headings", class_="hide-sm"))),
+                                              el("tbody", *rows)), class_="scroll-x"), class_="panel") if rows \
+            else el("section", el("p", "No page was read yet.", class_="faint"), class_="panel empty")
+        return self._page("App map", body, csrf, head, project=project, section="map")
 
     def _screen(self, project: Project, csrf: str) -> Answer:
         found = self.studio.pages(project.id)
@@ -598,9 +785,48 @@ class StudioWeb:
                   el("div", el("section", el("div", el("h2", "What QA Bot found"), class_="card-head"), facts, class_="panel"),
                      el("section", el("div", el("h2", "Text on the screen (OCR)"), class_="card-head"),
                         el("pre", "\n".join(data.get("lines") or []) or data.get("log") or "-"), class_="panel")),
-                  class_="grid-2")
-        return self._page("Screen read", body, csrf, "/", heading("Screen read", back=(project.name, f"/p/{project.id}"),
-                                                                   sub="What QA Bot saw when it started the app in a test machine."))
+                  class_="split")
+        head = self._project_head(project, csrf, "App map", sub="What QA Bot saw when it started the app in a test machine.")
+        return self._page("App map", body, csrf, head, project=project, section="map")
+
+    def _audit(self, project_id: int, csrf: str) -> Answer:
+        project = self.studio.project(project_id)
+        head = self._project_head(project, csrf, "Website audit", sub="A read-only check of the site: links, speed, safety headers, "
+                                                                     "accessibility and phone layout, with pictures.")
+        if project.kind != "web":
+            body = el("section", el("p", "A website audit is for web apps.", class_="faint"), class_="panel empty")
+            return self._page("Website audit", body, csrf, head, project=project, section="audit")
+        start = hubpages.form(f"/p/{project.id}/audit", csrf, el("button", icon("audit"), "Run a website audit", type="submit", class_="primary"),
+                              class_="inline")
+        rows = []
+        for report_id, url, made in self.studio.audits(project.id):
+            report = self.auditor.get(report_id) if self.auditor is not None else None
+            state = report.state if report is not None else "expired"
+            found = len(report.findings) if report is not None and report.state == "done" else None
+            rows.append(el("tr", el("td", el("a", when(made), href=f"/r/{report_id}") if report is not None else when(made)),
+                           el("td", pill("off", "Expired") if report is None else pill(state)),
+                           el("td", "-" if found is None else f"{found} problem{'s' if found != 1 else ''}"),
+                           el("td", url, class_="faint hide-sm")))
+        listing = el("div", el("table", el("thead", el("tr", el("th", "Audit"), el("th", "State"), el("th", "Found"), el("th", "Address", class_="hide-sm"))),
+                               el("tbody", *rows)), class_="scroll-x") if rows else el("p", "No audit yet.", class_="faint")
+        body = join([
+            el("section", el("div", el("h2", project.url), start, class_="card-head"),
+               el("p", "The audit never sends a form and never logs in. It opens at most 5 pages of the site, at desktop and phone size. "
+                       "A report is kept for a day.", class_="small"), class_="panel"),
+            el("section", el("div", el("h2", "Audits of this app"), class_="card-head"), listing, class_="panel"),
+        ])
+        return self._page("Website audit", body, csrf, head, project=project, section="audit")
+
+    def _start_audit(self, project_id: int) -> Answer:
+        project = self.studio.project(project_id)
+        if project.kind != "web" or self.auditor is None:
+            raise StudioError("A website audit is for web apps, and it needs the audit tool of the hub.")
+        try:
+            report_id = self.auditor.start(project.url, ["desktop", "phone"], project.description[:500], "", "owner", strict=False)
+        except Exception as err:  # noqa: BLE001 - the audit says why it cannot start (for example a full queue)
+            raise StudioError(str(err)) from err
+        self.studio.add_audit(project.id, report_id, project.url)
+        return redirect(f"/r/{report_id}")
 
     def _start(self, project_id: int, form: dict[str, str]) -> Answer:
         project = self.studio.project(project_id)
@@ -613,50 +839,57 @@ class StudioWeb:
 
     # ------------------------------------------------------------------ run
 
+    def _run_crumbs(self, project: Project, run: Run) -> list[tuple[str, str]]:
+        return [("Projects", "/"), (project.name, f"/p/{project.id}"), ("Runs", f"/p/{project.id}/runs"), (f"Run {run.number}", f"/run/{run.id}")]
+
     def _run(self, run_id: int, csrf: str) -> Answer:
         run = self.studio.run(run_id)
         project = self.studio.project(run.project_id)
         counts = self.studio.counts(run.id)
-        title = f"{project.name} · run {run.number}"
-        back = (project.name, f"/p/{project.id}")
-        if run.state in ("queued", "running"):
-            stop = hubpages.form(f"/run/{run.id}/stop", csrf, el("button", icon("stop"), "Stop", type="submit", class_="danger"), class_="inline",
-                                 data_confirm="Stop this run? The results so far are kept.")
-            done = counts["passed"] + counts["failed"] + counts["skipped"] + counts["blocked"]
-            device = run.devices[0] if run.devices else "desktop"
-            frame = el("div",
-                       el("div", el("i"), el("i"), el("i"), el("span", project.url if project.kind == "web" else
-                                                                 f"{project.url.removeprefix('app:')} · {TEMPLATES[project.kind].title} test machine"),
-                          class_="chrome"),
-                       el("div", class_="notch"),
-                       el("div", el("img", alt="The screen of the test browser", data_shot=True, hidden=True),
-                          el("p", "The first picture comes with the first step.", class_="faint", data_noshot=True), class_="screen"),
-                       class_=f"device {device}", data_device=True)
-            body = el("div",
-                      el("section", el("div", el("h2", el("span", "LIVE", class_="pill live"), el("span", "Starting…", data_now=True)), class_="card-head"),
-                         frame, el("p", "", data_step=True, class_="now-line"), class_="panel stage"),
-                      el("section",
-                         el("div", el("h2", "Progress"), el("span", el("span", str(done), data_count="done"), " of ",
-                                                            el("span", str(counts["total"]), data_count="total"), " results", class_="small"), class_="card-head"),
-                         el("progress", value=str(done), max=str(max(1, counts["total"]))),
-                         el("div", el("span", icon("check"), el("b", str(counts["passed"]), data_count="passed"), " passed", class_="pill passed plain"),
-                            el("span", icon("x"), el("b", str(counts["failed"]), data_count="failed"), " failed", class_="pill failed plain"),
-                            el("span", icon("blocked"), el("b", str(counts["skipped"]), data_count="skipped"), " not run", class_="pill skipped plain"),
-                            class_="counts"),
-                         el("h3", "What QA Bot is doing"),
-                         el("ol", class_="feed"),
-                         class_="panel"),
-                      class_="live-grid", data_live=f"/api/run/{run.id}/live")
-            where = f"On {', '.join(run.devices)}" if project.kind == "web" else f"A fresh {TEMPLATES[project.kind].title} machine for each case"
-            return self._page(title, body, csrf, "/", heading(title, back=back, sub=f"{where} · started {when(run.started_at or run.created_at)}",
-                                                              actions=[stop], tile="play"))
-        return self._summary(run, project, counts, csrf, title, back)
+        title = f"Run {run.number}"
+        if run.state not in ("queued", "running"):
+            return self._summary(run, project, counts, csrf)
+        stop = hubpages.form(f"/run/{run.id}/stop", csrf, el("button", icon("stop"), "Stop", type="submit", class_="danger"), class_="inline",
+                             data_confirm="Stop this run? The results so far are kept.")
+        done = counts["passed"] + counts["failed"] + counts["skipped"] + counts["blocked"]
+        device = run.devices[0] if run.devices else "desktop"
+        address = project.url if project.kind == "web" else f"{project.url.removeprefix('app:')} · {TEMPLATES[project.kind].title} test machine"
+        frame = el("div",
+                   el("div", el("i"), el("i"), el("i"), el("span", address, data_address=True), class_="chrome"),
+                   el("div", class_="notch"),
+                   el("div", el("div", el("img", alt="The screen of the test browser, live", data_shot=True, hidden=True),
+                                    el("span", class_="cursor", data_cursor=True, hidden=True), class_="shot-wrap"),
+                      el("p", "The screen shows here as soon as the test starts.", class_="faint", data_noshot=True), class_="screen"),
+                   class_=f"device {device}", data_device=True)
+        where = f"On {', '.join(run.devices)}" if project.kind == "web" else f"A fresh {TEMPLATES[project.kind].title} machine for each case"
+        body = el("div",
+                  el("section", el("div", el("h2", el("span", "LIVE", class_="pill live"), el("span", "Starting…", data_now=True)), class_="card-head"),
+                     frame, el("p", "", data_action=True, class_="action-line"), el("p", "", data_step=True, class_="now-line"), class_="panel stage"),
+                  el("section",
+                     el("div", el("h2", "This test case"), class_="card-head"),
+                     el("p", "", data_current=True, class_="small"),
+                     el("ol", class_="steps live-steps", data_casesteps=True),
+                     el("div", el("h2", "Progress"), el("span", el("span", str(done), data_count="done"), " of ",
+                                                        el("span", str(counts["total"]), data_count="total"), " results", class_="small"),
+                        class_="card-head spaced"),
+                     el("progress", value=str(done), max=str(max(1, counts["total"]))),
+                     el("div", el("span", icon("check"), el("b", str(counts["passed"]), data_count="passed"), " passed", class_="pill passed plain"),
+                        el("span", icon("x"), el("b", str(counts["failed"]), data_count="failed"), " failed", class_="pill failed plain"),
+                        el("span", icon("blocked"), el("b", str(counts["skipped"]), data_count="skipped"), " not run", class_="pill skipped plain"),
+                        class_="counts"),
+                     el("h3", "What QA Bot is doing"),
+                     el("ol", class_="feed"),
+                     class_="panel"),
+                  class_="live-grid", data_live=f"/api/run/{run.id}/live")
+        head = heading(title, crumbs=self._run_crumbs(project, run)[:-1], sub=f"{where} · started {when(run.started_at or run.created_at)}",
+                       actions=[stop])
+        return self._page(f"{title} · {project.name}", body, csrf, head, project=project, section="live")
 
-    def _summary(self, run: Run, project: Project, counts: dict[str, int], csrf: str, title: str, back: tuple[str, str]) -> Answer:
+    def _summary(self, run: Run, project: Project, counts: dict[str, int], csrf: str) -> Answer:
         cases = {c.id: c for c in self.studio.cases(project.id, retired=True)}
         results = self.studio.results(run.id)
         ran = counts["passed"] + counts["failed"]
-        rate = round(100 * counts["passed"] / ran) if ran else 0
+        share = round(100 * counts["passed"] / ran) if ran else 0
         new_bugs = [b for b in self.studio.bugs(project.id) if b.first_run_id == run.id]
         open_bugs = self.studio.bugs(project.id, open_only=True)
         high = [b for b in open_bugs if b.severity == "high"]
@@ -670,11 +903,12 @@ class StudioWeb:
                    hubpages.form(f"/p/{project.id}/run", csrf, el("button", icon("refresh"), "Run again", type="submit", class_="primary"), class_="inline")]
         took = seconds_between(run.started_at, run.ended_at)
         stats = el("div",
-                   el("div", el("b", f"{rate}%"), el("span", f"passed ({counts['passed']} of {ran})"), class_="stat good" if rate == 100 else "stat"),
-                   el("div", el("b", str(counts["failed"])), el("span", "failed"), class_="stat bad" if counts["failed"] else "stat"),
-                   el("div", el("b", str(counts["skipped"] + counts["blocked"])), el("span", "not run"), class_="stat"),
-                   el("div", el("b", str(len(new_bugs))), el("span", "new bugs"), class_="stat bad" if new_bugs else "stat"),
-                   el("div", el("b", verdict[0]), el("span", verdict[2]), class_=f"stat verdict {verdict[1]}"),
+                   el("div", el("span", "Pass rate"), el("b", f"{share}%"), el("small", f"{counts['passed']} of {ran} passed"),
+                      class_="stat good" if share == 100 else "stat"),
+                   el("div", el("span", "Failed"), el("b", str(counts["failed"])), class_="stat bad" if counts["failed"] else "stat"),
+                   el("div", el("span", "Not run"), el("b", str(counts["skipped"] + counts["blocked"])), class_="stat"),
+                   el("div", el("span", "New bugs"), el("b", str(len(new_bugs))), class_="stat bad" if new_bugs else "stat"),
+                   el("div", el("span", "Verdict"), el("b", verdict[0]), el("small", verdict[2]), class_=f"stat verdict {verdict[1]}"),
                    class_="stats")
         by_feature: dict[str, Counter[str]] = {}
         by_device: dict[str, Counter[str]] = {}
@@ -684,19 +918,13 @@ class StudioWeb:
                 continue
             by_feature.setdefault(case.feature, Counter())[result.state] += 1
             by_device.setdefault(result.device, Counter())[result.state] += 1
-        device_icons = {"desktop": "laptop", "tablet": "tablet", "phone": "phone"}
 
         def breakdown(name: str, data: dict[str, Counter[str]]) -> Safe:
-            rows = []
-            for key, c in data.items():
-                total = c["passed"] + c["failed"]
-                label = el("span", icon(device_icons.get(key, "globe")), " ", key.capitalize()) if name == "Device" else key
-                rows.append(el("tr", el("td", label),
-                               el("td", el("progress", value=str(c["passed"]), max=str(max(1, total)))),
-                               el("td", f"{c['passed']} of {total}", class_="num"),
-                               el("td", el("span", f"{c['failed']} failed", class_="pill failed") if c["failed"] else el("span", "all passed", class_="pill passed"))))
+            rows = [el("tr", el("td", key.capitalize() if name == "Device" else key), el("td", rate(c["passed"], c["passed"] + c["failed"])),
+                       el("td", el("span", f"{c['failed']} failed", class_="pill failed") if c["failed"] else el("span", "all passed", class_="pill passed")))
+                    for key, c in data.items()]
             return el("section", el("div", el("h2", f"By {name.lower()}"), class_="card-head"),
-                      el("table", el("thead", el("tr", el("th", name), el("th", "Passed"), el("th", "", class_="num"), el("th", ""))), el("tbody", *rows)),
+                      el("div", el("table", el("thead", el("tr", el("th", name), el("th", "Passed"), el("th", ""))), el("tbody", *rows)), class_="scroll-x"),
                       class_="panel")
         result_rows = []
         for result in sorted(results, key=lambda r: ({"failed": 0, "passed": 2}.get(r.state, 1), r.id)):
@@ -705,21 +933,22 @@ class StudioWeb:
                 continue
             result_rows.append(el("tr", el("td", case.code, class_="code"),
                                   el("td", el("a", case.title, href=f"/run/{run.id}/r/{result.id}"), el("span", case.feature, class_="sub")),
-                                  el("td", result.device), el("td", pill(result.state)), el("td", result.actual, class_="muted hide-sm"),
+                                  el("td", result.device, class_="hide-sm"), el("td", pill(result.state)), el("td", result.actual, class_="muted hide-sm"),
                                   el("td", self._bug_link(result.bug_id))))
         body = join([
             el("p", f"This run {STATE_WORDS.get(run.state, run.state).lower()}: {run.note}", class_="warn") if run.state in ("failed", "stopped") else Safe(""),
             stats,
             el("div", breakdown("Feature", by_feature), breakdown("Device", by_device), class_="grid-2"),
-            el("section", el("div", el("h2", el("span", icon("bug"), class_="icon-tile bad"), "New bugs"), class_="card-head"),
-               self._bug_table(new_bugs, {project.id: project.name}, with_project=False, boxed=False), class_="panel") if new_bugs else Safe(""),
-            el("section", el("div", el("h2", el("span", icon("list"), class_="icon-tile"), "Every result"), class_="card-head"),
-               el("div", el("table", el("thead", el("tr", el("th", "ID"), el("th", "Test case"), el("th", "Screen"), el("th", "Result"),
+            el("section", el("div", el("h2", "New bugs"), class_="card-head"),
+               self._bug_table(new_bugs, {}, with_project=False), class_="panel") if new_bugs else Safe(""),
+            el("section", el("div", el("h2", "Every result"), class_="card-head"),
+               el("div", el("table", el("thead", el("tr", el("th", "ID"), el("th", "Test case"), el("th", "Screen", class_="hide-sm"), el("th", "Result"),
                                                          el("th", "Actual result", class_="hide-sm"), el("th", "Bug"))), el("tbody", *result_rows)),
                   class_="scroll-x"), class_="panel"),
         ])
         sub = f"{', '.join(run.devices)} · {when(run.started_at)} · {duration(took)}" if took else ", ".join(run.devices)
-        return self._page(title, body, csrf, "/", heading(title, back=back, sub=sub, actions=actions, tile="report"))
+        head = heading(f"Run {run.number}", crumbs=self._run_crumbs(project, run)[:-1], sub=join([pill(run.state), f"  {sub}"]), actions=actions)
+        return self._page(f"Run {run.number} · {project.name}", body, csrf, head, project=project, section="runs")
 
     def _bug_link(self, bug_id: int | None) -> Safe:
         if not bug_id:
@@ -759,11 +988,11 @@ class StudioWeb:
                class_="ea"),
             el("div", el("section", el("div", el("h2", "Steps"), class_="card-head"), self._steps(result), class_="panel"),
                el("div", el("section", el("div", el("h2", "Details"), class_="card-head"), facts, class_="panel"), self._evidence(result.evidence or {})),
-               class_="grid-2"),
+               class_="split"),
         ])
         title = f"{case.code} · {case.title}"
-        return self._page(title, body, csrf, "/", heading(title, back=(f"Run {run.number}", f"/run/{run.id}"),
-                                                          sub=join([pill(result.state), f" · {project.name} · {result.device}"])))
+        head = heading(title, crumbs=self._run_crumbs(project, run), sub=join([pill(result.state), f"  {result.device}"]))
+        return self._page(title, body, csrf, head, project=project, section="runs")
 
     def _evidence(self, evidence: dict[str, Any]) -> Safe:
         rows = []
@@ -779,46 +1008,48 @@ class StudioWeb:
             if not evidence.get("windows"):
                 rows.append(el("p", "At the end no window of the app was on the screen."
                                     + ("" if evidence.get("log") else " The app wrote nothing."), class_="faint"))
-            return el("section", el("div", el("h2", el("span", icon("window"), class_="icon-tile"), "What the test machine saw"),
-                                    class_="card-head"), *rows, class_="panel")
+            return el("section", el("div", el("h2", "What the test machine saw"), class_="card-head"), *rows, class_="panel")
         for key, label in names.items():
             values = evidence.get(key) or []
             if values:
                 rows.append(el("div", el("h3", label), el("pre", "\n".join(str(v) for v in values))))
-        return el("section", el("div", el("h2", el("span", icon("network"), class_="icon-tile"), "What the browser saw"), class_="card-head"),
+        return el("section", el("div", el("h2", "What the browser saw"), class_="card-head"),
                   *(rows or [el("p", "No script errors, no failed files.", class_="faint")]), class_="panel")
 
     def _report(self, run_id: int, csrf: str) -> Answer:
         run = self.studio.run(run_id)
         project = self.studio.project(run.project_id)
         counts = self.studio.counts(run.id)
-        cases = {c.id: c for c in self.studio.cases(project.id)}
+        cases = {c.id: c for c in self.studio.cases(project.id, retired=True)}
         bugs = [b for b in self.studio.bugs(project.id) if b.last_run_id == run.id or b.first_run_id == run.id]
         ran = counts["passed"] + counts["failed"]
         failed = [r for r in self.studio.results(run.id) if r.state == "failed"]
         body = join([
-            el("div", el("button", "Print or save as PDF", type="button", data_print=True, class_="primary"), class_="actions-row"),
             el("section",
-               el("h2", "Summary"),
+               el("div", el("h2", "Summary"), class_="card-head"),
                el("dl", el("dt", "App"), el("dd", f"{project.name} ({project.url})"), el("dt", "Run"), el("dd", f"{run.number}, {when(run.started_at)}"),
                   el("dt", "Screens"), el("dd", ", ".join(run.devices)), el("dt", "Test cases"), el("dd", str(len({r.case_id for r in self.studio.results(run.id)}))),
                   el("dt", "Results"), el("dd", f"{counts['passed']} passed, {counts['failed']} failed, {counts['skipped']} not run"),
                   el("dt", "Pass rate"), el("dd", f"{round(100 * counts['passed'] / ran) if ran else 0}%"),
                   el("dt", "Bugs"), el("dd", str(len(bugs))), class_="kv"),
                class_="panel"),
-            el("section", el("h2", "Bugs"),
-               el("table", el("thead", el("tr", el("th", "Bug"), el("th", "Severity"), el("th", "Title"), el("th", "Device"), el("th", "Actual result"))),
-                  el("tbody", *[el("tr", el("td", b.code), el("td", b.severity), el("td", b.title), el("td", b.device), el("td", b.actual)) for b in bugs]))
+            el("section", el("div", el("h2", "Bugs"), class_="card-head"),
+               el("div", el("table", el("thead", el("tr", el("th", "Bug"), el("th", "Severity"), el("th", "Title"), el("th", "Device"), el("th", "Actual result"))),
+                            el("tbody", *[el("tr", el("td", b.code), el("td", b.severity), el("td", b.title), el("td", b.device), el("td", b.actual))
+                                          for b in bugs])), class_="scroll-x")
                if bugs else el("p", "No bugs were found.", class_="faint"), class_="panel"),
-            el("section", el("h2", "Failed test cases"),
-               el("table", el("thead", el("tr", el("th", "ID"), el("th", "Test case"), el("th", "Device"), el("th", "Expected"), el("th", "Actual"))),
-                  el("tbody", *[el("tr", el("td", cases[r.case_id].code), el("td", cases[r.case_id].title), el("td", r.device),
-                                     el("td", cases[r.case_id].expected), el("td", r.actual)) for r in failed if r.case_id in cases]))
+            el("section", el("div", el("h2", "Failed test cases"), class_="card-head"),
+               el("div", el("table", el("thead", el("tr", el("th", "ID"), el("th", "Test case"), el("th", "Device"), el("th", "Expected"), el("th", "Actual"))),
+                            el("tbody", *[el("tr", el("td", cases[r.case_id].code), el("td", cases[r.case_id].title), el("td", r.device),
+                                                el("td", cases[r.case_id].expected), el("td", r.actual)) for r in failed if r.case_id in cases])),
+                  class_="scroll-x")
                if failed else el("p", "No test case failed.", class_="faint"), class_="panel"),
-            el("p", "Made by QA Bot. Every result comes from a real browser run; the checks are decided by code.", class_="small"),
+            el("p", "Made by QA Bot. Every result comes from a real run; the checks are decided by code.", class_="small"),
         ])
-        title = f"Test report · {project.name} · run {run.number}"
-        return self._page(title, body, csrf, "/", heading(title, back=(f"Run {run.number}", f"/run/{run.id}")))
+        title = f"Test report · run {run.number}"
+        head = heading(title, crumbs=self._run_crumbs(project, run), sub=project.name,
+                       actions=[el("button", icon("download"), "Print or save as PDF", type="button", data_print=True, class_="primary")])
+        return self._page(title, body, csrf, head, project=project, section="runs")
 
     def _export(self, run_id: int) -> Answer:
         run = self.studio.run(run_id)
@@ -863,15 +1094,18 @@ class StudioWeb:
 
     # ----------------------------------------------------------------- bugs
 
-    def _bug_table(self, bugs: list[Bug], names: dict[int, str], *, with_project: bool = True, boxed: bool = True) -> Safe:
+    def _bug_table(self, bugs: list[Bug], names: dict[int, str], *, with_project: bool = True, short: bool = False) -> Safe:
+        """The bugs as a table. short: only the bug, its severity, its title and its state."""
+        wide = not short
         rows = [el("tr", el("td", el("a", b.code, href=f"/bug/{b.id}"), class_="code"), el("td", pill(b.severity)),
                    el("td", el("a", b.title, href=f"/bug/{b.id}"), el("span", b.actual[:160], class_="sub")),
-                   *([el("td", names.get(b.project_id, ""))] if with_project else []),
-                   el("td", b.device, class_="hide-sm"), el("td", pill(b.state)), el("td", when(b.updated_at), class_="faint hide-sm")) for b in bugs]
-        head = [el("th", "Bug"), el("th", "Severity"), el("th", "Title"), *([el("th", "App")] if with_project else []), el("th", "Screen", class_="hide-sm"),
-                el("th", "State"), el("th", "Changed", class_="hide-sm")]
-        table = el("table", el("thead", el("tr", *head)), el("tbody", *rows))
-        return el("div", table, class_="table-box") if boxed else el("div", table, class_="scroll-x")
+                   *([el("td", el("a", names.get(b.project_id, ""), href=f"/p/{b.project_id}/bugs"), class_="hide-sm")] if with_project else []),
+                   *([el("td", b.device, class_="hide-sm")] if wide else []), el("td", pill(b.state)),
+                   *([el("td", when(b.updated_at), class_="faint hide-sm")] if wide else [])) for b in bugs]
+        head = [el("th", "Bug"), el("th", "Severity"), el("th", "Title"), *([el("th", "Project", class_="hide-sm")] if with_project else []),
+                *([el("th", "Screen", class_="hide-sm")] if wide else []), el("th", "State"),
+                *([el("th", "Changed", class_="hide-sm")] if wide else [])]
+        return el("div", el("table", el("thead", el("tr", *head)), el("tbody", *rows)), class_="scroll-x")
 
     def _bugs(self, csrf: str, show: str) -> Answer:
         names = {p.id: p.name for p in self.studio.projects()}
@@ -881,8 +1115,10 @@ class StudioWeb:
                            for key, label, n in (("open", "Open", sum(b.state != "closed" for b in every)),
                                                  ("closed", "Closed", sum(b.state == "closed" for b in every)), ("all", "All", len(every)))],
                   class_="sub")
-        body = join([tabs, self._bug_table(picked, names) if picked else el("div", el("p", "No bugs here.", class_="faint"), class_="panel empty")])
-        return self._page("Bugs", body, csrf, "/bugs", heading("Bugs", sub="Every bug that a run found. A bug closes itself when its test passes again."))
+        body = join([tabs, el("section", self._bug_table(picked, names), class_="panel") if picked
+                     else el("section", el("p", "No bugs here.", class_="faint"), class_="panel empty")])
+        head = heading("All bugs", crumbs=[("Projects", "/")], sub="The bugs of every project. A bug closes itself when its test passes again.")
+        return self._page("All bugs", body, csrf, head, section="bugs")
 
     def _bug(self, bug_id: int, csrf: str, done: str) -> Answer:
         bug = self.studio.bug(bug_id)
@@ -893,11 +1129,10 @@ class StudioWeb:
         change = hubpages.form(f"/bug/{bug.id}/state", csrf,
                                el("select", *[el("option", STATE_WORDS[s], value=s, selected=s == bug.state) for s in BUG_STATES], name="state",
                                   aria_label="State"),
-                               el("button", "Change", type="submit", class_="soft"), class_="row")
-        start = [f"Start {project.url.removeprefix('app:')} in a fresh {TEMPLATES[project.kind].title} test machine"] if project.kind != "web" else []
+                               el("button", "Change", type="submit"), class_="row")
+        start = [f"Start {project.url.removeprefix('app:')} in a fresh {TEMPLATES[project.kind].title} test machine"] if project.kind in TEMPLATES else []
         repro = el("ol", *[el("li", text) for text in start + [describe(step) for step in case.steps]], class_="repro") if case else el("p", "-")
         facts = el("dl",
-                   el("dt", "App"), el("dd", el("a", project.name, href=f"/p/{project.id}")),
                    el("dt", "Test case"), el("dd", f"{case.code} · {case.title}" if case else "-"),
                    el("dt", "Seen on"), el("dd", ", ".join(seen) or bug.device),
                    el("dt", "Test data"), el("dd", case.test_data if case and case.test_data else "-"),
@@ -908,17 +1143,20 @@ class StudioWeb:
             el("p", done[:200], class_="note") if done else Safe(""),
             el("div", el("div", el("b", "Expected"), bug.expected), el("div", el("b", "Actual"), bug.actual, class_="bad"), class_="ea"),
             el("div",
-               el("section", el("div", el("h2", el("span", icon("list"), class_="icon-tile"), "Steps to reproduce"), class_="card-head"), repro,
-                  el("h3", f"Pictures of the run, on {result.device}") if result else Safe(""), self._steps(result) if result else Safe(""), class_="panel"),
+               el("div",
+                  el("section", el("div", el("h2", "Steps to reproduce"), class_="card-head"), repro, class_="panel"),
+                  el("section", el("div", el("h2", f"Pictures of the run, on {result.device}" if result else "Pictures"), class_="card-head"),
+                     self._steps(result) if result else el("p", "-", class_="faint"), class_="panel")),
                el("div", el("section", el("div", el("h2", "Details"), class_="card-head"), facts, el("h3", "State"), change, class_="panel"),
                   self._evidence(result.evidence) if result else Safe("")),
-               class_="grid-2"),
+               class_="split"),
         ])
         title = f"{bug.code} · {bug.title}"
-        return self._page(title, body, csrf, "/bugs", heading(title, back=("Bugs", "/bugs"), tile="bug",
-                                                              sub=join([pill(bug.severity, f"{bug.severity.capitalize()} severity"), " ", pill(bug.state)])))
+        head = heading(title, crumbs=[("Projects", "/"), (project.name, f"/p/{project.id}"), ("Bugs", f"/p/{project.id}/bugs")],
+                       sub=join([pill(bug.severity, f"{bug.severity.capitalize()} severity"), " ", pill(bug.state)]))
+        return self._page(title, body, csrf, head, project=project, section="pbugs")
 
-    # ------------------------------------------------------------- machines
+    # ------------------------------------------------------------- the test lab
 
     def machine(self) -> dict[str, Any]:
         if self._machine is not None:
@@ -946,7 +1184,8 @@ class StudioWeb:
             ("Worker", "box", "running" if self.worker.busy else "ready", "Busy" if self.worker.busy else "Idle",
              f"Now: {self.worker.busy}" if self.worker.busy else f"{self.worker.waiting()} job(s) waiting. One job runs at a time, so a small server is not filled up."),
             ("Android apps", "phone", "off", "Not on this machine",
-             "Not built yet. It needs Android in Docker (redroid), which needs the binder module of a Linux kernel"
+             "Needs an Android device: a phone with USB debugging, the Android emulator, or Android in Docker (redroid) on a Linux "
+             "server whose kernel has binder"
              + (": this Docker has it." if (m.get("lab") or {}).get("binder") else
                 ": this Docker does not have it." if (m.get("lab") or {}).get("binder") is False else ".")),
             *self._lab_cards(m.get("lab"), m["docker"]),
@@ -957,8 +1196,8 @@ class StudioWeb:
                              for name, ic, state, label, text in cards], class_="machines")
         note = el("p", "A 7B model needs about 5 GB of memory, a 3B model about 2.5 GB. On a server with 12 GB that also runs other "
                        "things, use a 3B model (for example qwen2.5:3b).", class_="small")
-        return self._page("Machines", join([grid, note]), csrf, "/machines",
-                          heading("Machines", sub="What this computer can test now. Every value is read from this machine.", tile="lab"))
+        head = heading("Test lab", crumbs=[("Projects", "/")], sub="What this computer can test now. Every value is read from this machine.")
+        return self._page("Test lab", join([grid, note]), csrf, head, section="lab")
 
     @staticmethod
     def _lab_cards(lab: dict[str, Any] | None, docker: str) -> list[tuple[str, str, str, str, str]]:
@@ -991,12 +1230,14 @@ class StudioWeb:
         counts["done"] = counts["passed"] + counts["failed"] + counts["skipped"] + counts["blocked"]
         events = self.studio.events(run_id=run.id, after=after)
         now, step, picture, device = "", "", "", run.devices[0] if run.devices else "desktop"
+        case_steps: list[dict[str, str]] = []
         running = [r for r in self.studio.results(run.id) if r.state == "running"]
         if running:
             result = running[-1]
             case = self.studio.case(result.case_id)
             now = f"{case.code} on {result.device}: {case.title}"
             device = result.device
+            case_steps = self._case_steps(self.studio.project(run.project_id), case, result)
             steps = self.studio.steps(result.id)
             if steps:
                 step = f"Step {steps[-1].n}: {steps[-1].text}"
@@ -1004,8 +1245,27 @@ class StudioWeb:
         if not picture:
             last = self.studio.last_picture(run.id)
             picture = f"/shot/{last}" if last else ""
+        live = self.worker.live.get(run.id)
         return as_json({"state": run.state, "counts": counts, "now": now, "step": step, "picture": picture, "device": device,
+                        "steps": case_steps, **(live.state() if live is not None else {"frame": 0}),
                         "events": [{"id": e.id, "at": e.at, "kind": e.kind, "text": e.text} for e in events]})
+
+    def _frame(self, run_id: int) -> Answer:
+        """The newest picture of the screen of a working run."""
+        live = self.worker.live.get(run_id)
+        if live is None or not live.jpeg:
+            return Answer(404, b"", "text/plain; charset=utf-8")
+        return Answer(200, live.jpeg, "image/jpeg", {"Cache-Control": "no-store"})
+
+    def _case_steps(self, project: Project, case: Case, result: Result) -> list[dict[str, str]]:
+        """The steps of the case that runs now: the done ones with their result, then the ones to come."""
+        planned = ([f"Start {project.name}"] if project.kind in TEMPLATES else []) + \
+            [describe(step) for step in case.steps] + [f"Check: {case.expected}"]
+        done = self.studio.steps(result.id)
+        steps = [{"text": s.text, "state": s.state} for s in done]
+        for n, text in enumerate(planned[len(done):]):
+            steps.append({"text": text, "state": "now" if n == 0 else "waiting"})
+        return steps[:40]
 
     def _shot(self, run_id: int, name: str) -> Answer:
         path = self.folder / "shots" / str(run_id) / name

@@ -204,7 +204,8 @@ class Hub:
             config = LlmConfig(enabled=True, model=model, context_tokens=4096, prompt_tokens=1500, max_output_tokens=700, timeout_s=900)
             planner = studio_ai.make_planner(LlmClient(config, paths.llm_log))
         self.studio_worker = Worker(self.studio, folder, ai_planner=planner, lab=self.lab)
-        self.studio_web = StudioWeb(self.studio, self.studio_worker, folder, model=model, lab=self.lab, uploads=self.uploads)
+        self.studio_web = StudioWeb(self.studio, self.studio_worker, folder, model=model, lab=self.lab, uploads=self.uploads,
+                                    auditor=self.checker)
 
     # ------------------------------------------------------------ requests
 
@@ -265,7 +266,8 @@ class Hub:
         """A page in the frame of a logged-in device, or in the frame for a visitor."""
         if session is not None:
             stopped = runqueue.is_stopped(self.paths)
-            page = hubpages.page(title, body, csrf=session.csrf, active="/new", stopped=stopped, refresh=refresh)
+            page = hubpages.page(title, body, csrf=session.csrf, active="/new", stopped=stopped, refresh=refresh,
+                                 nav=self.studio_web.sidebar(None, "/new"))
         else:
             page = hubpages.page(title, body, wide=True, refresh=refresh, visitor_links=self.public)
         return Response(status, page)
@@ -452,7 +454,8 @@ class Hub:
     ) -> Response:
         stopped = session is not None and runqueue.is_stopped(self.paths)
         csrf = session.csrf if session is not None else ""
-        return Response(status, hubpages.page(title, body, csrf=csrf, active=active, stopped=stopped))
+        nav = self.studio_web.sidebar(None, active) if session is not None else None
+        return Response(status, hubpages.page(title, body, csrf=csrf, active=active, stopped=stopped, nav=nav))
 
     def _projects(self) -> list[tuple[str, Path, QaConfig | None]]:
         """(name, folder, config) of every registered project. The config is None when it cannot be read."""
@@ -483,7 +486,7 @@ class Hub:
             return _redirect("/dashboard")
         if path == "/dashboard":
             body = self._dashboard(session.csrf, one_line(request.query.get("done", ""), 300))
-            return self._page("Dashboard", body, session, "/dashboard")
+            return self._page("Code checks", body, session, "/dashboard")
         if path == "/runs":
             return self._page("Runs", self._runs(), session, "/runs")
         if path.startswith("/runs/") and path[6:].isdigit() and len(path) < 20:

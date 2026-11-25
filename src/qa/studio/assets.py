@@ -60,22 +60,52 @@ APP_JS = r"""
     tick();
   }
 
-  // A run that is working.
+  // A run that is working: the screen of the test browser or test machine, live.
   function live(box) {
-    const list = $('ol.feed', box); let after = 0; let picture = '';
+    const list = $('ol.feed', box); let after = 0; let picture = ''; let frame = 0; let point = 0; let loading = false; let hide = 0;
+    const img = $('img[data-shot]', box); const none = $('[data-noshot]', box); const cursor = $('[data-cursor]', box);
+    const frameUrl = box.dataset.live.replace(/live$/, 'frame.jpg');
+    // The next picture is loaded first and then shown, so the screen never flickers.
+    const show = (src) => {
+      if (!img || loading) return;
+      loading = true;
+      const next = new Image();
+      next.onload = () => { img.src = next.src; img.hidden = false; if (none) none.hidden = true; loading = false; };
+      next.onerror = () => { loading = false; };
+      next.src = src;
+    };
+    const steps = (items) => {
+      const ol = $('[data-casesteps]', box); if (!ol) return;
+      ol.textContent = '';
+      for (const s of items || []) {
+        const li = document.createElement('li'); li.className = s.state;
+        const span = document.createElement('span'); span.textContent = s.text; li.append(span); ol.append(li);
+      }
+    };
     const tick = () => fetch(box.dataset.live + '?after=' + after, { credentials: 'same-origin' }).then(r => r.json()).then(d => {
       addEvents(list, d.events); if (d.events.length) after = d.events[d.events.length - 1].id;
       for (const k of ['passed', 'failed', 'skipped', 'done', 'total']) { const n = $('[data-count="' + k + '"]', box); if (n) n.textContent = d.counts[k]; }
       const bar = $('progress', box); if (bar) { bar.max = d.counts.total || 1; bar.value = d.counts.done; }
       const now = $('[data-now]', box); if (now) now.textContent = d.now || 'Starting…';
+      const current = $('[data-current]', box); if (current) current.textContent = d.now || '';
+      steps(d.steps);
+      const doing = $('[data-action]', box); if (doing) doing.textContent = d.doing || '';
       const step = $('[data-step]', box); if (step) step.textContent = d.step || '';
-      const frame = $('[data-device]', box);
-      if (frame && ['desktop', 'tablet', 'phone'].includes(d.device)) frame.className = 'device ' + d.device;
-      if (d.picture && d.picture !== picture) { picture = d.picture; const img = $('img[data-shot]', box);
-        if (img) { img.src = d.picture; img.hidden = false; const none = $('[data-noshot]', box); if (none) none.hidden = true; } }
+      const address = $('[data-address]', box); if (address && d.url) address.textContent = d.url;
+      const device = $('[data-device]', box);
+      if (device && ['desktop', 'tablet', 'phone'].includes(d.device)) device.className = 'device ' + d.device;
+      if (d.frame && d.frame !== frame) { frame = d.frame; show(frameUrl + '?f=' + frame); }
+      else if (!d.frame && d.picture && d.picture !== picture) { picture = d.picture; show(d.picture); }
+      if (cursor && d.point_seq !== undefined && d.point_seq !== point) {
+        point = d.point_seq; clearTimeout(hide);
+        if (d.point) {
+          cursor.style.left = (d.point[0] * 100) + '%'; cursor.style.top = (d.point[1] * 100) + '%'; cursor.hidden = false;
+          hide = setTimeout(() => { cursor.hidden = true; }, 1800);
+        } else { cursor.hidden = true; }
+      }
       if (['done', 'stopped', 'failed'].includes(d.state)) { setTimeout(() => location.reload(), 1200); return; }
-      setTimeout(tick, 1200);
-    }).catch(() => setTimeout(tick, 4000));
+      setTimeout(tick, 450);
+    }).catch(() => setTimeout(tick, 3000));
     tick();
   }
 
