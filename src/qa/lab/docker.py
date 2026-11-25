@@ -8,6 +8,7 @@ templates in qa.lab.machines.
 from __future__ import annotations
 
 import io
+import os
 import shutil
 import subprocess
 import tarfile
@@ -21,10 +22,30 @@ class LabError(Exception):
     """Docker, or a test machine, cannot be used."""
 
 
+def find_docker() -> str:
+    """The docker program: on the PATH, or where Docker Desktop puts it on Windows.
+
+    A program that was started before Docker Desktop was installed has an old PATH.
+    """
+    found = shutil.which("docker")
+    if found:
+        return found
+    if os.name == "nt":
+        for base in (os.environ.get("ProgramFiles", ""), r"C:\Program Files"):
+            candidate = Path(base) / "Docker" / "Docker" / "resources" / "bin" / "docker.exe"
+            if base and candidate.is_file():
+                return str(candidate)
+    return ""
+
+
 def _subprocess(args: list[str], data: bytes | None, timeout: float) -> tuple[int, bytes, bytes]:
+    env = None
+    if os.path.isabs(args[0]):
+        # The helpers of docker (for example docker-credential-desktop) sit next to it.
+        env = {**os.environ, "PATH": os.path.dirname(args[0]) + os.pathsep + os.environ.get("PATH", "")}
     try:
         done = subprocess.run(  # noqa: S603 - an argument list of this module, no shell
-            args, input=data, capture_output=True, timeout=timeout, check=False,
+            args, input=data, capture_output=True, timeout=timeout, check=False, env=env,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
     except FileNotFoundError as err:
@@ -42,7 +63,7 @@ def _said(raw: bytes, limit: int = 400) -> str:
 class Docker:
     def __init__(self, call: Call | None = None, exe: str | None = None) -> None:
         self._fake = call is not None
-        self.exe = exe or shutil.which("docker") or "docker"
+        self.exe = exe or find_docker() or "docker"
         self._call = call or _subprocess
 
     def cli(self) -> str:
@@ -63,12 +84,19 @@ class Docker:
         """(facts of the Docker engine, "") or ({}, why it cannot be used)."""
         if not self.cli():
             return {}, "Docker is not installed on this machine."
-        code, out, err = self._call([self.exe, "version", "--format", "{{.Server.Version}}|{{.Server.Os}}|{{.Server.Arch}}"], None, 20)
-        if code != 0 or "|" not in out.decode("utf-8", "replace"):
-            return {}, _said(err) or "The Docker engine does not answer. Start Docker Desktop (or the docker service)."
+        down = "The Docker engine does not answer. Start Docker Desktop (or the docker service) and wait until it runs."
+        try:
+            code, out, err = self._call([self.exe, "version", "--format", "{{.Server.Version}}|{{.Server.Os}}|{{.Server.Arch}}"], None, 20)
+        except LabError as problem:
+            return {}, f"{down} ({problem})"
         version, system, arch = (out.decode("utf-8", "replace").strip().split("|") + ["", ""])[:3]
+        if code != 0 or not version:
+            return {}, _said(err) or down
         facts = {"version": version, "os": system, "arch": arch}
-        code, out, _err = self._call([self.exe, "info", "--format", "{{.KernelVersion}}|{{.NCPU}}|{{.MemTotal}}"], None, 20)
+        try:
+            code, out, _err = self._call([self.exe, "info", "--format", "{{.KernelVersion}}|{{.NCPU}}|{{.MemTotal}}"], None, 30)
+        except LabError:
+            code = 1
         if code == 0:
             kernel, cpus, memory = (out.decode("utf-8", "replace").strip().split("|") + ["", ""])[:3]
             facts.update(kernel=kernel, cpus=cpus, memory_gb=f"{int(memory) / 1024**3:.1f}" if memory.isdigit() else "")

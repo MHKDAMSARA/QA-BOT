@@ -88,6 +88,21 @@ def test_the_check_says_why_docker_cannot_be_used() -> None:
     assert ready["binder"] is False  # the fake kernel has no binder
 
 
+def test_a_page_does_not_hang_while_docker_starts() -> None:
+    fake = FakeDocker()
+
+    def slow(args: list[str], data: bytes | None, timeout: float) -> tuple[int, bytes, bytes]:
+        time.sleep(0.6)  # an engine that is starting answers slowly
+        return fake(args, data, timeout)
+
+    lab = Lab(Docker(slow, exe="docker"), wait_s=0.05)
+    started = time.monotonic()
+    first = lab.check()
+    assert time.monotonic() - started < 0.5 and not first["server"] and "still asking" in first["why"]
+    assert lab.check(fresh=True)["server"]["version"] == "27.3.1"  # the worker waits for the answer
+    assert lab.check()["server"]  # and a page then gets it at once
+
+
 def test_the_windows_machine_is_built_on_the_linux_machine() -> None:
     fake = FakeDocker()
     said: list[str] = []

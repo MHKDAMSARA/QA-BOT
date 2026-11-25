@@ -79,27 +79,59 @@ def machine_name(template: Template) -> str:
 class Lab:
     """The lab of this computer: what it can run, and building its machines."""
 
-    def __init__(self, docker: Docker | None = None, *, cache_s: float = 20.0, clock: Callable[[], float] = time.monotonic) -> None:
+    def __init__(self, docker: Docker | None = None, *, cache_s: float = 20.0, wait_s: float = 3.0,
+                 clock: Callable[[], float] = time.monotonic) -> None:
         self.docker = docker or Docker()
         self._cache_s = cache_s
+        self._wait_s = wait_s
         self._clock = clock
         self._checked: tuple[float, dict[str, Any]] | None = None
+        self._lock = threading.Lock()
+        self._asking: threading.Thread | None = None
         self._build_lock = threading.Lock()
 
     def check(self, fresh: bool = False) -> dict[str, Any]:
-        """What the lab can do now. Kept for a few seconds, because asking Docker takes a moment."""
-        if not fresh and self._checked is not None and self._clock() - self._checked[0] < self._cache_s:
-            return self._checked[1]
+        """What the lab can do now.
+
+        fresh: ask Docker now and wait for the answer (the worker and `qa lab check` do).
+        Otherwise a page gets the answer of the last few seconds; a new question to Docker
+        runs in the background, and a page waits for it a few seconds at most. A Docker
+        engine that is starting can take a minute to answer, and a page must not hang.
+        """
+        if fresh:
+            return self._ask()
+        with self._lock:
+            if self._checked is not None and self._clock() - self._checked[0] < self._cache_s:
+                return self._checked[1]
+            if self._asking is None or not self._asking.is_alive():
+                self._asking = threading.Thread(target=self._ask, name="lab-check", daemon=True)
+                self._asking.start()
+            asking = self._asking
+        asking.join(self._wait_s)
+        with self._lock:
+            if self._checked is not None and not asking.is_alive():
+                return self._checked[1]
+            if self._checked is not None:
+                return self._checked[1]  # the last answer, while Docker is slow
+        return {"cli": self.docker.cli(), "server": {}, "why": "QA Bot is still asking Docker (it answers slowly while it starts).",
+                "images": {name: False for name in TEMPLATES}, "binder": None}
+
+    def _ask(self) -> dict[str, Any]:
         server, why = self.docker.server()
-        images = {name: bool(server) and self.docker.has_image(t.image) for name, t in TEMPLATES.items()}
+        images = {name: False for name in TEMPLATES}
         binder: bool | None = None
-        if server and images["linux"]:
-            # Android in Docker (redroid) needs the binder file system of the Linux kernel.
-            out = self.docker.run("run", "--rm", "--network", "none", "--entrypoint", "grep", TEMPLATES["linux"].image,
-                                  "-cw", "binder", "/proc/filesystems", timeout=60, check=False)
-            binder = out.decode("utf-8", "replace").strip() not in ("", "0")
+        try:
+            images = {name: bool(server) and self.docker.has_image(t.image) for name, t in TEMPLATES.items()}
+            if server and images["linux"]:
+                # Android in Docker (redroid) needs the binder file system of the Linux kernel.
+                out = self.docker.run("run", "--rm", "--network", "none", "--entrypoint", "grep", TEMPLATES["linux"].image,
+                                      "-cw", "binder", "/proc/filesystems", timeout=60, check=False)
+                binder = out.decode("utf-8", "replace").strip() not in ("", "0")
+        except LabError:
+            pass  # a slow engine: the facts that are known are shown
         result = {"cli": self.docker.cli(), "server": server, "why": why, "images": images, "binder": binder}
-        self._checked = (self._clock(), result)
+        with self._lock:
+            self._checked = (self._clock(), result)
         return result
 
     def ready(self) -> bool:
@@ -115,7 +147,8 @@ class Lab:
                 started = time.monotonic()
                 self.docker.build(needed.image, IMAGES / needed.folder)
                 say(f"The {needed.title} test machine is built ({time.monotonic() - started:.0f} s).")
-            self._checked = None
+            with self._lock:
+                self._checked = None
 
     def clean(self) -> int:
         """Remove machines that a crash left behind."""
