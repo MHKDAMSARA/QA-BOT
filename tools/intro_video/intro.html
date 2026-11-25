@@ -1,0 +1,93 @@
+<!doctype html>
+<!--
+  The 5-second intro video of the login page, as an animation. tools/intro_video/make.py
+  opens it in a headless browser, stops every animation at each 1/30 second, takes a
+  picture of each moment and makes the video from them (src/qa/static/intro.*).
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>QA Bot intro</title>
+<style>
+  :root {
+    --ink: #0f2a47; --ink-2: #4f6888; --blue: #2f80ed; --sky: #56ccf2; --line: #d9eafb;
+    --font: "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
+    --ease: cubic-bezier(.2, .8, .2, 1);
+  }
+  html, body { margin: 0; width: 1280px; height: 720px; overflow: hidden; }
+  body {
+    font-family: var(--font); color: var(--ink);
+    background: radial-gradient(900px 520px at 50% 38%, #ffffff 0%, #eef6ff 55%, #dcebff 100%);
+    display: grid; place-items: center;
+  }
+  /* a soft light that comes in first */
+  .glow { position: absolute; width: 760px; height: 760px; border-radius: 50%; top: -60px; left: 260px;
+          background: radial-gradient(circle, rgba(86, 204, 242, .28) 0%, rgba(86, 204, 242, 0) 62%);
+          animation: fade 1.2s var(--ease) both; }
+  /* fine dots that drift a little */
+  .dots { position: absolute; inset: -40px; opacity: .55;
+          background-image: radial-gradient(rgba(47, 128, 237, .16) 1.4px, transparent 1.6px);
+          background-size: 34px 34px; animation: drift 5s linear both, fade 1.4s var(--ease) both; }
+  .stage { position: relative; display: grid; justify-items: center; gap: 0; transform: translateY(-14px); }
+  .mark { width: 168px; height: 168px; position: relative; animation: rise 1s .15s var(--ease) both; }
+  .mark svg { width: 100%; height: 100%; overflow: visible; filter: drop-shadow(0 22px 34px rgba(47, 128, 237, .32)); }
+  .box { fill: url(#g); }
+  .ring { fill: none; stroke: rgba(255, 255, 255, .92); stroke-width: 2.1; stroke-linecap: round;
+          stroke-dasharray: 54.1; stroke-dashoffset: 54.1; transform: rotate(-90deg); transform-origin: 16px 16px;
+          animation: draw 1s .45s var(--ease) both; }
+  .check { fill: none; stroke: #fff; stroke-width: 2.6; stroke-linecap: round; stroke-linejoin: round;
+           stroke-dasharray: 15; stroke-dashoffset: 15; animation: draw .5s 1.35s var(--ease) both; }
+  .pop { transform-origin: 16px 16px; animation: pop .55s 1.35s var(--ease) both; }
+  .shine { position: absolute; inset: 0; border-radius: 52px; overflow: hidden; }
+  .shine::after { content: ""; position: absolute; top: -40%; left: -80%; width: 50%; height: 180%;
+                  background: linear-gradient(100deg, transparent, rgba(255, 255, 255, .5), transparent);
+                  transform: rotate(18deg); animation: sweep .9s 3.9s ease-in-out both; }
+  h1 { margin: 34px 0 0; font-size: 92px; font-weight: 700; letter-spacing: -.035em; line-height: 1;
+       animation: rise .8s 1.7s var(--ease) both; }
+  p { margin: 16px 0 0; font-size: 30px; color: var(--ink-2); animation: rise .8s 2.15s var(--ease) both; }
+  .steps { display: flex; gap: 16px; margin-top: 40px; }
+  .step { display: flex; align-items: center; gap: 12px; padding: 13px 22px 13px 16px; border-radius: 18px; font-size: 22px;
+          background: rgba(255, 255, 255, .86); border: 1px solid var(--line); box-shadow: 0 12px 30px rgba(15, 42, 71, .08);
+          animation: rise .7s var(--ease) both; }
+  .step.s1 { animation-delay: 2.75s; }
+  .step.s2 { animation-delay: 3.0s; }
+  .step.s3 { animation-delay: 3.25s; }
+  .step i { width: 38px; height: 38px; border-radius: 12px; display: grid; place-items: center; background: #eef5ff; color: var(--blue); }
+  .step svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
+  .step b { font-weight: 600; }
+  .arrow { align-self: center; color: #9fbbe0; font-size: 26px; animation: fade .6s var(--ease) both; }
+  .arrow.a1 { animation-delay: 2.95s; }
+  .arrow.a2 { animation-delay: 3.2s; }
+  @keyframes fade { from { opacity: 0; } to { opacity: 1; } }
+  @keyframes rise { from { opacity: 0; transform: translateY(18px); } to { opacity: 1; transform: none; } }
+  @keyframes draw { to { stroke-dashoffset: 0; } }
+  @keyframes pop { 0% { transform: scale(.6); } 70% { transform: scale(1.08); } 100% { transform: scale(1); } }
+  @keyframes sweep { from { left: -80%; } to { left: 140%; } }
+  @keyframes drift { from { transform: translate(0, 0); } to { transform: translate(-18px, -10px); } }
+</style>
+</head>
+<body>
+  <div class="dots"></div>
+  <div class="glow"></div>
+  <div class="stage">
+    <div class="mark">
+      <svg viewBox="0 0 32 32" aria-hidden="true">
+        <defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#56ccf2"/><stop offset="1" stop-color="#2f80ed"/></linearGradient></defs>
+        <rect class="box" x="1" y="1" width="30" height="30" rx="10"/>
+        <circle class="ring" cx="16" cy="16" r="8.6"/>
+        <g class="pop"><path class="check" d="m11.6 16.3 3.1 3.1 5.8-6.4"/></g>
+      </svg>
+      <div class="shine"></div>
+    </div>
+    <h1>QA Bot</h1>
+    <p>Your AI QA engineer</p>
+    <div class="steps">
+      <div class="step s1"><i><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/></svg></i><b>Reads your app</b></div>
+      <div class="arrow a1">›</div>
+      <div class="step s2"><i><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9.3h18M3 14.7h18M9 4v16"/></svg></i><b>Writes the tests</b></div>
+      <div class="arrow a2">›</div>
+      <div class="step s3"><i><svg viewBox="0 0 24 24"><rect x="8" y="7" width="8" height="12.5" rx="4"/><path d="M12 11v8.5M4 12.5h4M16 12.5h4M5 18l3-1.6M19 18l-3-1.6"/></svg></i><b>Finds the bugs</b></div>
+    </div>
+  </div>
+</body>
+</html>

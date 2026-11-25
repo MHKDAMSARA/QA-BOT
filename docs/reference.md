@@ -662,8 +662,24 @@ qa hub token        make the login token. It is shown once: write it down
 qa hub serve        start the hub. Stop it with Ctrl+C
 ```
 
-Then open `http://127.0.0.1:8765` in a browser on the same machine and
-type the token. On a phone you can add the page to the home screen.
+Then open `http://127.0.0.1:8765` in a browser on the same machine. The
+login page plays a 5-second intro video (made by `tools/intro_video/make.py`).
+Hold **Space** (or touch and hold the button) to come in: a short press does
+nothing.
+
+Who may come in by holding Space:
+
+- a browser on the machine of the hub itself, when the hub is not behind a
+  web server (`--behind-proxy`) and not public (`--public`). Behind a web
+  server every request comes from 127.0.0.1, so the address proves nothing
+  there;
+- a device where the token was typed once with "Remember this device". It
+  keeps a long random secret in a cookie that is sent only to `/login`, for
+  90 days. The hub stores only its SHA-256 in `hub-devices.json`.
+  `qa hub token` makes a new token and forgets every device.
+
+Every other browser types the token. On a phone you can add the page to the
+home screen.
 
 **From another device.** The hub listens on its own machine only. It
 never opens a port that another machine can reach. To use it from your

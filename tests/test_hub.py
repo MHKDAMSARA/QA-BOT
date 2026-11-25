@@ -18,7 +18,7 @@ from typer.testing import CliRunner
 from qa import hubauth, runqueue
 from qa.cli import app
 from qa.studio.web import STUDIO_CSP
-from qa.hub import HEADERS, Hub, make_server
+from qa.hub import HEADERS, Hub, Request, make_server
 from qa.models import FindingKind, ProofLevel, Severity, TestOutcome
 from qa.paths import QaPaths
 from qa.scope import scope_file
@@ -495,3 +495,80 @@ def test_hub_and_stop_commands(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
     code, output = qa("work")
     assert code == 0 and output.strip() == runqueue.STOPPED
     assert qa("resume") == (0, "Runs are on again.\n") and not runqueue.is_stopped(QaPaths(home=home))
+
+
+# ---- the login page: the intro video, and hold Space --------------------------------
+
+
+def _ask(hub: Hub, method: str, path: str, *, client: str = "127.0.0.1", cookie: str = "", form: dict[str, str] | None = None,
+         **headers: str):  # type: ignore[no-untyped-def]
+    sent = {"host": f"127.0.0.1:{hub.port}", "origin": f"http://127.0.0.1:{hub.port}", **({"cookie": cookie} if cookie else {}),
+            **{name.lower(): value for name, value in headers.items()}}
+    return hub.respond(Request(method, path, {}, sent, form or {}, client))
+
+
+def test_this_computer_comes_in_by_holding_space(world: World) -> None:
+    from qa import hubintro
+
+    browser = world.browser(logged_in=False)
+    status, headers, text = browser.get("/login")
+    assert status == 200 and headers["content-security-policy"] == hubintro.LOGIN_CSP
+    assert 'action="/login/hold"' in text and "/static/intro.mp4?v=" in text and "/static/login.js?v=" in text
+    assert "autoplay" in text and "muted" in text and "playsinline" in text and "Login token" in text  # the token too, folded away
+    assert "script-src 'self'" in hubintro.LOGIN_CSP and "media-src 'self'" in hubintro.LOGIN_CSP and "unsafe" not in hubintro.LOGIN_CSP
+    status, headers, _text = browser.post("/login/hold", {})
+    assert status == 303 and headers["location"] == "/" and browser.cookie.startswith("qa_hub=")
+    assert browser.get("/runs")[0] == 200
+    evil = world.browser(logged_in=False)
+    assert evil.post("/login/hold", {}, Origin="https://evil.example")[0] == 403 and evil.cookie == ""  # only from its own page
+
+
+def test_another_device_types_the_token_once_then_holds_space(world: World) -> None:
+    hub = world.hub
+    far = "198.51.100.7"  # a browser on another machine
+    page = _ask(hub, "GET", "/login", client=far)
+    assert b'action="/login/hold"' not in page.body and b'name="remember"' in page.body
+    refused = _ask(hub, "POST", "/login/hold", client=far)
+    assert refused.status == 403 and b"This device is not known yet" in refused.body and "Set-Cookie" not in refused.headers
+    good = _ask(hub, "POST", "/login", client=far, form={"token": world.token, "remember": "1"})
+    assert good.status == 303 and good.headers["Set-Cookie"].startswith("qa_hub=") and len(good.cookies) == 1
+    device = good.cookies[0]
+    assert device.startswith("qa_device=") and "Path=/login;" in device and "HttpOnly" in device and "SameSite=Strict" in device
+    secret = device.split(";")[0].split("=", 1)[1]
+    stored = (world.paths.home / hubauth.DEVICES_FILE).read_text()
+    assert secret not in stored and world.token not in stored  # only a hash of the device secret is kept
+    cookie = f"qa_device={secret}"
+    assert b'action="/login/hold"' in _ask(hub, "GET", "/login", client=far, cookie=cookie).body
+    held = _ask(hub, "POST", "/login/hold", client=far, cookie=cookie)
+    assert held.status == 303 and held.headers["Set-Cookie"].startswith("qa_hub=")
+    assert _ask(hub, "POST", "/login/hold", client=far, cookie="qa_device=guessed-" + secret[8:]).status == 403
+    plain = _ask(hub, "POST", "/login", client=far, form={"token": world.token})
+    assert plain.status == 303 and plain.cookies == []  # without "remember", nothing is remembered
+    hubauth.new_token(world.paths.home)  # a new token forgets every device
+    assert _ask(hub, "POST", "/login/hold", client=far, cookie=cookie).status == 403
+
+
+def test_behind_a_web_server_this_computer_is_not_trusted(tmp_path: Path) -> None:
+    paths = QaPaths(home=(tmp_path / "home").resolve()).ensure()
+    hubauth.new_token(paths.home)
+    clock = Clock()
+    proxied = Hub(paths, _free_port(), ["qa.example.com"], sleep=clock.sleep, clock=clock, trust_proxy=True)
+    # Through the web server every request comes from 127.0.0.1: that proves nothing.
+    answer = proxied.respond(Request("POST", "/login/hold", {}, {"host": "qa.example.com", "origin": "https://qa.example.com"}, {}, "127.0.0.1"))
+    assert answer.status == 403
+    public = Hub(paths, _free_port(), sleep=clock.sleep, clock=clock, public=True)
+    assert _ask(public, "POST", "/login/hold").status == 403
+
+
+def test_the_video_is_sent_whole_or_in_parts(world: World) -> None:
+    from qa import hubintro
+
+    browser = world.browser(logged_in=False)
+    size = len(hubintro.file_bytes("/static/intro.mp4"))
+    status, headers, _text = browser.get("/static/intro.mp4")
+    assert status == 200 and headers["content-type"] == "video/mp4" and headers["accept-ranges"] == "bytes" and 50_000 < size < 2_000_000
+    status, headers, _text = browser.get("/static/intro.mp4", Range="bytes=0-99")
+    assert status == 206 and headers["content-range"] == f"bytes 0-99/{size}" and headers["content-length"] == "100"
+    assert browser.get("/static/intro.mp4", Range=f"bytes={size}-")[0] == 416
+    assert browser.get("/static/intro.webm")[1]["content-type"] == "video/webm"
+    assert browser.get("/static/login.js")[1]["content-type"].startswith("text/javascript")

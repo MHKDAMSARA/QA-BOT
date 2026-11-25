@@ -61,7 +61,8 @@ python -m qa hub token            # prints your login token once
 python -m qa hub serve --model qwen2.5:3b
 ```
 
-Open <http://127.0.0.1:8765>, log in with the token, and click **New test**. The hub
+Open <http://127.0.0.1:8765>. A 5-second intro video plays; hold **Space** (on a phone: touch and hold)
+to come in, then click **New test**. The hub
 listens on this machine only. To put it on a server, see [deploy/README.md](deploy/README.md).
 
 ## How it works

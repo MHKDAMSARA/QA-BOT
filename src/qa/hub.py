@@ -40,7 +40,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 from qa import backup as backups
-from qa import chat, hubpages, recipes, review, runqueue, upload
+from qa import chat, hubintro, hubpages, recipes, review, runqueue, upload
 from qa import scope as scopes
 from qa.checkout import CheckoutError, commit_id
 from qa.config import ConfigError, load_config
@@ -48,7 +48,10 @@ from qa.fixes import fix_for
 from qa.doctor import collect, render_text
 from qa.hubauth import (
     COOKIE,
+    DEVICE_COOKIE,
+    DEVICE_SECONDS,
     SESSION_SECONDS,
+    Devices,
     HubAuthError,
     LoginGuard,
     Session,
@@ -100,6 +103,7 @@ _STATIC = {
     "/static/manifest.webmanifest": ("application/manifest+json", hubpages.MANIFEST),
     "/static/icon.svg": ("image/svg+xml", hubpages.ICON),
     "/static/app.js": ("text/javascript; charset=utf-8", studio_assets.APP_JS),
+    "/static/login.js": ("text/javascript; charset=utf-8", hubintro.LOGIN_JS),
 }
 
 
@@ -119,6 +123,25 @@ class Response:
     body: bytes = b""
     content_type: str = "text/html; charset=utf-8"
     headers: dict[str, str] = field(default_factory=dict)
+    cookies: list[str] = field(default_factory=list)  # more Set-Cookie lines
+
+
+def _file(request: Request) -> Response:
+    """A file of the login page (the video). A part of it when the browser asks for one (Safari does)."""
+    data = hubintro.file_bytes(request.path)
+    kind = hubintro.FILES[request.path]
+    headers = {"Accept-Ranges": "bytes", "Cache-Control": "max-age=86400"}
+    wanted = re.fullmatch(r"bytes=(\d*)-(\d*)", request.headers.get("range", "").strip())
+    if wanted is None or not (wanted[1] or wanted[2]):
+        return Response(200, data, kind, headers)
+    size = len(data)
+    if wanted[1]:
+        start, end = int(wanted[1]), min(int(wanted[2]) if wanted[2] else size - 1, size - 1)
+    else:
+        start, end = max(0, size - int(wanted[2])), size - 1
+    if start >= size or start > end:
+        return Response(416, b"", kind, {**headers, "Content-Range": f"bytes */{size}"})
+    return Response(206, data[start:end + 1], kind, {**headers, "Content-Range": f"bytes {start}-{end}/{size}"})
 
 
 def _redirect(path: str, **query: str) -> Response:
@@ -162,6 +185,7 @@ class Hub:
         self.hosts = allowed_hosts(port, self.names)
         self.origins = allowed_origins(port, self.names)
         self.tokens = TokenCheck(paths.home)
+        self.devices = Devices(paths.home)
         self.sessions = Sessions(clock)
         self.guard = LoginGuard(clock)
         self._sleep = sleep
@@ -207,6 +231,8 @@ class Hub:
         if request.path in _STATIC and request.method != "POST":
             kind, content = _STATIC[request.path]
             return Response(200, content.encode("utf-8"), kind, {"Cache-Control": "no-cache"})
+        if request.path in hubintro.FILES and request.method != "POST":
+            return _file(request)
         try:
             session_id, session = self._session(request)
         except HubAuthError as err:
@@ -216,7 +242,7 @@ class Hub:
         visitor = self._visitor(request, session)
         if visitor is not None:
             return visitor
-        if request.path == "/login":
+        if request.path in ("/login", "/login/hold"):
             return self._login(request, session)
         if session is None:
             # Without a login nothing is shown, and nothing is done.
@@ -348,24 +374,75 @@ class Hub:
 
     # --------------------------------------------------------------- login
 
-    def _login(self, request: Request, session: Session | None) -> Response:
-        if request.method != "POST":
-            if session is not None:
-                return _redirect("/")
-            return self._page("Log in", hubpages.login_page())
-        if self.guard.closed():
-            return self._page("Log in", hubpages.login_page("Too many wrong tries. Wait five minutes."), status=429)
+    def _local(self, request: Request) -> bool:
+        """A browser on the machine of the hub itself: it may come in by holding Space.
+
+        Not when the hub runs behind a web server or for visitors (public): then every
+        request comes through the web server, and the address alone proves nothing.
+        """
+        return not self.trust_proxy and not self.public and request.client in ("127.0.0.1", "::1")
+
+    def _device(self, request: Request) -> str:
+        cookie: SimpleCookie = SimpleCookie()
         try:
-            good = self.tokens.matches(request.form.get("token", ""))
+            cookie.load(request.headers.get("cookie", ""))
+        except CookieError:
+            return ""
+        return cookie[DEVICE_COOKIE].value if DEVICE_COOKIE in cookie else ""
+
+    def _may_hold(self, request: Request, generation: str) -> tuple[bool, str]:
+        if self._local(request):
+            return True, "This is the computer of the hub, so no token is needed here."
+        if self.devices.known(self._device(request), generation):
+            return True, "This device is remembered: the token was typed on it once."
+        return False, ("Type the login token once on this device. With \"Remember this device\", "
+                       "it comes in by holding Space from then on.")
+
+    def _intro(self, request: Request, generation: str, message: str = "", status: int = 200) -> Response:
+        may_hold, why = self._may_hold(request, generation)
+        page = hubintro.intro_page(may_hold=may_hold, why=why, message=message)
+        return Response(status, page, headers={"Content-Security-Policy": hubintro.LOGIN_CSP})
+
+    def _login(self, request: Request, session: Session | None) -> Response:
+        try:
+            generation = self.tokens.generation()
         except HubAuthError as err:
             return _plain(500, str(err))
-        if not good:
-            self.guard.failed()
-            self._sleep(FAILED_LOGIN_PAUSE_S)
-            return self._page("Log in", hubpages.login_page("This token is not right."), status=403)
-        session_id, _new = self.sessions.start(self.tokens.generation())
+        if request.method != "POST":
+            if session is not None or request.path != "/login":
+                return _redirect("/")
+            return self._intro(request, generation)
+        if session is not None:
+            return _redirect("/")
+        if self.guard.closed():
+            return self._intro(request, generation, "Too many wrong tries. Wait five minutes.", 429)
+        remember = ""
+        if request.path == "/login/hold":
+            if not self._may_hold(request, generation)[0]:
+                self.guard.failed()
+                self._sleep(FAILED_LOGIN_PAUSE_S)
+                return self._intro(request, generation, "This device is not known yet.", 403)
+        else:
+            try:
+                good = self.tokens.matches(request.form.get("token", ""))
+            except HubAuthError as err:
+                return _plain(500, str(err))
+            if not good:
+                self.guard.failed()
+                self._sleep(FAILED_LOGIN_PAUSE_S)
+                return self._intro(request, generation, "This token is not right.", 403)
+            if request.form.get("remember") == "1":
+                try:
+                    remember = self.devices.remember(generation)
+                except HubAuthError as err:
+                    return _plain(500, str(err))
+        session_id, _new = self.sessions.start(generation)
         response = _redirect("/")
         response.headers["Set-Cookie"] = self._cookie(request, session_id, SESSION_SECONDS)
+        if remember:
+            # Sent back only to the login pages, never to the other pages of the hub.
+            secure = "; Secure" if "Secure" in self._cookie(request, "", 0) else ""
+            response.cookies.append(f"{DEVICE_COOKIE}={remember}; Path=/login; HttpOnly; SameSite=Strict; Max-Age={DEVICE_SECONDS}{secure}")
         return response
 
     # --------------------------------------------------------------- pages
@@ -809,6 +886,8 @@ def _handler(hub: Hub) -> type[BaseHTTPRequestHandler]:
                 self.send_response(response.status)
                 for name, value in {**HEADERS, **response.headers}.items():
                     self.send_header(name, value)
+                for cookie in response.cookies:
+                    self.send_header("Set-Cookie", cookie)
                 self.send_header("Content-Type", response.content_type)
                 self.send_header("Content-Length", str(len(response.body)))
                 self.end_headers()

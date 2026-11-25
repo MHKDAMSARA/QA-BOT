@@ -11,6 +11,12 @@ How the login works in this version:
   the memory of the hub only: a restart of the hub logs every device out.
 * ``qa hub token`` again makes a new token. The old one stops working,
   and every device must log in again. That is the step for a lost phone.
+* Holding Space on the login page opens the hub without typing, but only
+  for a browser on the machine of the hub itself (not behind a web server,
+  not in public mode), or on a device where the token was typed once with
+  "Remember this device". Such a device keeps a long random secret in a
+  cookie that is sent only to /login; the hub stores only its SHA-256. A
+  new token forgets every device.
 
 Checks on every request:
 
@@ -29,6 +35,7 @@ import hmac
 import json
 import os
 import secrets
+import threading
 import time
 from collections import deque
 from collections.abc import Callable
@@ -41,6 +48,10 @@ from qa.textfiles import load_json
 HUB_FILE = "hub.json"
 COOKIE = "qa_hub"
 SESSION_SECONDS = 12 * 60 * 60
+DEVICES_FILE = "hub-devices.json"
+DEVICE_COOKIE = "qa_device"
+DEVICE_SECONDS = 90 * 24 * 60 * 60
+MAX_DEVICES = 20
 MAX_SESSIONS = 20
 MAX_FAILED_LOGINS = 5  # in FAILED_WINDOW_S; then the login is closed for the rest of that time
 FAILED_WINDOW_S = 300.0
@@ -60,6 +71,16 @@ def _hash(token: str, salt: bytes) -> bytes:
     return hashlib.scrypt(token.encode("utf-8"), salt=salt, **_SCRYPT)
 
 
+def _write_private(path: Path, data: object) -> None:
+    """Write a JSON file that only the user of the hub may read."""
+    temp = path.with_name(path.name + ".tmp")
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, _FILE_MODE)
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        json.dump(data, handle)
+    os.replace(temp, path)
+
+
 def new_token(home: Path) -> str:
     """Make a new login token, store its hash, and return the token. The old token stops working."""
     token = secrets.token_urlsafe(32)
@@ -71,13 +92,8 @@ def new_token(home: Path) -> str:
         "hash": _hash(token, salt).hex(),
     }
     path = hub_file(home)
-    temp = path.with_name(path.name + ".tmp")
     try:
-        home.mkdir(mode=0o700, parents=True, exist_ok=True)
-        fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, _FILE_MODE)
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            json.dump(data, handle)
-        os.replace(temp, path)
+        _write_private(path, data)
     except OSError:
         raise HubAuthError(f"The login data of the hub cannot be written: {path}") from None
     return token
@@ -153,6 +169,68 @@ class Sessions:
 
     def __len__(self) -> int:
         return len(self._sessions)
+
+
+class Devices:
+    """The devices that may come in by holding Space, because the token was typed on them once.
+
+    Only a SHA-256 of each device secret is stored: the secret is long and random, so a
+    fast hash is enough. A device of an older token is not known any more.
+    """
+
+    def __init__(self, home: Path, clock: Callable[[], float] = time.time) -> None:
+        self._path = home / DEVICES_FILE
+        self._clock = clock
+        self._lock = threading.Lock()
+
+    def _load(self) -> list[dict[str, object]]:
+        try:
+            data = load_json(self._path)
+            devices = data.get("devices") if isinstance(data, dict) else None
+        except FileNotFoundError:
+            return []
+        except (OSError, ValueError):
+            return []  # a broken file: every device must type the token again
+        return [d for d in devices or [] if isinstance(d, dict)]
+
+    @staticmethod
+    def _digest(secret: str) -> str:
+        return hashlib.sha256(secret.encode("utf-8")).hexdigest()
+
+    def remember(self, generation: str) -> str:
+        """A new device secret, for the cookie of this device."""
+        secret = secrets.token_urlsafe(32)
+        now = self._clock()
+        with self._lock:
+            devices = [d for d in self._load() if float(d.get("expires", 0)) > now and d.get("generation") == generation]  # type: ignore[arg-type]
+            devices.append({"hash": self._digest(secret), "expires": now + DEVICE_SECONDS, "generation": generation,
+                            "made_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")})
+            devices = devices[-MAX_DEVICES:]  # the oldest device must type the token again
+            try:
+                _write_private(self._path, {"version": 1, "devices": devices})
+            except OSError:
+                raise HubAuthError(f"The devices of the hub cannot be written: {self._path}") from None
+        return secret
+
+    def known(self, secret: str, generation: str) -> bool:
+        if not secret or len(secret) > 200:
+            return False
+        digest = self._digest(secret)
+        now = self._clock()
+        found = False
+        for device in self._load():
+            same_hash = hmac.compare_digest(str(device.get("hash", "")), digest)
+            found = found or (same_hash and float(device.get("expires", 0)) > now and device.get("generation") == generation)  # type: ignore[arg-type]
+        return found
+
+    def forget(self, secret: str) -> None:
+        digest = self._digest(secret)
+        with self._lock:
+            devices = [d for d in self._load() if not hmac.compare_digest(str(d.get("hash", "")), digest)]
+            try:
+                _write_private(self._path, {"version": 1, "devices": devices})
+            except OSError:
+                pass
 
 
 class LoginGuard:

@@ -25,7 +25,7 @@ TITLE = "QA Bot"
 TABS = (("Projects", "/"), ("Bugs", "/bugs"), ("Website audit", "/new"), ("Code checks", "/dashboard"), ("Machines", "/machines"))
 TAB_ICONS = {"/": "folder", "/bugs": "bug", "/new": "audit", "/dashboard": "code", "/machines": "lab"}
 CODE_TABS = (("Overview", "/dashboard"), ("Runs", "/runs"), ("Review", "/review"), ("Ask", "/ask"), ("Status", "/status"))
-_VOID = frozenset({"input", "br", "meta", "link", "hr", "img"})
+_VOID = frozenset({"input", "br", "meta", "link", "hr", "img", "source"})
 
 
 class Safe(str):
@@ -1151,6 +1151,44 @@ svg.spin { width: 2.6rem; height: 2.6rem; }
   main.solo.wide { padding: 1.3rem 1.1rem; }
   .device.tablet { width: 100%; }
 }
+
+/* ---- the login page: the intro video, then hold Space ---- */
+body.intro { min-height: 100vh; display: grid; place-items: center;
+  background: radial-gradient(1100px 720px at 50% 28%, #ffffff 0%, #eef6ff 55%, #dcebff 100%); }
+.intro-main { width: min(860px, calc(100vw - 32px)); display: grid; justify-items: center; gap: 18px; padding: 28px 0 44px; }
+.intro-brand { display: flex; align-items: center; gap: 10px; font: 700 17px/1 var(--display); color: var(--ink); justify-self: start; }
+.intro-brand .logo { width: 30px; height: 30px; }
+.intro-video { width: 100%; aspect-ratio: 16 / 9; display: block; border-radius: 28px; background: #eef6ff; object-fit: cover;
+  box-shadow: 0 30px 70px rgba(15, 42, 71, .14), 0 0 0 1px rgba(217, 234, 251, .95); }
+form.hold { display: grid; justify-items: center; gap: 10px; margin: 6px 0 0; padding: 0; background: none; border: 0; box-shadow: none; }
+.hold-key { position: relative; width: 112px; height: 112px; padding: 0; border: 0; border-radius: 50%; display: grid; place-items: center;
+  background: #fff; box-shadow: 0 16px 36px rgba(47, 128, 237, .18), inset 0 0 0 1px #d9eafb; cursor: pointer;
+  touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+.hold-key:hover { transform: none; }
+.hold-key:focus-visible { outline: 3px solid var(--blue-200); outline-offset: 4px; }
+.hold-key svg { position: absolute; inset: 0; width: 100%; height: 100%; transform: rotate(-90deg); }
+.hold-key .track { fill: none; stroke: #e4eefb; stroke-width: 6; }
+.hold-key .fill { fill: none; stroke: var(--blue); stroke-width: 6; stroke-linecap: round; }
+.hold-key .key { position: relative; font: 650 15px/1 var(--font); color: var(--ink); padding: 10px 14px 9px; border-radius: 10px;
+  background: #f4f8ff; border: 1px solid #cfe1f7; box-shadow: 0 3px 0 #cfe1f7; transition: transform .08s, box-shadow .08s; }
+form.hold.holding .key { transform: translateY(2px); box-shadow: 0 1px 0 #cfe1f7; }
+form.hold.done .hold-key { background: var(--blue-50); }
+.hold-text { margin: 4px 0 0; font-size: 17px; color: var(--ink-2); }
+.hold-text kbd { font: 650 14px/1 var(--font); padding: 4px 9px; border-radius: 7px; border: 1px solid #cfe1f7; background: #fff; color: var(--ink);
+  box-shadow: 0 2px 0 #cfe1f7; }
+.hold-text .touch, .hold-key .k-touch { display: none; }
+@media (hover: none) and (pointer: coarse) { .hold-text .keys, .hold-key .k-key { display: none; } .hold-text .touch, .hold-key .k-touch { display: inline; } }
+form.hold .small { margin: 0; text-align: center; }
+.intro details.other { width: min(400px, 100%); margin-top: 6px; }
+.intro details.other summary { cursor: pointer; color: var(--ink-3); font-size: 14px; text-align: center; list-style: none; }
+.intro details.other summary::-webkit-details-marker { display: none; }
+.intro details.other[open] summary { margin-bottom: 12px; }
+.intro .token-form { width: min(400px, 100%); display: grid; gap: 10px; background: var(--card); border: 1px solid rgba(219, 234, 251, .95);
+  border-radius: 20px; padding: 20px; box-shadow: var(--sh-1); }
+.intro .token-form label.check { font-size: 14px; }
+.intro .token-form .small { margin: 0; }
+.intro-why { margin: 4px 0 0; color: var(--ink-2); text-align: center; max-width: 520px; }
+@media (max-width: 560px) { .intro-video { border-radius: 18px; } .hold-key { width: 100px; height: 100px; } }
 """
 
 MANIFEST = """\
