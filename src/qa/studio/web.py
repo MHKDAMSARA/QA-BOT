@@ -28,8 +28,10 @@ from typing import Any, Protocol
 from qa import hubpages
 from qa.browsercheck import find_browser
 from qa.hubpages import Safe, el, join
+from qa.lab.android import wireless
+from qa.lab.docker import LabError
 from qa.lab.machines import APP_FILES, TEMPLATES, Lab, template_for
-from qa.studio import xlsx
+from qa.studio import android, xlsx
 from qa.studio.db import BUG_STATES, DEVICES, Bug, Case, Project, Result, Run, Studio, StudioError
 from qa.studio.desktop import app_file
 from qa.studio.icons import icon
@@ -342,12 +344,19 @@ class StudioWeb:
                 return self._start_audit(int(m[1]))
             if m := re.fullmatch(rf"/p/{_ID}/delete", path):
                 project = self.studio.project(int(m[1]))
+                if project.state in ("exploring", "planning") or any(r.state in ("queued", "running") for r in self.studio.runs(project.id, limit=100)):
+                    return redirect(f"/p/{project.id}?problem=" + urllib.parse.quote(
+                        "QA Bot is working on this project now. Stop its run, or wait until the app is read, then delete it."))
                 for run in self.studio.runs(project.id, limit=100000):
                     shutil.rmtree(self.folder / "shots" / str(run.id), ignore_errors=True)
+                removed = ""
+                if project.kind == "android" and android.installed_on(config := android.load_config(self.folder, project)):
+                    self.worker.forget_android(config)
+                    removed = " QA Bot removes the app from the phone where it installed it, if that phone is connected (see Test lab)."
                 shutil.rmtree(self.folder / "apps" / str(project.id), ignore_errors=True)
                 (self.folder / "shots" / "apps" / f"{project.id}.jpg").unlink(missing_ok=True)
                 self.studio.delete_project(project.id)
-                return redirect("/?done=" + urllib.parse.quote("The project was deleted."))
+                return redirect("/?done=" + urllib.parse.quote(("The project was deleted." + removed)[:300]))
             if m := re.fullmatch(rf"/run/{_ID}/stop", path):
                 run = self.studio.run(int(m[1]))
                 self.worker.stop(run.id)
@@ -573,7 +582,8 @@ class StudioWeb:
                      el("p", "Write it the way you would tell a new QA engineer.", class_="hint")),
                 part("3. The phone",
                      el("label", "Device", for_="serial") if ready else Safe(""), devices,
-                     el("p", "QA Bot installs the app, clears the data of this app before every test case, and taps and types like a person. "
+                     el("p", "QA Bot installs the app with all the permissions it asks for (use a test phone), clears the data of this "
+                             "app before every test case, and taps and types like a person. "
                              "It touches no other app. It refuses to test an app that was already on the phone before (it may hold your data). "
                              "Keep the phone unlocked and its screen on while it tests.", class_="hint")),
                 el("div", el("button", icon("play"), "Create the project and install the app", type="submit", class_="primary",
@@ -727,7 +737,8 @@ class StudioWeb:
                                   class_="inline", data_confirm="Read the app again? The cases are written again; their numbers, your changes and "
                                                                 "the old results stay."),
                     hubpages.form(f"/p/{project.id}/delete", csrf, el("button", icon("trash"), "Delete project", type="submit", class_="danger"),
-                                  class_="inline", data_confirm=f"Delete {project.name}, with its runs, pictures and bugs?"),
+                                  class_="inline", data_confirm=f"Delete {project.name}, with its runs, pictures and bugs?"
+                                  + (" QA Bot also removes the app from the phone where it installed it." if project.kind == "android" else "")),
                     class_="actions-row")
         events = self.studio.events(project_id=project.id, limit=1000)[-8:]
         activity = el("ol", *[el("li", el("span", icon(FEED_ICONS.get(e.kind, "cursor")), class_="bubble"), el("span", e.text),
@@ -1275,8 +1286,6 @@ class StudioWeb:
 
     def _android_action(self, action: str, form: dict[str, str]) -> Answer:
         """Set up the Android phone from the Test lab page: get adb, pair and connect by Wi-Fi, disconnect."""
-        from qa.lab.android import AndroidError
-
         lab = self.worker.android
         try:
             if action == "tools":
@@ -1290,8 +1299,9 @@ class StudioWeb:
                 done = "The phone was disconnected."
             else:
                 return Answer(404, b"", "text/plain; charset=utf-8")
-        except AndroidError as err:
-            return redirect("/machines?problem=" + urllib.parse.quote(str(err)[:300]) + "#android")
+        except Exception as err:  # noqa: BLE001 - every problem goes back to the page, in words
+            said = str(err) if isinstance(err, LabError) else f"{type(err).__name__}: {err}"
+            return redirect("/machines?problem=" + urllib.parse.quote(said[:300]) + "#android")
         return redirect("/machines?done=" + urllib.parse.quote(done[:300]) + "#android")
 
     def _android_panel(self, csrf: str) -> Safe:
@@ -1308,9 +1318,9 @@ class StudioWeb:
                    el("td", f"Android {d['android']}" if d["android"] else "-"),
                    el("td", pill("ready", "Ready") if d["state"] == "device" else pill("failed", "Tap Allow on the phone") if d["state"] == "unauthorized"
                       else pill("off", d["state"])),
-                   el("td", "Wi-Fi" if ":" in d["serial"] else "USB", class_="hide-sm"),
+                   el("td", "Wi-Fi" if wireless(d["serial"]) else "USB", class_="hide-sm"),
                    el("td", hubpages.form("/lab/android/disconnect", csrf, el("input", type="hidden", name="serial", value=d["serial"]),
-                                          el("button", "Disconnect", type="submit", class_="small"), class_="inline") if ":" in d["serial"] else Safe("")))
+                                          el("button", "Disconnect", type="submit", class_="small"), class_="inline") if wireless(d["serial"]) else Safe("")))
                 for d in check["devices"]]
         table = el("div", el("table", el("thead", el("tr", el("th", "Device"), el("th", "Android"), el("th", "State"), el("th", "Link", class_="hide-sm"),
                                                             el("th", ""))), el("tbody", *rows)), class_="scroll-x") if rows             else el("p", "No phone is connected yet.", class_="faint")
@@ -1337,9 +1347,11 @@ class StudioWeb:
                                              aria_label="IP address and port"),
                                    el("button", "Connect", type="submit", class_="primary"), class_="row")))
         ready = sum(d["state"] == "device" for d in check["devices"])
+        notes = el("div", el("h3", "Removed apps"), el("ul", *[el("li", line) for line in self.worker.notes[-8:]]), class_="spaced") \
+            if self.worker.notes else Safe("")
         return el("section",
                   el("div", el("h2", "Android phone"), pill("ready", f"{ready} ready") if ready else pill("off", "No phone"), class_="card-head"),
-                  table, el("div", usb, wifi, class_="grid-2 spaced"),
+                  table, el("div", usb, wifi, class_="grid-2 spaced"), notes,
                   el("p", f"adb: {check['adb']}", class_="small"),
                   class_="panel", id="android")
 
@@ -1414,6 +1426,7 @@ class StudioWeb:
         counts = self.studio.counts(run.id)
         counts["done"] = counts["passed"] + counts["failed"] + counts["skipped"] + counts["blocked"]
         events = self.studio.events(run_id=run.id, after=after)
+        project = self.studio.project(run.project_id)
         now, step, picture, device = "", "", "", run.devices[0] if run.devices else "desktop"
         case_steps: list[dict[str, str]] = []
         running = [r for r in self.studio.results(run.id) if r.state == "running"]
@@ -1422,14 +1435,13 @@ class StudioWeb:
             case = self.studio.case(result.case_id)
             now = f"{case.code} on {result.device}: {case.title}"
             device = result.device
-            project = self.studio.project(run.project_id)
             case_steps = self._case_steps(project, case, result)
-            if project.kind == "android":
-                device = "android"
             steps = self.studio.steps(result.id)
             if steps:
                 step = f"Step {steps[-1].n}: {steps[-1].text}"
                 picture = f"/shot/{steps[-1].picture}" if steps[-1].picture else ""
+        if project.kind == "android":
+            device = "android"  # the frame of an Android phone, also between the cases
         if not picture:
             last = self.studio.last_picture(run.id)
             picture = f"/shot/{last}" if last else ""

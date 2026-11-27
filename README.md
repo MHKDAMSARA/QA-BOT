@@ -164,7 +164,10 @@ screen, and an empty form. A crash comes with the exception from the crash log o
 Android. The live view shows the phone screen in a phone frame.
 
 It touches only the app under test, and it refuses to clear an app that was on the
-phone before QA Bot installed it (that app may hold real data). The test app
+phone before QA Bot installed it (that app may hold real data). A run uses only the
+phone where QA Bot installed the app (found again by its own serial number when it comes
+back under a new Wi-Fi address), never another connected phone. Deleting the project
+removes the app from that phone when it is connected (the Test lab page says what was done). The test app
 `tests/android_app` (built with the Android SDK in Docker, no Gradle) has three known
 faults: a crash on Help, a form that takes empty fields, a star button without a label.
 

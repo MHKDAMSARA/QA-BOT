@@ -110,12 +110,24 @@ def bug_title(case: Case, check: str, actual: str) -> str:
         "closed": "The app does not close with the close button",
         # Android apps
         "app_opens": "The app does not open",
-        "no_crash": f"{case.title.replace(' keeps running', '').replace(' works', '')}: the app crashes"
-        if not case.title.endswith("installs and opens") else "The app crashes when it opens",
+        "no_crash": _crash_title(case.title),
         "labels": "Buttons without a label for TalkBack",
         "touch_targets": "Touch targets smaller than 48 dp",
     }
     return short(titles.get(check, case.title), 90)
+
+
+def _crash_title(title: str) -> str:
+    """The title of a crash bug, from the title of the case."""
+    if title.endswith("installs and opens"):
+        return "The app crashes when it opens"
+    if m := re.fullmatch(r"(.+) keeps running for (.+)", title):
+        return f"{m[1]} crashes within {m[2]}"
+    if m := re.fullmatch(r"(Tap “.+”): (.+) keeps running", title):
+        return f"{m[1]}: {m[2]} crashes"
+    if m := re.fullmatch(r"The Back button works in (.+)", title):
+        return f"{m[1]} crashes on the Back button"
+    return f"{title}: the app crashes"
 
 
 class Runner:
@@ -143,6 +155,7 @@ class Runner:
         shutil.rmtree(self.shots / str(run.id), ignore_errors=True)  # pictures of an older run with the same id
         jobs = [(case, device, studio.add_result(run.id, case.id, device)) for device in run.devices for case in cases]
         studio.set_run_state(run.id, "running")
+        self.live.begin(run.id)
         studio.say(project.id, "start", f"Run {run.number} started: {len(cases)} test cases on {', '.join(run.devices)}.", run.id)
         passed_everywhere: dict[int, bool] = {case.id: True for case in cases}
         try:

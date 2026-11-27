@@ -35,9 +35,18 @@ class LiveScreen:
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._runs: dict[int, Live] = {}
+        self._ended: set[int] = set()
 
     def _live(self, run_id: int) -> Live:
+        if run_id in self._ended:
+            return Live()  # a late picture of a run that is over: thrown away
         return self._runs.setdefault(run_id, Live())
+
+    def begin(self, run_id: int) -> None:
+        """A run starts (a new run can get the id of a deleted one)."""
+        with self._lock:
+            self._ended.discard(run_id)
+            self._runs.pop(run_id, None)
 
     def frame(self, run_id: int, jpeg: bytes) -> None:
         if not (jpeg.startswith(b"\xff\xd8") or jpeg.startswith(b"\x89PNG")) or len(jpeg) > MAX_FRAME:
@@ -76,3 +85,6 @@ class LiveScreen:
     def end(self, run_id: int) -> None:
         with self._lock:
             self._runs.pop(run_id, None)
+            self._ended.add(run_id)
+            if len(self._ended) > 10000:
+                self._ended = set(sorted(self._ended)[-1000:])

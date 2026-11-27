@@ -198,10 +198,9 @@ def test_the_pages_show_real_data_only_and_an_empty_start(tmp_path: Path) -> Non
     from qa.studio.web import StudioWeb
 
     studio = _studio(tmp_path)
-    worker = Worker(studio, tmp_path)
+    worker = Worker(studio, tmp_path, android_lab=AndroidLab(Adb(exe="Z:/no/such/adb.exe")))  # no adb, whatever this machine has
     jobs: list[int] = []
     worker.prepare = lambda project_id: jobs.append(project_id)  # type: ignore[method-assign]
-    worker.android = AndroidLab(Adb(exe="Z:/no/such/adb.exe"))  # a machine without adb, whatever this one has
     web = StudioWeb(studio, worker, tmp_path, machine=lambda: {"browser": "edge", "memory": (16.0, 5.0), "disk_free_gb": 100.0,
                                                                "cpus": 4, "models": [], "adb": "", "docker": ""})
     home = web.get("/", {}, "c")

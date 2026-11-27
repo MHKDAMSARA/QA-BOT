@@ -35,14 +35,17 @@ Planner = Callable[[Studio, Project, list[dict]], int]  # adds the model's cases
 class Worker:
     def __init__(self, studio: Studio, folder: Path, *, ai_planner: Planner | None = None,
                  browse_factory: Callable[[str], Browse] | None = None, lab: Lab | None = None,
-                 machine_factory: Callable[[Project], AbstractContextManager[Machine]] | None = None) -> None:
+                 machine_factory: Callable[[Project], AbstractContextManager[Machine]] | None = None,
+                 android_lab: android.AndroidLab | None = None) -> None:
         self.studio = studio
         self.folder = folder
         self.shots = folder / "shots"
         self.ai_planner = ai_planner
         self.lab = lab
         self.live = LiveScreen()  # what a working run shows on its live page
-        self.android = android.AndroidLab()
+        self.android = android_lab or android.AndroidLab()
+        self.notes: list[str] = []  # what the jobs without a project did (the uninstall of a deleted project)
+        self._forget: dict[int, dict] = {}
         self._factory = browse_factory or (lambda url: Browse(url))
         self._machine_factory = machine_factory
         self._jobs: queue.Queue[tuple[str, int]] = queue.Queue()
@@ -70,6 +73,15 @@ class Worker:
         self.start()
         return run.id
 
+    def forget_android(self, config: dict) -> None:
+        """Remove the app of a deleted project from the phones where QA Bot installed it, as a job:
+        it waits for the job that uses the phone now."""
+        with self._lock:
+            key = max(self._forget, default=0) + 1
+            self._forget[key] = config
+        self._jobs.put(("uninstall", key))
+        self.start()
+
     def stop(self, run_id: int) -> None:
         self._stop.add(run_id)
 
@@ -83,6 +95,10 @@ class Worker:
             try:
                 if kind == "prepare":
                     self._prepare(item)
+                elif kind == "uninstall":
+                    with self._lock:
+                        config = self._forget.pop(item, {})
+                    self.notes = (self.notes + android.uninstall_ours(self.android, config))[-20:]
                 elif kind == "run":
                     if item in self._stop:
                         self.studio.set_run_state(item, "stopped", "Stopped before it started.")
@@ -104,6 +120,9 @@ class Worker:
     def _failed(self, kind: str, item: int, err: Exception) -> None:
         text = str(err) or type(err).__name__
         traceback.print_exc()
+        if kind == "uninstall":
+            self.notes = (self.notes + [f"Removing an app from the phone stopped: {text}"])[-20:]
+            return
         if kind == "prepare":
             self.studio.set_project_state(item, "failed", text)
             self.studio.say(item, "fail", f"Preparing stopped: {text}")

@@ -11,15 +11,19 @@ the phone before QA Bot installed it: that would delete the data of a real app.
 
 from __future__ import annotations
 
+import http.client
 import ipaddress
 import os
 import re
 import shutil
 import struct
 import subprocess
+import threading
 import time
 import urllib.request
+import uuid
 import zipfile
+import zlib
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -28,7 +32,14 @@ from xml.etree import ElementTree
 from qa.lab.docker import LabError
 
 Call = Callable[[list[str], bytes | None, float], tuple[int, bytes, bytes]]
-PACKAGE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+$")
+PACKAGE = re.compile(r"[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)+")  # always with fullmatch
+
+
+def checked_package(name: str) -> str:
+    """A package name that is safe to give to the shell of the phone: letters, digits, _ and dots only."""
+    if not isinstance(name, str) or len(name) > 255 or not PACKAGE.fullmatch(name):
+        raise AndroidError(f"{name!r} is not a package name of Android.")
+    return name
 CRASH_WORDS = re.compile(r"keeps stopping|has stopped|isn.t responding|not responding|stopped unexpectedly", re.I)
 
 
@@ -39,6 +50,17 @@ class AndroidError(LabError):
 TOOLS_URL = "https://dl.google.com/android/repository/platform-tools-latest-{system}.zip"
 TOOLS_MAX_BYTES = 80 * 1024 * 1024
 ADDRESS = re.compile(r"^(\d{1,3}(?:\.\d{1,3}){3}):(\d{2,5})$")
+# A phone that adb found by itself in the network (Wireless debugging, Android 11 or newer).
+MDNS_NAME = re.compile(r"^adb-[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\._adb-tls-connect\._tcp\.?$")
+MAX_MANIFEST = 4 * 1024 * 1024
+# Screens of Android that come over an app without ending it: a permission question, "open with".
+SYSTEM_OVER = frozenset({"com.google.android.permissioncontroller", "com.android.permissioncontroller"})
+_TOOLS_LOCK = threading.Lock()
+
+
+def wireless(serial: str) -> bool:
+    """Is this adb name a network link (Wi-Fi, a host name, a container) rather than a USB cable?"""
+    return bool(MDNS_NAME.fullmatch(serial) or re.fullmatch(r".+:\d{1,5}", serial))
 
 
 def tools_folder() -> Path:
@@ -49,7 +71,11 @@ def tools_folder() -> Path:
 
 
 def find_adb() -> str:
-    """adb: on the PATH, the copy the hub downloaded, the Android SDK, or a platform-tools folder in a usual place."""
+    """adb: on the PATH, the copy the hub downloaded, the Android SDK, or a platform-tools folder of this user.
+
+    Never a folder that every user of the machine can write, such as C:\\platform-tools: another
+    user could put an adb.exe there that the hub would then run.
+    """
     found = shutil.which("adb")
     if found:
         return found
@@ -58,9 +84,10 @@ def find_adb() -> str:
         return str(own)
     names = ["adb.exe", "adb"] if os.name == "nt" else ["adb"]
     homes = [os.environ.get("ANDROID_HOME", ""), os.environ.get("ANDROID_SDK_ROOT", ""),
-             str(Path(os.environ.get("LOCALAPPDATA", "")) / "Android" / "Sdk"), str(Path.home() / "Android" / "Sdk"), ""]
+             str(Path(os.environ["LOCALAPPDATA"]) / "Android" / "Sdk") if os.environ.get("LOCALAPPDATA") else "",
+             str(Path.home() / "Android" / "Sdk")]
     folders = [Path(h) / "platform-tools" for h in homes if h] + \
-        [Path.home() / "platform-tools", Path.home() / "Downloads" / "platform-tools", Path("C:/platform-tools"), Path("C:/Android/platform-tools")]
+        [Path.home() / "platform-tools", Path.home() / "Downloads" / "platform-tools"]
     for folder in folders:
         for name in names:
             if (folder / name).is_file():
@@ -77,45 +104,80 @@ def _download(url: str, target: Path) -> None:
             raise AndroidError("The download of the platform-tools is too big.")
         target.write_bytes(data)
         return
-    except OSError:
-        pass  # for example no root certificate for Python here
+    except (OSError, http.client.HTTPException):
+        pass  # for example no root certificate for Python here, or a cut connection
     curl = shutil.which("curl")
     if not curl:
         raise AndroidError("The platform-tools could not be downloaded from Google.")
-    done = subprocess.run([curl, "-fsSL", "--max-time", "300", "--max-filesize", str(TOOLS_MAX_BYTES), "-o", str(target), url],  # noqa: S603
-                          capture_output=True, timeout=320, check=False, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    try:
+        done = subprocess.run([curl, "-fsSL", "--max-time", "300", "--max-filesize", str(TOOLS_MAX_BYTES), "-o", str(target), url],  # noqa: S603
+                              capture_output=True, timeout=320, check=False, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except (OSError, subprocess.TimeoutExpired) as err:
+        raise AndroidError("The platform-tools could not be downloaded from Google (the download did not finish).") from err
     if done.returncode != 0:
         raise AndroidError("The platform-tools could not be downloaded from Google: " + done.stderr.decode("utf-8", "replace")[-200:])
 
 
 def get_platform_tools(fetch: Callable[[str, Path], None] = _download) -> str:
-    """Download the official platform-tools of Google into the folder of the hub. The path of adb."""
+    """Download the official platform-tools of Google into the folder of the hub. The path of adb.
+
+    One download at a time (a second click is told to wait), unpacked next to the old folder and then
+    swapped in as a whole.
+    """
     system = "windows" if os.name == "nt" else "darwin" if os.uname().sysname == "Darwin" else "linux"  # type: ignore[attr-defined]
     folder = tools_folder()
-    folder.parent.mkdir(parents=True, exist_ok=True)
-    archive = folder.parent / "platform-tools.zip"
-    fetch(TOOLS_URL.format(system=system), archive)
+    adb_name = "platform-tools/adb.exe" if os.name == "nt" else "platform-tools/adb"
+    if not _TOOLS_LOCK.acquire(blocking=False):
+        raise AndroidError("The platform-tools are being downloaded already. Wait a minute, then open this page again.")
+    tag = uuid.uuid4().hex[:8]
+    archive = folder.parent / f"platform-tools-{tag}.zip"
+    staging = folder.parent / f"platform-tools-new-{tag}"
+    old = folder.parent / f"platform-tools-old-{tag}"
     try:
-        with zipfile.ZipFile(archive) as tools:
-            names = [n for n in tools.namelist() if n.startswith("platform-tools/") and not n.endswith("/")]
-            adb_name = "platform-tools/adb.exe" if os.name == "nt" else "platform-tools/adb"
-            if adb_name not in names:
-                raise AndroidError("The download has no adb in it.")
-            shutil.rmtree(folder, ignore_errors=True)
-            folder.mkdir()
-            for name in names:
-                part = Path(name).relative_to("platform-tools")
-                if ".." in part.parts or part.is_absolute() or len(part.parts) > 4:
-                    continue  # nothing outside the folder
-                target = folder / part
-                target.parent.mkdir(parents=True, exist_ok=True)
-                target.write_bytes(tools.read(name))
-                if os.name != "nt":
-                    target.chmod(0o755)
-    except zipfile.BadZipFile as err:
-        raise AndroidError("The download of the platform-tools is not a zip file.") from err
+        folder.parent.mkdir(parents=True, exist_ok=True)
+        fetch(TOOLS_URL.format(system=system), archive)
+        if not archive.is_file():
+            raise AndroidError("The platform-tools were not downloaded from Google.")
+        try:
+            with zipfile.ZipFile(archive) as tools:
+                names = [n for n in tools.namelist() if n.startswith("platform-tools/") and not n.endswith("/")]
+                if adb_name not in names:
+                    raise AndroidError("The download has no adb in it.")
+                staging.mkdir()
+                for name in names:
+                    part = Path(name).relative_to("platform-tools")
+                    if ".." in part.parts or part.is_absolute() or len(part.parts) > 4:
+                        continue  # nothing outside the folder
+                    target = staging / part
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_bytes(tools.read(name))
+                    if os.name != "nt":
+                        target.chmod(0o755)
+        except (zipfile.BadZipFile, zlib.error, NotImplementedError, RuntimeError, ValueError) as err:
+            raise AndroidError("The download of the platform-tools is not a usable zip file.") from err
+        except OSError as err:
+            raise AndroidError(f"The platform-tools could not be unpacked ({type(err).__name__}).") from err
+        # The new folder replaces the old one as a whole, never file by file.
+        try:
+            if folder.exists():
+                folder.rename(old)
+        except OSError as err:  # for example adb.exe of the old folder is running
+            raise AndroidError(f"The old platform-tools cannot be replaced ({type(err).__name__}). Stop adb and try again.") from err
+        try:
+            staging.rename(folder)
+        except OSError as err:
+            try:
+                if old.exists() and not folder.exists():
+                    old.rename(folder)
+            except OSError:
+                pass  # the old tools stay in platform-tools-old-*, never deleted while they are the only copy
+            raise AndroidError(f"The platform-tools could not be put in place ({type(err).__name__}).") from err
     finally:
         archive.unlink(missing_ok=True)
+        shutil.rmtree(staging, ignore_errors=True)
+        if folder.exists():
+            shutil.rmtree(old, ignore_errors=True)
+        _TOOLS_LOCK.release()
     return str(folder / Path(adb_name).name)
 
 
@@ -142,6 +204,8 @@ def _subprocess(args: list[str], data: bytes | None, timeout: float) -> tuple[in
         raise AndroidError("adb (Android platform-tools) is not installed on this machine.") from err
     except subprocess.TimeoutExpired as err:
         raise AndroidError(f"The Android device did not answer within {timeout:.0f} seconds.") from err
+    except OSError as err:  # for example an app-control policy of Windows blocks adb.exe
+        raise AndroidError(f"adb cannot be started on this machine ({type(err).__name__}: {err}).") from err
     return done.returncode, done.stdout, done.stderr
 
 
@@ -154,19 +218,27 @@ def apk_package(path: Path) -> str:
     """The package name of an .apk, read from its binary manifest. An error when it is not an app."""
     try:
         with zipfile.ZipFile(path) as apk:
+            if apk.getinfo("AndroidManifest.xml").file_size > MAX_MANIFEST:
+                raise AndroidError("The manifest of this .apk is too big to be real.")
             data = apk.read("AndroidManifest.xml")
-    except (zipfile.BadZipFile, KeyError, OSError) as err:
-        raise AndroidError("This file is not an Android app (.apk): it has no AndroidManifest.xml.") from err
+    except (zipfile.BadZipFile, KeyError, OSError, zlib.error, NotImplementedError, RuntimeError, ValueError, EOFError) as err:
+        raise AndroidError("This file is not an Android app (.apk) that can be read: it has no readable AndroidManifest.xml.") from err
     try:
         name = _manifest_package(data)
     except (struct.error, IndexError, UnicodeDecodeError) as err:
         raise AndroidError("The manifest of this .apk cannot be read.") from err
-    if not PACKAGE.match(name):
+    if len(name) > 255 or not PACKAGE.fullmatch(name):
         raise AndroidError("The manifest of this .apk has no valid package name.")
     return name
 
 
+NO_NAMESPACE = 0xFFFFFFFF
+TYPE_STRING = 0x03
+
+
 def _manifest_package(data: bytes) -> str:
+    """The package attribute of <manifest>, read like Android does: the first start tag must be <manifest>,
+    the attribute has no namespace, and its value is its raw string or a typed string."""
     strings: list[str] = []
     offset = 8  # the header of the file
     while offset + 8 <= len(data):
@@ -192,16 +264,21 @@ def _manifest_package(data: bytes) -> str:
                         length = ((length & 0x7FFF) << 16) | struct.unpack_from("<H", data, at + 2)[0]
                         at += 2
                     strings.append(data[at + 2:at + 2 + 2 * length].decode("utf-16-le", "replace"))
-        elif kind == 0x0102:  # a start tag: the first one is <manifest>
-            name = struct.unpack_from("<I", data, offset + 20)[0]
-            attr_start, attr_size, attr_count = struct.unpack_from("<HHH", data, offset + 24)
-            if strings[name] == "manifest":
-                for n in range(attr_count):
-                    at = offset + 16 + attr_start + n * attr_size
-                    _ns, attr_name, raw = struct.unpack_from("<III", data, at)
-                    if strings[attr_name] == "package" and raw != 0xFFFFFFFF:
-                        return strings[raw]
+        elif kind == 0x0102:  # the first start tag: it must be <manifest>
+            ext = offset + header  # the element comes after the header of the node, whatever its size
+            _tag_ns, name, attr_start, attr_size, attr_count = struct.unpack_from("<IIHHH", data, ext)
+            if strings[name] != "manifest" or attr_size < 20:
                 return ""
+            for n in range(attr_count):
+                at = ext + attr_start + n * attr_size
+                attr_ns, attr_name, raw = struct.unpack_from("<III", data, at)
+                if attr_ns != NO_NAMESPACE or strings[attr_name] != "package":
+                    continue  # Android takes only the package attribute without a namespace
+                if raw != NO_NAMESPACE:
+                    return strings[raw]
+                _size, _res0, data_type, value = struct.unpack_from("<HBBI", data, at + 12)
+                return strings[value] if data_type == TYPE_STRING else ""
+            return ""
         offset += size
     return ""
 
@@ -340,7 +417,12 @@ class Adb:
         return " ".join(out.split())[-200:]
 
     def disconnect(self, serial: str) -> None:
-        self.run("disconnect", check_address(serial), timeout=30, check=False)
+        target = serial.strip()
+        if not wireless(target) or target not in {d.serial for d in self.devices()}:
+            raise AndroidError("Only a phone that is connected by Wi-Fi now can be disconnected.")
+        out = self.run("disconnect", target, timeout=30, check=False).decode("utf-8", "replace")
+        if "disconnected" not in out.lower():
+            raise AndroidError(" ".join(out.split())[-200:] or "adb did not disconnect the phone.")
 
     def devices(self) -> list[Device]:
         if not self.found():
@@ -366,6 +448,8 @@ class Phone:
         self.serial = serial
         self._sleep = sleep
         self._size: tuple[int, int] | None = None
+        self._since = ""  # the time of the device at the last clear_log()
+        self._home: str | None = None
 
     def shell(self, *args: str, timeout: float = 60, check: bool = True) -> str:
         return self.adb.run("shell", *args, serial=self.serial, timeout=timeout, check=check).decode("utf-8", "replace")
@@ -377,6 +461,15 @@ class Phone:
         width, height = self.size()
         get.update(width=str(width), height=str(height), density=str(self.density()))
         return get
+
+    def hardware_id(self) -> str:
+        """The serial number of the device itself: the same over USB and over Wi-Fi, also after a reconnect."""
+        for prop in ("ro.serialno", "ro.boot.serialno"):
+            value = self.shell("getprop", prop, timeout=10, check=False).strip()
+            if re.fullmatch(r"[A-Za-z0-9._-]{4,64}", value) and value.lower() not in ("unknown", "0123456789abcdef") \
+                    and not value.upper().startswith("EMULATOR"):  # every emulator of one version says the same
+                return value
+        return ""
 
     def size(self) -> tuple[int, int]:
         if self._size is None:
@@ -400,22 +493,54 @@ class Phone:
         self.shell("input", "keyevent", "KEYCODE_WAKEUP", check=False)
 
     def has(self, package: str) -> bool:
-        return f"package:{package}" in self.shell("pm", "list", "packages", package, timeout=30).split()
+        wanted = f"package:{checked_package(package)}"
+        return any(line.strip() == wanted for line in self.shell("pm", "list", "packages", package, timeout=30).splitlines())
+
+    def packages(self) -> set[str]:
+        """Every package on the phone (an error when the phone does not say)."""
+        out = self.shell("pm", "list", "packages", timeout=60)
+        found = {line.strip().removeprefix("package:") for line in out.splitlines() if line.strip().startswith("package:")}
+        if not found:
+            raise AndroidError("The phone did not list its apps.")
+        return found
 
     def install(self, apk: Path) -> None:
         self.adb.run("install", "-r", "-g", str(apk), serial=self.serial, timeout=600)
 
+    def limit(self, package: str) -> None:
+        """The app under test may not ask Android to remove other apps (one tap on OK would do it)."""
+        self.shell("appops", "set", checked_package(package), "REQUEST_DELETE_PACKAGES", "deny", timeout=20, check=False)
+
+    def first_install(self, package: str) -> str:
+        """When the app was installed first: it changes when someone removes it and installs it again."""
+        out = self.shell("dumpsys", "package", checked_package(package), timeout=30, check=False)
+        match = re.search(r"firstInstallTime=(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)", out)
+        return match.group(1) if match else ""
+
+    def focused(self) -> str:
+        """The package of the window that gets the next tap (a dialog of Android is a window of its own)."""
+        for _ in range(3):
+            out = self.shell("dumpsys", "window", "windows", timeout=20, check=False)
+            match = re.search(r"mCurrentFocus=Window\{[^}\n]*?\su\d+\s([\w.]+)/", out) or \
+                re.search(r"mFocusedApp=\S*?ActivityRecord\{[^}\n]*?\s([\w.]+)/", out)
+            if match:
+                return match.group(1)
+            self._sleep(0.3)  # between two windows
+        return self.foreground()
+
     def uninstall(self, package: str) -> None:
-        self.adb.run("uninstall", package, serial=self.serial, timeout=120, check=False)
+        out = self.adb.run("uninstall", checked_package(package), serial=self.serial, timeout=60, check=False).decode("utf-8", "replace")
+        if "Success" not in out:
+            raise AndroidError(" ".join(out.split())[-200:] or "adb did not say that the app was removed.")
 
     def clear(self, package: str) -> None:
-        self.shell("pm", "clear", package, timeout=60)
+        self.shell("pm", "clear", checked_package(package), timeout=60)
 
     def stop(self, package: str) -> None:
-        self.shell("am", "force-stop", package, timeout=30, check=False)
+        self.shell("am", "force-stop", checked_package(package), timeout=30, check=False)
 
     def launch(self, package: str) -> None:
-        activity = self.shell("cmd", "package", "resolve-activity", "--brief", "-c", "android.intent.category.LAUNCHER", package,
+        activity = self.shell("cmd", "package", "resolve-activity", "--brief", "-c", "android.intent.category.LAUNCHER", checked_package(package),
                               timeout=30, check=False).strip().splitlines()
         target = activity[-1].strip() if activity else ""
         if not re.fullmatch(r"[A-Za-z][\w.]*/[\w.$]+", target):  # it comes from the device: only a plain name is used
@@ -431,16 +556,46 @@ class Phone:
         return match.group(1) if match else ""
 
     def alive(self, package: str) -> bool:
-        return bool(self.shell("pidof", package, timeout=20, check=False).strip())
+        return bool(self.shell("pidof", checked_package(package), timeout=20, check=False).strip())
+
+    def has_activity(self, package: str) -> bool:
+        """Does Android still keep a screen (an activity) of the app, also behind another app?"""
+        out = self.shell("dumpsys", "activity", "activities", timeout=20, check=False)
+        return bool(re.search(r"ActivityRecord\{[^}\n]*\s" + re.escape(checked_package(package)) + "/", out))
+
+    def in_front(self, package: str) -> bool:
+        """The app is on the screen, or a screen of Android over it (a permission question) while it runs."""
+        front = self.foreground()
+        return front == package or (front in SYSTEM_OVER and self.alive(package))
+
+    def home_app(self) -> str:
+        """The package of the home screen (the launcher) of the device."""
+        if self._home is None:
+            out = self.shell("cmd", "package", "resolve-activity", "--brief", "-a", "android.intent.action.MAIN",
+                             "-c", "android.intent.category.HOME", timeout=20, check=False)
+            last = out.strip().splitlines()[-1] if out.strip() else ""
+            self._home = last.split("/", 1)[0] if "/" in last else ""
+        return self._home
 
     def clear_log(self) -> None:
+        """From now on: the crash log is read from this moment (the time of the device), and emptied where Android allows."""
+        stamp = self.shell("date", "+%m-%d_%H:%M:%S", timeout=20, check=False).strip()
+        self._since = stamp.replace("_", " ") + ".000" if re.fullmatch(r"\d\d-\d\d_\d\d:\d\d:\d\d", stamp) else ""
         self.adb.run("logcat", "-c", serial=self.serial, timeout=20, check=False)
 
     def crashes(self, package: str) -> list[str]:
-        """The lines of the crash log about this app since the last clear_log()."""
-        out = self.adb.run("logcat", "-d", "-b", "crash", serial=self.serial, timeout=30, check=False).decode("utf-8", "replace")
+        """The lines of the crash log about this app (this package exactly) since the last clear_log()."""
+        out = ""
+        if self._since:
+            try:
+                out = self.adb.run("logcat", "-d", "-b", "crash", "-T", self._since, serial=self.serial, timeout=30).decode("utf-8", "replace")
+            except AndroidError:
+                self._since = ""  # an older logcat: the buffer was emptied by clear_log() where it could be
+        if not self._since:
+            out = self.adb.run("logcat", "-d", "-b", "crash", serial=self.serial, timeout=30, check=False).decode("utf-8", "replace")
         lines = out.splitlines()
-        hits = [n for n, line in enumerate(lines) if f"Process: {package}" in line]
+        own = re.compile(r"Process: " + re.escape(package) + r"(?:[,:\s]|$)")
+        hits = [n for n, line in enumerate(lines) if own.search(line)]
         found: list[str] = []
         for n in hits:
             block = [re.sub(r"^.*?AndroidRuntime:\s?", "", line) for line in lines[max(0, n - 1):n + 8]]
@@ -448,8 +603,17 @@ class Phone:
         return found[:20]
 
     def look(self) -> Screen:
-        self.shell("uiautomator", "dump", "/sdcard/qa-bot-ui.xml", timeout=60, check=False)
-        xml = self.adb.run("exec-out", "cat", "/sdcard/qa-bot-ui.xml", serial=self.serial, timeout=30)
+        """The screen now. A dump that fails is an error, never the screen of an earlier dump."""
+        dump = "/sdcard/qa-bot-ui.xml"
+        self.shell("rm", "-f", dump, timeout=20, check=False)
+        said = self.shell("uiautomator", "dump", dump, timeout=60, check=False)
+        if "dumped to" not in said:
+            raise AndroidError("The screen of the device cannot be read now (uiautomator: "
+                               + (" ".join(said.split())[-120:] or "no answer") + ").")
+        try:
+            xml = self.adb.run("exec-out", "cat", dump, serial=self.serial, timeout=30)
+        finally:
+            self.shell("rm", "-f", dump, timeout=20, check=False)
         width, height = self.size()
         return parse_screen(xml, width, height)
 
