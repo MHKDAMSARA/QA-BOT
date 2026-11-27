@@ -352,7 +352,8 @@ class StudioWeb:
                 removed = ""
                 if project.kind == "android" and android.installed_on(config := android.load_config(self.folder, project)):
                     self.worker.forget_android(config)
-                    removed = " QA Bot removes the app from the phone where it installed it, if that phone is connected (see Test lab)."
+                    removed = (" QA Bot removes the app from the phone where it installed it, if that phone is connected now "
+                               "(the Test lab page says what was done).")
                 shutil.rmtree(self.folder / "apps" / str(project.id), ignore_errors=True)
                 (self.folder / "shots" / "apps" / f"{project.id}.jpg").unlink(missing_ok=True)
                 self.studio.delete_project(project.id)
@@ -1320,7 +1321,8 @@ class StudioWeb:
                       else pill("off", d["state"])),
                    el("td", "Wi-Fi" if wireless(d["serial"]) else "USB", class_="hide-sm"),
                    el("td", hubpages.form("/lab/android/disconnect", csrf, el("input", type="hidden", name="serial", value=d["serial"]),
-                                          el("button", "Disconnect", type="submit", class_="small"), class_="inline") if wireless(d["serial"]) else Safe("")))
+                                          el("button", "Disconnect", type="submit", class_="small"), class_="inline")
+                      if re.fullmatch(r".+:\d{1,5}", d["serial"]) else Safe("")))
                 for d in check["devices"]]
         table = el("div", el("table", el("thead", el("tr", el("th", "Device"), el("th", "Android"), el("th", "State"), el("th", "Link", class_="hide-sm"),
                                                             el("th", ""))), el("tbody", *rows)), class_="scroll-x") if rows             else el("p", "No phone is connected yet.", class_="faint")

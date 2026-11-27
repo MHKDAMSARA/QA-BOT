@@ -58,6 +58,17 @@ SYSTEM_OVER = frozenset({"com.google.android.permissioncontroller", "com.android
 _TOOLS_LOCK = threading.Lock()
 
 
+def same_install(one: str, other: str) -> bool:
+    """Two firstInstallTime texts of one install: Android writes them in the time zone of the phone, which can change."""
+    try:
+        a = time.mktime(time.strptime(one, "%Y-%m-%d %H:%M:%S"))
+        b = time.mktime(time.strptime(other, "%Y-%m-%d %H:%M:%S"))
+    except (ValueError, OverflowError):
+        return False
+    delta = abs(a - b)
+    return delta % 900 == 0 and delta <= 14 * 3600  # time zones differ by whole quarter hours, at most 14 hours
+
+
 def wireless(serial: str) -> bool:
     """Is this adb name a network link (Wi-Fi, a host name, a container) rather than a USB cable?"""
     return bool(MDNS_NAME.fullmatch(serial) or re.fullmatch(r".+:\d{1,5}", serial))
@@ -418,7 +429,7 @@ class Adb:
 
     def disconnect(self, serial: str) -> None:
         target = serial.strip()
-        if not wireless(target) or target not in {d.serial for d in self.devices()}:
+        if not re.fullmatch(r".+:\d{1,5}", target) or target not in {d.serial for d in self.devices()}:
             raise AndroidError("Only a phone that is connected by Wi-Fi now can be disconnected.")
         out = self.run("disconnect", target, timeout=30, check=False).decode("utf-8", "replace")
         if "disconnected" not in out.lower():
@@ -449,7 +460,7 @@ class Phone:
         self._sleep = sleep
         self._size: tuple[int, int] | None = None
         self._since = ""  # the time of the device at the last clear_log()
-        self._home: str | None = None
+        self._home: set[str] | None = None
 
     def shell(self, *args: str, timeout: float = 60, check: bool = True) -> str:
         return self.adb.run("shell", *args, serial=self.serial, timeout=timeout, check=check).decode("utf-8", "replace")
@@ -518,15 +529,23 @@ class Phone:
         return match.group(1) if match else ""
 
     def focused(self) -> str:
-        """The package of the window that gets the next tap (a dialog of Android is a window of its own)."""
+        """The package of the activity whose window gets the next tap, or "" when that is not sure.
+
+        Only the lines that Android writes itself count (a window title is set by the app and
+        could look like one, so a line must start with mCurrentFocus= and all of them must agree).
+        A window that is not an activity (the notification shade, an "isn't responding" dialog,
+        a popup) is "": QA Bot does not tap when it cannot tell whose window it is.
+        """
         for _ in range(3):
-            out = self.shell("dumpsys", "window", "windows", timeout=20, check=False)
-            match = re.search(r"mCurrentFocus=Window\{[^}\n]*?\su\d+\s([\w.]+)/", out) or \
-                re.search(r"mFocusedApp=\S*?ActivityRecord\{[^}\n]*?\s([\w.]+)/", out)
-            if match:
-                return match.group(1)
+            out = self.shell("dumpsys", "window", timeout=30, check=False)
+            values = {v.strip() for v in re.findall(r"(?m)^[ \t]*mCurrentFocus=(.*)$", out)} - {"null", ""}
+            if len(values) == 1:
+                match = re.fullmatch(r"Window\{[0-9a-f]+ u\d+ ([A-Za-z][\w.]*)/[\w.$]+\}", values.pop())
+                return match.group(1) if match else ""
+            if len(values) > 1:
+                return ""  # two answers: one of them is not from Android
             self._sleep(0.3)  # between two windows
-        return self.foreground()
+        return ""
 
     def uninstall(self, package: str) -> None:
         out = self.adb.run("uninstall", checked_package(package), serial=self.serial, timeout=60, check=False).decode("utf-8", "replace")
@@ -568,14 +587,16 @@ class Phone:
         front = self.foreground()
         return front == package or (front in SYSTEM_OVER and self.alive(package))
 
-    def home_app(self) -> str:
-        """The package of the home screen (the launcher) of the device."""
+    def home_apps(self) -> set[str]:
+        """The packages of the home screens (launchers) of the device, also when none is the default."""
         if self._home is None:
-            out = self.shell("cmd", "package", "resolve-activity", "--brief", "-a", "android.intent.action.MAIN",
-                             "-c", "android.intent.category.HOME", timeout=20, check=False)
-            last = out.strip().splitlines()[-1] if out.strip() else ""
-            self._home = last.split("/", 1)[0] if "/" in last else ""
-        return self._home
+            found: set[str] = set()
+            for verb in ("query-activities", "resolve-activity"):
+                out = self.shell("cmd", "package", verb, "--brief", "-a", "android.intent.action.MAIN",
+                                 "-c", "android.intent.category.HOME", timeout=20, check=False)
+                found |= {m for m in re.findall(r"(?m)^\s*([A-Za-z][\w.]*)/", out) if m != "android"}  # not the chooser
+            self._home = found
+        return set(self._home)
 
     def clear_log(self) -> None:
         """From now on: the crash log is read from this moment (the time of the device), and emptied where Android allows."""
@@ -604,7 +625,7 @@ class Phone:
 
     def look(self) -> Screen:
         """The screen now. A dump that fails is an error, never the screen of an earlier dump."""
-        dump = "/sdcard/qa-bot-ui.xml"
+        dump = "/data/local/tmp/qa-bot-ui.xml"  # only the shell can write here, not the app under test
         self.shell("rm", "-f", dump, timeout=20, check=False)
         said = self.shell("uiautomator", "dump", dump, timeout=60, check=False)
         if "dumped to" not in said:

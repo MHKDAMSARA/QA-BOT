@@ -22,7 +22,8 @@ from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from typing import Any
 
-from qa.lab.android import CRASH_WORDS, SYSTEM_OVER, Adb, AndroidError, Device, Node, Phone, Screen, apk_package, get_platform_tools, wireless
+from qa.lab.android import (CRASH_WORDS, SYSTEM_OVER, Adb, AndroidError, Device, Node, Phone, Screen, apk_package, get_platform_tools,
+                            same_install, wireless)
 from qa.studio.db import Case, Project, Run, Studio
 from qa.studio.desktop import SUBMITS, MachineError, StepFailed, app_file
 from qa.studio.live import LiveScreen
@@ -37,6 +38,10 @@ DANGEROUS = re.compile(r"delete|remove|uninstall|log ?out|sign ?out|pay|buy|purc
 
 class DeviceError(MachineError):
     """The Android device cannot be used now (none connected, locked, not allowed)."""
+
+
+class NotTheApp(StepFailed):
+    """A window that is not the app's has the focus: QA Bot does not tap. Not a bug of the app."""
 
 
 # --------------------------------------------------------------------------
@@ -120,8 +125,8 @@ class AndroidLab:
         ready = [d for d in devices if d.state == "device"]
         if wanted or hw:
             mine = [d for d in ready if self.same(d.serial, wanted, hw)]
-            if len(mine) > 1:  # several devices give the same serial number (emulators, some cheap phones)
-                mine = [d for d in mine if d.serial == wanted] or ([] if only else mine)
+            if len(mine) > 1:  # one phone over two links (USB and Wi-Fi): the saved name first, then the cable
+                mine.sort(key=lambda d: (d.serial != wanted, wireless(d.serial)))
             if only and not mine:
                 raise DeviceError(f"The phone of this project ({wanted or hw}) is not connected. Connect it again "
                                   "(QA Bot tests only on the phone where it installed the app).")
@@ -177,12 +182,13 @@ def uninstall_ours(lab: AndroidLab, config: dict[str, Any]) -> list[str]:
         try:
             device = lab.pick(entry["serial"], only=True, hw=entry["hw"])
             phone = lab.phone(device.serial)
-            if entry["since"] and phone.first_install(package) not in ("", entry["since"]):
-                said.append(f"The app {package} stays on the phone {device.serial}: it was installed again after QA Bot installed it.")
+            if not (entry["since"] and same_install(phone.first_install(package), entry["since"])):
+                said.append(f"The app {package} stays on the phone {device.serial}: QA Bot cannot be sure it is the copy it installed "
+                            "(it may have been installed again since). Remove it by hand if it is yours to remove.")
                 continue
             phone.uninstall(package)
         except DeviceError as err:
-            said.append(f"The app {package} stays on the phone {entry['serial']}: {err}")
+            said.append(f"The app {package} stays on the phone {entry['serial']}: {err} Remove it by hand later (Settings → Apps).")
         except AndroidError as err:
             said.append(f"The app {package} could not be removed from the phone {entry['serial']}: {err}")
         else:
@@ -271,7 +277,8 @@ def ready_phone(lab: AndroidLab, folder: Path, project: Project, say: Callable[[
     there = phone.has(package)
     since = phone.first_install(package) if there else ""
     # QA Bot's own install on this phone, not removed and installed again by someone since then.
-    ours = [e for e in installed if lab.same(device.serial, e["serial"], e["hw"], here) and (not e["since"] or e["since"] == since)]
+    this_phone = [e for e in installed if lab.same(device.serial, e["serial"], e["hw"], here)]
+    ours = [e for e in this_phone if e["since"] and same_install(e["since"], since)]
     phone.wake()
     if phone.locked():
         raise DeviceError("The phone is locked. Unlock it and keep its screen on while QA Bot tests (Developer options: Stay awake).")
@@ -288,7 +295,7 @@ def ready_phone(lab: AndroidLab, folder: Path, project: Project, say: Callable[[
     hw = here or next((e["hw"] for e in ours if e["hw"]), "")  # a serial number that cannot be read now is not forgotten
     since = phone.first_install(package)
     entry = {"serial": device.serial, "hw": hw, "since": since}
-    installed = [e for e in installed if e not in ours] + [entry]
+    installed = [e for e in installed if e not in this_phone] + [entry]  # one record for each phone
     config.update(package=package, serial=device.serial, hw=hw, since=since, ours=True, installed=installed[-20:], device=info)
     save_config(folder, project, config)
     try:
@@ -412,9 +419,9 @@ class AndroidRunner(Runner):
             raise DeviceError(str(err)) from err
         phone = self.lab.phone(chosen.serial)
         since = str(config.get("since", ""))
-        if since and phone.first_install(package) != since:
-            raise DeviceError(f"The app {package} on the phone is not the copy QA Bot installed (it was removed or installed again "
-                              "since), so QA Bot does not clear it. Read the app again.")
+        if not (since and same_install(phone.first_install(package), since)):
+            raise DeviceError(f"The app {package} on the phone is not surely the copy QA Bot installed (it was removed or installed "
+                              "again since), so QA Bot does not clear it. Read the app again.")
         phone.wake()
         if phone.locked():
             raise DeviceError("The phone is locked. Unlock it and keep its screen on while QA Bot tests.")
@@ -450,8 +457,10 @@ class AndroidRunner(Runner):
                         current = self._do(phone, package, step, current, typed, run.id, width, height)
                     except (AndroidError, StepFailed) as problem:
                         studio.add_step(result_id, n, f"{text}: {problem}", "failed", self._save(run, result_id, n, phone.picture()))
-                        return Outcome(False, f"{text}: {problem}", "step",
-                                       self._evidence_of(chosen, config, current, phone.crashes(package), package))
+                        # The phone or another window, not the app: the case is blocked, no bug is written.
+                        blocked = isinstance(problem, (AndroidError, NotTheApp))
+                        return Outcome(False, ("Blocked: " if blocked else "") + f"{text}: {problem}", "step",
+                                       self._evidence_of(chosen, config, current, phone.crashes(package), package), blocked=blocked)
                     studio.add_step(result_id, n, text, "done", self._save(run, result_id, n, phone.picture()))
                 self.live.doing(run.id, f"Check: {case.expected}")
                 after = phone.look()
@@ -501,6 +510,7 @@ class AndroidRunner(Runner):
             typed.append(value)
             return None
         if action == "key":
+            self._own_window(phone, package)
             phone.key(str(step.get("keys", "")))
             return None
         raise StepFailed(f"The step {action!r} is not known.")
@@ -511,8 +521,8 @@ class AndroidRunner(Runner):
         allow something) that came over it is never tapped: QA Bot touches only the app under test."""
         focused = phone.focused()
         if focused != package:
-            raise StepFailed(f"Another window ({focused or 'of Android'}) came over the app, so QA Bot did not tap: "
-                             "it touches only the app under test.")
+            raise NotTheApp(f"Another window ({focused or 'of Android'}) has the focus, not the app, so QA Bot did not tap: "
+                            "it touches only the app under test.")
 
     def _check_android(self, name: str, phone: Phone, package: str, first: Screen, after: Screen, typed: list[str],
                        crash: list[str]) -> tuple[bool, str]:
@@ -534,10 +544,10 @@ class AndroidRunner(Runner):
             front = phone.foreground()
             if front == package or front in SYSTEM_OVER:
                 return True, ""
-            home = phone.home_app()
-            if front and front != home and phone.has_activity(package):
+            homes = phone.home_apps()
+            if front and front not in homes and phone.has_activity(package):
                 return True, f"The app opened another app ({front}) and still runs."
-            if front and front == home:
+            if front and front in homes:
                 return False, "The app closed: the home screen of the phone is shown."
             return False, "The app closed itself" + (f": {front} is on the screen now." if front else ".")
         if name == "labels":

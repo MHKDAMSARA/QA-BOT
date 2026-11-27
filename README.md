@@ -167,7 +167,10 @@ It touches only the app under test, and it refuses to clear an app that was on t
 phone before QA Bot installed it (that app may hold real data). A run uses only the
 phone where QA Bot installed the app (found again by its own serial number when it comes
 back under a new Wi-Fi address), never another connected phone. Deleting the project
-removes the app from that phone when it is connected (the Test lab page says what was done). The test app
+removes the app from that phone when it is connected (the Test lab page says what was done).
+Just before every tap QA Bot reads the screen again and checks that the window with the
+focus is the app's; a dialog of Android over it is never tapped. Use a test phone: the app
+gets every permission it asks for, as in any automated test. The test app
 `tests/android_app` (built with the Android SDK in Docker, no Gradle) has three known
 faults: a crash on Help, a form that takes empty fields, a star button without a label.
 

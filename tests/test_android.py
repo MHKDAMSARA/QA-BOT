@@ -175,8 +175,8 @@ class FakePhone:
     def limit(self, package: str) -> None:
         pass
 
-    def home_app(self) -> str:
-        return "com.android.launcher"
+    def home_apps(self) -> set[str]:
+        return {"com.android.launcher"}
 
     def hardware_id(self) -> str:
         return "R5CT123HW"
@@ -379,8 +379,9 @@ def test_a_failed_screen_dump_is_an_error_not_an_old_screen() -> None:
     fake = FakeAdb({"uiautomator dump": b"ERROR: null root node returned by UiTestAutomationBridge.", "exec-out cat": UI})
     with pytest.raises(AndroidError, match="cannot be read now"):
         Phone(Adb(fake, exe="adb"), "R5CT123").look()
-    assert ["-s", "R5CT123", "shell", "rm", "-f", "/sdcard/qa-bot-ui.xml"] in fake.calls  # an old dump is removed first
-    fake = FakeAdb({"uiautomator dump": b"UI hierchary dumped to: /sdcard/qa-bot-ui.xml", "exec-out cat": UI, "wm size": b"Physical size: 1080x2400"})
+    assert ["-s", "R5CT123", "shell", "rm", "-f", "/data/local/tmp/qa-bot-ui.xml"] in fake.calls  # an old dump is removed first
+    fake = FakeAdb({"uiautomator dump": b"UI hierchary dumped to: /data/local/tmp/qa-bot-ui.xml", "exec-out cat": UI,
+                    "wm size": b"Physical size: 1080x2400"})
     assert Phone(Adb(fake, exe="adb"), "R5CT123").look().find("Save", PACKAGE) is not None
 
 
@@ -462,6 +463,7 @@ def test_deleting_the_project_removes_only_the_app_qa_bot_installed(tmp_path: Pa
                                                                  "models": None, "adb": "", "docker": ""})
     config = android.load_config(tmp_path, studio.project(project_id))
     assert config["hw"] == "R5CT123HW" and config["installed"] == [{"serial": "R5CT123", "hw": "R5CT123HW", "since": "2026-11-27 10:00:00"}]
+    fake.answers["dumpsys package"] = b"    firstInstallTime=2026-11-27 10:00:00\n"
     assert android.uninstall_ours(worker.android, config) == [f"The app {PACKAGE} was removed from the phone R5CT123."]
     fake.calls.clear()
     answer = web.post(f"/p/{project_id}/delete", {}, "c")
@@ -506,8 +508,8 @@ class ClosingPhone(FakePhone):
     def alive(self, package: str) -> bool:
         return self.front == PACKAGE or getattr(self, "closed", False)
 
-    def home_app(self) -> str:
-        return self.home
+    def home_apps(self) -> set[str]:
+        return {self.home} - {"", "android"}
 
 
 @pytest.mark.parametrize("home", ["com.android.launcher", "", "android"])
@@ -725,6 +727,10 @@ def test_only_one_phone_needs_a_name_or_a_serial_number() -> None:
 def test_the_phone_moved_from_usb_to_wifi_is_found_by_its_serial_number() -> None:
     adb = devices_adb(b"List of devices attached\n192.168.1.23:40001 device model:Nord\n", {"192.168.1.23:40001": b"R5CT123HW"})
     assert AndroidLab(Adb(adb, exe="adb")).pick("R5CT123", only=True, hw="R5CT123HW").serial == "192.168.1.23:40001"
+    # The same phone over USB and over Wi-Fi under a new port: one phone, the cable first.
+    both = devices_adb(b"List of devices attached\nR5CT123 device model:Nord\n192.168.1.23:42000 device model:Nord\n",
+                       {"R5CT123": b"R5CT123HW", "192.168.1.23:42000": b"R5CT123HW"})
+    assert AndroidLab(Adb(both, exe="adb")).pick("192.168.1.23:41000", only=True, hw="R5CT123HW").serial == "R5CT123"
 
 
 def test_an_older_logcat_without_time_is_asked_again() -> None:
@@ -759,7 +765,7 @@ def test_only_a_phone_on_wifi_now_can_be_disconnected() -> None:
                     "disconnect": b"disconnected 192.168.1.23:41239"})
     adb = Adb(fake, exe="adb")
     adb.disconnect("192.168.1.23:41239")
-    for wrong in ("R5CT123", "192.168.1.99:5555", "-a"):
+    for wrong in ("R5CT123", "192.168.1.99:5555", "-a", "adb-R5CT123-AbCd12._adb-tls-connect._tcp"):
         with pytest.raises(AndroidError, match="connected by Wi-Fi now"):
             adb.disconnect(wrong)
     fake.answers["disconnect"] = b"error: no such device '192.168.1.23:41239'"
@@ -808,7 +814,8 @@ def test_a_dialog_of_android_over_the_app_is_never_tapped(tmp_path: Path) -> Non
     AndroidRunner(studio, tmp_path / "shots", lab=lab, folder=tmp_path, sleep=lambda _s: None, live_every_s=0.05).run(run.id)
     assert phone.taps == 0
     tapped = [r for r in studio.results(run.id) if "Tap" in studio.case(r.case_id).title]
-    assert tapped and all("did not tap" in r.actual for r in tapped)
+    assert tapped and all("did not tap" in r.actual and r.state == "blocked" for r in tapped)
+    assert not any("step cannot be done" in b.title for b in studio.bugs(project_id))  # not a bug of the app
 
 
 class ReplacedPhone(FakePhone):
@@ -825,12 +832,12 @@ def test_a_copy_installed_again_by_someone_else_is_never_cleared(tmp_path: Path)
     worker.android = lab = FakeLab(lambda: replaced)
     run = studio.add_run(project_id, ["phone"])
     AndroidRunner(studio, tmp_path / "shots", lab=lab, folder=tmp_path, sleep=lambda _s: None).run(run.id)
-    assert studio.run(run.id).state == "failed" and "not the copy QA Bot installed" in studio.run(run.id).note
+    assert studio.run(run.id).state == "failed" and "not surely the copy QA Bot installed" in studio.run(run.id).note
     assert replaced.cleared == 0
     worker._prepare(project_id)  # reading the app again refuses too
     assert "QA Bot did not install it" in studio.project(project_id).note and replaced.cleared == 0
     said = android.uninstall_ours(lab, android.load_config(tmp_path, studio.project(project_id)))
-    assert said and "installed again" in said[0]
+    assert said and "cannot be sure" in said[0]
 
 
 def test_emulators_have_no_serial_number_of_their_own() -> None:
@@ -839,9 +846,34 @@ def test_emulators_have_no_serial_number_of_their_own() -> None:
 
 
 def test_the_window_that_gets_the_tap_is_read_from_android() -> None:
-    windows = b"  mCurrentFocus=Window{9f1 u0 com.google.android.packageinstaller/com.android.packageinstaller.UninstallerActivity}\n"
-    phone = Phone(Adb(FakeAdb({"dumpsys window": windows}), exe="adb"), "R5CT123", sleep=lambda _s: None)
-    assert phone.focused() == "com.google.android.packageinstaller"
-    popup = b"  mCurrentFocus=Window{1a u0 PopupWindow:4b2}\n  mFocusedApp=ActivityRecord{2b u0 dev.qabot.contactbook/.MainActivity t12}\n"
-    phone = Phone(Adb(FakeAdb({"dumpsys window": popup}), exe="adb"), "R5CT123", sleep=lambda _s: None)
-    assert phone.focused() == PACKAGE
+    def focus(dump: bytes) -> str:
+        return Phone(Adb(FakeAdb({"dumpsys window": dump}), exe="adb"), "R5CT123", sleep=lambda _s: None).focused()
+
+    own = b"  mCurrentFocus=Window{9f1 u0 dev.qabot.contactbook/dev.qabot.contactbook.MainActivity}\n"
+    assert focus(own + own) == PACKAGE  # the same line in two sections
+    assert focus(b"  mCurrentFocus=Window{9f1 u0 com.google.android.packageinstaller/com.android.packageinstaller.UninstallerActivity}\n") \
+        == "com.google.android.packageinstaller"
+    # Not an activity: the shade, an "isn't responding" dialog, a popup. QA Bot cannot tell whose it is.
+    for line in (b"Window{1a u0 PopupWindow:4b2}", b"Window{1b u0 NotificationShade}", b"Window{1c u0 Application Not Responding: dev.qabot.contactbook}"):
+        assert focus(b"  mCurrentFocus=" + line + b"\n  mFocusedApp=ActivityRecord{2b u0 dev.qabot.contactbook/.MainActivity t12}\n") == ""
+    # A window title set by the app that looks like the line of Android does not count, nor does a second answer.
+    title = b"  Window #3 Window{77 u0 mCurrentFocus=Window{0 u0 dev.qabot.contactbook/x}}:\n"
+    shade = b"  mCurrentFocus=Window{1b u0 com.android.systemui/com.android.systemui.Shade}\n"
+    assert focus(title + shade) == "com.android.systemui"
+    assert focus(b"  mCurrentFocus=Window{0 u0 dev.qabot.contactbook/x}\n" + shade) == ""
+    assert focus(b"") == ""
+
+
+
+def test_one_install_seen_in_two_time_zones_is_the_same() -> None:
+    from qa.lab.android import same_install
+
+    assert same_install("2026-11-27 10:00:00", "2026-11-27 04:30:00")  # Colombo, then UTC
+    assert not same_install("2026-11-27 10:00:00", "2026-11-27 10:00:07")  # installed again
+    assert not same_install("2026-11-27 10:00:00", "2026-11-29 10:00:00") and not same_install("", "2026-11-27 10:00:00")
+
+
+def test_every_launcher_is_a_home_screen() -> None:
+    fake = FakeAdb({"query-activities": b"com.sec.android.app.launcher/.Home\ncom.microsoft.launcher/.Launcher\n",
+                    "resolve-activity": b"android/com.android.internal.app.ResolverActivity\n"})
+    assert Phone(Adb(fake, exe="adb"), "R5CT123").home_apps() == {"com.sec.android.app.launcher", "com.microsoft.launcher"}
