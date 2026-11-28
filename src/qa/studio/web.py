@@ -29,6 +29,7 @@ from qa import hubpages
 from qa.browsercheck import find_browser
 from qa.hubpages import Safe, el, join
 from qa.lab.android import wireless
+from qa.lab.emulator import LICENSE_URL
 from qa.lab.docker import LabError
 from qa.lab.machines import APP_FILES, TEMPLATES, Lab, template_for
 from qa.studio import android, xlsx
@@ -265,8 +266,8 @@ class StudioWeb:
         return el("nav", *parts, class_="side-nav", aria_label="Main")
 
     def _page(self, title: str, body: Safe, csrf: str, head: Safe | None = None, *, status: int = 200,
-              project: Project | None = None, section: str = "") -> Answer:
-        data = hubpages.page(title, body, csrf=csrf, script=True, head=head, nav=self.sidebar(project, section))
+              project: Project | None = None, section: str = "", refresh: int = 0) -> Answer:
+        data = hubpages.page(title, body, csrf=csrf, script=True, head=head, nav=self.sidebar(project, section), refresh=refresh)
         return Answer(status, data, headers={"Content-Security-Policy": STUDIO_CSP})
 
     def _project_head(self, project: Project, csrf: str, title: str, *, sub: object = "", extra: list[Safe] | None = None) -> Safe:
@@ -442,7 +443,8 @@ class StudioWeb:
     def _kind_picker(self, kind: str) -> Safe:
         browser = bool(self.machine()["browser"])
         docker = self.lab.ready() if self.lab is not None else False
-        adb = bool(self.worker.android.check()["adb"])
+        android_check = self.worker.android.check()
+        phone_ok = android_check["virtual"]["installed"] or any(d["state"] == "device" for d in android_check["devices"])
 
         def option(key: str, ic: str, title: str, text: str, ready: bool, href: str) -> Safe:
             inner = [el("b", icon(ic), title), el("span", text)]
@@ -454,8 +456,8 @@ class StudioWeb:
                          "Needs Edge, Chrome or Chromium on this machine.", browser, "/test/new"),
                   option("desktop", "window", "Desktop app", "A Linux program, or a Windows program (.exe) in Wine, in a sealed machine."
                          if docker else "Needs Docker on this machine (see Test lab).", docker, "/test/new?kind=desktop"),
-                  option("mobile", "phone", "Mobile app", "An Android app (.apk), tested on your phone with USB debugging." if adb else
-                         "Needs adb (Android platform-tools) and a phone with USB debugging (see Test lab).", adb, "/test/new?kind=mobile"),
+                  option("mobile", "phone", "Mobile app", "An Android app (.apk), tested on QA Bot's virtual phone (Android 14)." if phone_ok else
+                         "An Android app (.apk). Get QA Bot's virtual phone once in the Test lab.", True, "/test/new?kind=mobile"),
                   class_="kind-picker")
 
     def _new(self, csrf: str, problem: str = "", values: dict[str, str] | None = None, *, kind: str = "") -> Answer:
@@ -550,20 +552,22 @@ class StudioWeb:
         v = values or {}
         check = self.worker.android.check(fresh=True)
         ready = [d for d in check["devices"] if d["state"] == "device"]
+        v = check["virtual"]
+        virtual_ok = v["installed"] and v["accel_ok"]
 
         def part(title: str, *children: object) -> Safe:
             return el("section", el("div", el("h2", title), class_="card-head"), *children, class_="panel")
-        connect = el("a", "Connect a phone in the Test lab", href="/machines#android")
-        if not check["adb"]:
-            state = el("p", "adb (Android platform-tools) is not on this machine yet. ", connect, class_="warn")
-        elif not ready:
-            waiting = [d for d in check["devices"] if d["state"] == "unauthorized"]
-            state = el("p", "The phone asks to allow USB debugging: unlock it and tap Allow, then open this page again. " if waiting else
-                       "No Android device is connected. ", connect, class_="warn")
+        setup = el("a", "Set up the virtual phone in the Test lab", href="/machines#virtual")
+        if virtual_ok:
+            state = el("p", "The app is tested on QA Bot's virtual phone (Android 14). It starts by itself.", class_="info")
+        elif v["installed"]:
+            state = el("p", v["accel"], class_="warn")
         else:
-            state = el("p", "Connected: " + ", ".join(f"{d['model'] or d['serial']}" for d in ready), class_="info")
-        devices = el("select", *[el("option", f"{d['model'] or 'Android device'} · {d['serial']}", value=d["serial"]) for d in ready],
-                     name="serial", id="serial") if ready else Safe("")
+            state = el("p", "QA Bot's virtual phone (Android 14) is not downloaded yet. ", setup, class_="warn")
+        options = ([el("option", "QA Bot's virtual phone · Android 14", value=android.VIRTUAL)] if virtual_ok else []) + \
+            [el("option", f"A phone of yours: {d['model'] or 'Android device'} · {d['serial']}", value=d["serial"]) for d in ready]
+        devices = el("select", *options, name="serial", id="serial") if options else Safe("")
+        ready = [*ready, *([{"serial": android.VIRTUAL}] if virtual_ok else [])]
         body = join([
             self._kind_picker("mobile"),
             el("p", problem, class_="warn") if problem else Safe(""),
@@ -583,17 +587,16 @@ class StudioWeb:
                      el("p", "Write it the way you would tell a new QA engineer.", class_="hint")),
                 part("3. The phone",
                      el("label", "Device", for_="serial") if ready else Safe(""), devices,
-                     el("p", "QA Bot installs the app with all the permissions it asks for (use a test phone), clears the data of this "
-                             "app before every test case, and taps and types like a person. "
-                             "It touches no other app. It refuses to test an app that was already on the phone before (it may hold your data). "
-                             "Keep the phone unlocked and its screen on while it tests.", class_="hint")),
+                     el("p", "QA Bot installs the app with all the permissions it asks for, clears the data of this app before every "
+                             "test case, and taps and types like a person. It touches no other app. On a phone of yours it refuses an app "
+                             "that was already there (it may hold your data); keep that phone unlocked while it tests.", class_="hint")),
                 el("div", el("button", icon("play"), "Create the project and install the app", type="submit", class_="primary",
                              disabled=not ready), class_="actions-row"),
                 enctype="multipart/form-data",
             ),
         ])
         return self._page("New project", body, csrf, heading("New project", crumbs=[("Projects", "/")],
-                                                              sub="QA Bot installs the app on your Android phone, reads its screen and writes the test plan."),
+                                                              sub="QA Bot installs the app on its virtual Android phone, reads its screen and writes the test plan."),
                           section="projects")
 
     def _create_mobile(self, form: dict[str, str], csrf: str) -> Answer:
@@ -616,7 +619,8 @@ class StudioWeb:
         target = app_file(self.folder, project)
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.move(str(sent), target)
-        save_config(self.folder, project, {"package": package, "serial": form.get("serial", "")[:100], "ours": False})
+        serial = form.get("serial", "")[:100] or android.VIRTUAL
+        save_config(self.folder, project, {"package": package, "serial": serial, "virtual": serial == android.VIRTUAL, "ours": False})
         self.worker.prepare(project.id)
         return redirect(f"/p/{project.id}")
 
@@ -1289,7 +1293,16 @@ class StudioWeb:
         """Set up the Android phone from the Test lab page: get adb, pair and connect by Wi-Fi, disconnect."""
         lab = self.worker.android
         try:
-            if action == "tools":
+            if action == "virtual-get":
+                lab.virtual.get_later()
+                done = "Downloading the virtual phone from Google. This page shows how far it is."
+            elif action in ("virtual-start", "virtual-stop", "virtual-reset"):
+                if action == "virtual-reset" and self.worker.busy:
+                    raise LabError("QA Bot is working now. Reset the virtual phone when the job is done.")
+                lab.virtual.later(action.removeprefix("virtual-"))
+                done = {"virtual-start": "Starting the virtual phone. The first start takes a few minutes.",
+                        "virtual-stop": "Stopping the virtual phone.", "virtual-reset": "Making the virtual phone fresh."}[action]
+            elif action == "tools":
                 done = f"adb is ready: {lab.get_tools()}"
             elif action == "pair":
                 done = f"Paired: {lab.pair(form.get('address', ''), form.get('code', ''))}. Now connect with the address under IP address & Port."
@@ -1305,16 +1318,56 @@ class StudioWeb:
             return redirect("/machines?problem=" + urllib.parse.quote(said[:300]) + "#android")
         return redirect("/machines?done=" + urllib.parse.quote(done[:300]) + "#android")
 
+    def _virtual_panel(self, csrf: str, v: dict[str, Any]) -> Safe:
+        """QA Bot's own Android phone: get it once, then it starts by itself when a test needs it."""
+        p = v["progress"]
+        head = el("div", el("h2", "Virtual phone (Android 14)"),
+                  pill("running", "Downloading") if p["working"] else
+                  pill("off", "Not downloaded") if not v["installed"] else
+                  pill("failed", "Needs a Windows setting") if not v["accel_ok"] else
+                  pill("ready", "On") if v["state"] == "ready" else pill("running", "Starting") if v["state"] == "starting" else pill("off", "Off"),
+                  class_="card-head")
+        about = el("p", "QA Bot's own phone: the official Android Emulator of Google with Android 14 (Google APIs), 1080 × 2400. "
+                        "Your apps are tested on it, never on a phone of yours. It starts by itself when a test needs it.")
+        parts: list[Safe] = [head, about]
+        if p["working"]:
+            share = int(100 * p["done"] / p["total"]) if p["total"] else 0
+            parts += [el("p", p["step"] + (f": {share}%" if p["total"] else "…")),
+                      el("progress", value=str(p["done"]), max=str(p["total"] or 1), aria_label="Download"),
+                      el("p", "This page refreshes by itself.", class_="faint")]
+        elif not v["installed"]:
+            if p["error"]:
+                parts.append(el("p", f"The download stopped: {p['error']}", class_="warn"))
+            parts += [hubpages.form("/lab/android/virtual-get", csrf,
+                                    el("button", icon("download"), "Get the virtual phone (about 2 GB)", type="submit", class_="primary"),
+                                    class_="inline"),
+                      el("p", "From Google, once. By downloading it you accept the ", el("a", "Android Software Development Kit License Agreement", href=LICENSE_URL,
+                                                                     rel="noopener noreferrer", target="_blank"),
+                         " of Google. It is kept in the folder of the hub (about 6 GB on disk with the phone).", class_="hint")]
+        elif not v["accel_ok"]:
+            parts.append(el("p", v["accel"], class_="warn"))
+        else:
+            parts += [el("p", f"{v['accel']} adb name: {v['serial']}.", class_="small"),
+                      el("div", *[hubpages.form(f"/lab/android/virtual-{action}", csrf, el("button", label, type="submit", class_=css), class_="inline",
+                                                **({"data_confirm": "Make the virtual phone fresh? Every app and all data on it are deleted."}
+                                                   if action == "reset" else {}))
+                                  for action, label, css in (("start", "Start", "primary"), ("stop", "Stop", ""), ("reset", "Reset (fresh phone)", ""))],
+                         class_="actions-row")]
+        if v.get("note"):
+            parts.append(el("p", v["note"], class_="warn" if v["note"].startswith("Problem") else "note"))
+        return el("section", *parts, class_="panel", id="virtual")
+
     def _android_panel(self, csrf: str) -> Safe:
         check = self.worker.android.check(fresh=True)
+        virtual = self._virtual_panel(csrf, check["virtual"])
         if not check["adb"]:
-            return el("section",
-                      el("div", el("h2", "Android phone"), pill("off", "adb is missing"), class_="card-head"),
-                      el("p", "QA Bot talks to an Android phone with adb, the official tool of Google (Android platform-tools). "
+            return join([virtual, el("section",
+                      el("div", el("h2", "A phone of yours (optional)"), pill("off", "adb is missing"), class_="card-head"),
+                      el("p", "QA Bot can also test on a real Android phone, with adb, the official tool of Google (Android platform-tools). "
                               "Get it once; it is kept in the folder of the hub."),
                       hubpages.form("/lab/android/tools", csrf, el("button", icon("download"), "Get the Android platform-tools from Google (about 8 MB)",
-                                                                   type="submit", class_="primary"), class_="inline"),
-                      class_="panel", id="android")
+                                                                   type="submit"), class_="inline"),
+                      class_="panel", id="android")])
         rows = [el("tr", el("td", el("b", d["model"] or "Android device"), el("span", d["serial"], class_="sub")),
                    el("td", f"Android {d['android']}" if d["android"] else "-"),
                    el("td", pill("ready", "Ready") if d["state"] == "device" else pill("failed", "Tap Allow on the phone") if d["state"] == "unauthorized"
@@ -1351,11 +1404,12 @@ class StudioWeb:
         ready = sum(d["state"] == "device" for d in check["devices"])
         notes = el("div", el("h3", "Removed apps"), el("ul", *[el("li", line) for line in self.worker.notes[-8:]]), class_="spaced") \
             if self.worker.notes else Safe("")
-        return el("section",
-                  el("div", el("h2", "Android phone"), pill("ready", f"{ready} ready") if ready else pill("off", "No phone"), class_="card-head"),
-                  table, el("div", usb, wifi, class_="grid-2 spaced"), notes,
+        return join([virtual, el("section",
+                  el("div", el("h2", "A phone of yours (optional)"), pill("ready", f"{ready} ready") if ready else pill("off", "No phone"),
+                     class_="card-head"),
+                  table, el("details", el("summary", "Connect a phone of yours"), el("div", usb, wifi, class_="grid-2 spaced")), notes,
                   el("p", f"adb: {check['adb']}", class_="small"),
-                  class_="panel", id="android")
+                  class_="panel", id="android")])
 
     def _machines(self, csrf: str, done: str = "", problem: str = "") -> Answer:
         m = self.machine()
@@ -1384,19 +1438,23 @@ class StudioWeb:
                        "things, use a 3B model (for example qwen2.5:3b).", class_="small")
         head = heading("Test lab", crumbs=[("Projects", "/")], sub="What this computer can test now. Every value is read from this machine.")
         messages = join([el("p", done[:300], class_="note") if done else Safe(""), el("p", problem[:300], class_="warn") if problem else Safe("")])
-        return self._page("Test lab", join([messages, grid, self._android_panel(csrf), note]), csrf, head, section="lab")
+        v = self.worker.android.check()["virtual"]
+        busy = v["progress"]["working"] or v["state"] == "starting" or v.get("note", "").endswith("…")
+        return self._page("Test lab", join([messages, grid, self._android_panel(csrf), note]), csrf, head, section="lab", refresh=5 if busy else 0)
 
     def _android_card(self) -> tuple[str, str, str, str, str]:
         check = self.worker.android.check()
+        v = check["virtual"]
+        if v["installed"] and v["accel_ok"]:
+            return ("Android apps", "phone", "ready", "Ready", "QA Bot's virtual phone (Android 14) starts by itself when a test needs it. "
+                    + ("It is on now." if v["state"] == "ready" else "It is off now."))
+        if v["installed"]:
+            return ("Android apps", "phone", "failed", "Needs a Windows setting", v["accel"])
         ready = [d for d in check["devices"] if d["state"] == "device"]
-        if not check["adb"]:
-            return ("Android apps", "phone", "off", "Not on this machine",
-                    "Needs adb (Android platform-tools) and a phone with USB debugging on, or the Android emulator.")
         if ready:
-            return ("Android apps", "phone", "ready", "Ready", "Connected: " + ", ".join(d["model"] or d["serial"] for d in ready) + f" · adb: {check['adb']}")
-        if any(d["state"] == "unauthorized" for d in check["devices"]):
-            return ("Android apps", "phone", "failed", "Allow USB debugging", "The phone is connected: unlock it and tap Allow.")
-        return ("Android apps", "phone", "off", "No phone", f"adb is here ({check['adb']}); connect a phone with USB debugging on.")
+            return ("Android apps", "phone", "ready", "Ready", "A phone of yours is connected: " + ", ".join(d["model"] or d["serial"] for d in ready)
+                    + ". QA Bot's virtual phone is not downloaded yet.")
+        return ("Android apps", "phone", "off", "Not set up", "Get QA Bot's virtual phone (Android 14) below, once.")
 
     @staticmethod
     def _lab_cards(lab: dict[str, Any] | None, docker: str) -> list[tuple[str, str, str, str, str]]:

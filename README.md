@@ -150,11 +150,18 @@ in its real machine and checks that exactly those two faults are found: on the W
 
 ## Mobile apps (Android)
 
-QA Bot tests an Android app (`.apk`) on a real phone, through adb. Everything is done
-from the web page: **Test lab → Android phone** gets the official platform-tools of
-Google into the folder of the hub, and pairs and connects a phone by Wi-Fi (Android 11
-or newer: Wireless debugging, a pairing code) or shows the steps for a USB cable. Then
-**New project → Mobile app** takes the `.apk`.
+QA Bot tests an Android app (`.apk`) on its own **virtual phone**: the official Android
+Emulator of Google with Android 14 (Google APIs, 1080 × 2400). **Test lab → Virtual phone**
+gets it once from Google (about 2 GB; each file is checked against the size and SHA-1 in
+Google's own list) and makes the phone in the folder of the hub. It starts by itself, with
+no window, when a test needs it; **Reset** makes it fresh again. Then **New project →
+Mobile app** takes the `.apk`. The emulator needs a hypervisor: on Windows the *Windows
+Hypervisor Platform* (once, as administrator:
+`dism /online /enable-feature /featurename:HypervisorPlatform /all`, then a restart), on
+Linux KVM. The Test lab page says what is missing.
+
+A real phone works too, as an extra: the Test lab page gets the platform-tools of Google
+and pairs a phone by Wi-Fi (Android 11 or newer) or shows the steps for a USB cable.
 
 QA Bot installs the app, clears its data before every test case, opens it and reads the
 screen as the UI tree of Android (every text, field and button with its place). The rules

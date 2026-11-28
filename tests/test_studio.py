@@ -220,7 +220,7 @@ def test_the_pages_show_real_data_only_and_an_empty_start(tmp_path: Path) -> Non
     assert refused is not None and refused.status == 400
     assert web.get("/shot/1/../../x.jpg", {}, "c") is None and web.get("/run/99", {}, "c").status == 404  # type: ignore[union-attr]
     machines = web.get("/machines", {}, "c")
-    assert machines is not None and b"16.0 GB memory" in machines.body and b"Not on this machine" in machines.body
+    assert machines is not None and b"16.0 GB memory" in machines.body and b"Get the virtual phone (about 2 GB)" in machines.body
 
 
 # ---- a real run in a real browser -----------------------------------------------------

@@ -279,7 +279,8 @@ def test_a_locked_phone_says_what_to_do(tmp_path: Path) -> None:
 
 def test_without_adb_the_lab_says_so() -> None:
     lab = AndroidLab(Adb(exe="Z:/no/such/adb.exe"))
-    assert lab.check(fresh=True) == {"adb": "", "devices": []}
+    check = lab.check(fresh=True)
+    assert check["adb"] == "" and check["devices"] == [] and check["virtual"]["installed"] is False
     with pytest.raises(DeviceError, match="not installed"):
         lab.pick()
 

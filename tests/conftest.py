@@ -14,6 +14,14 @@ from tests.fake_ollama import FakeOllama
 _WINDOWS_NO_PRIVILEGE = 1314
 
 
+@pytest.fixture(autouse=True)
+def _own_qa_home(monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory) -> None:
+    """Every test gets an empty folder of the hub, so nothing of this machine (adb, the virtual phone,
+    the store) is used by chance. QA_REAL_HOME=1 keeps the real one, for the tests on a real phone."""
+    if os.environ.get("QA_REAL_HOME") != "1":
+        monkeypatch.setenv("QA_HOME", str(tmp_path_factory.mktemp("qa-home")))
+
+
 @pytest.fixture
 def ollama() -> Iterator[FakeOllama]:
     """A stand-in for the model server, on 127.0.0.1. No real model is used in the tests."""

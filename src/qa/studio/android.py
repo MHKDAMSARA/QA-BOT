@@ -22,8 +22,10 @@ from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from typing import Any
 
-from qa.lab.android import (CRASH_WORDS, SYSTEM_OVER, Adb, AndroidError, Device, Node, Phone, Screen, apk_package, get_platform_tools,
-                            same_install, wireless)
+from qa.lab.android import (CRASH_WORDS, SYSTEM_OVER, Adb, AndroidError, Device, Node, Phone, Screen, apk_package, find_adb,
+                            get_platform_tools, same_install, wireless)
+from qa.lab.emulator import SERIAL as VIRTUAL
+from qa.lab.emulator import Emulator
 from qa.studio.db import Case, Project, Run, Studio
 from qa.studio.desktop import SUBMITS, MachineError, StepFailed, app_file
 from qa.studio.live import LiveScreen
@@ -67,18 +69,32 @@ def save_config(folder: Path, project: Project, data: dict[str, Any]) -> None:
     path.write_text(json.dumps(data, indent=1), encoding="utf-8")
 
 
-class AndroidLab:
-    """The Android devices of this machine, through adb."""
+def is_virtual(config: dict[str, Any]) -> bool:
+    """Does the project test on QA Bot's own virtual phone (not on a phone of yours)?"""
+    return bool(config.get("virtual")) or config.get("serial") == VIRTUAL
 
-    def __init__(self, adb: Adb | None = None, *, cache_s: float = 5.0) -> None:
+
+class AndroidLab:
+    """The Android devices of this machine, through adb: QA Bot's virtual phone, and phones of yours."""
+
+    def __init__(self, adb: Adb | None = None, *, cache_s: float = 5.0, virtual: Emulator | None = None) -> None:
         self.adb = adb or Adb()
+        self.virtual = virtual if virtual is not None else Emulator(lambda: self._adb_now())
         self._cache_s = cache_s
         self._checked: tuple[float, dict[str, Any]] | None = None
+
+    def _adb_now(self) -> Adb:
+        """adb, also when it was downloaded after the hub started (with the virtual phone)."""
+        if not self.adb.found():
+            path = find_adb()
+            if path:
+                self.adb = Adb(exe=path)
+        return self.adb
 
     def check(self, fresh: bool = False) -> dict[str, Any]:
         if not fresh and self._checked is not None and time.monotonic() - self._checked[0] < self._cache_s:
             return self._checked[1]
-        found = self.adb.found()
+        found = self._adb_now().found()
         devices = self.adb.devices() if found else []
         listed = []
         for d in devices:
@@ -91,7 +107,8 @@ class AndroidLab:
                 except AndroidError:
                     pass
             listed.append(entry)
-        result = {"adb": self.adb.exe if found else "", "devices": listed}
+        result = {"adb": self.adb.exe if found else "", "devices": [d for d in listed if d["serial"] != VIRTUAL],
+                  "virtual": self.virtual.summary()}
         self._checked = (time.monotonic(), result)
         return result
 
@@ -264,10 +281,15 @@ def ready_phone(lab: AndroidLab, folder: Path, project: Project, say: Callable[[
     """The phone of the project with the app installed, or an error that says what to do."""
     config = load_config(folder, project)
     apk = app_file(folder, project)
+    virtual = is_virtual(config)
     try:
         package = apk_package(apk)
-        # Another phone is fine here: the app is installed on it only if it is not there yet (below).
-        device = lab.pick(str(config.get("serial", "")), hw=str(config.get("hw", "")))
+        if virtual:
+            lab.virtual.ensure(say)
+            device = lab.pick(VIRTUAL, only=True)  # never a phone of yours instead
+        else:
+            # Another phone is fine here: the app is installed on it only if it is not there yet (below).
+            device = lab.pick(str(config.get("serial", "")), hw=str(config.get("hw", "")))
         phone = lab.phone(device.serial)
         info = phone.info()
         here = phone.hardware_id()
@@ -282,6 +304,14 @@ def ready_phone(lab: AndroidLab, folder: Path, project: Project, say: Callable[[
     phone.wake()
     if phone.locked():
         raise DeviceError("The phone is locked. Unlock it and keep its screen on while QA Bot tests (Developer options: Stay awake).")
+    if there and not ours and virtual:
+        # QA Bot's own phone holds nothing of yours: an older copy (of another project) goes.
+        try:
+            phone.uninstall(package)
+        except AndroidError as err:
+            raise DeviceError(f"An older copy of {package} on the virtual phone cannot be removed: {err}") from err
+        say(f"An older copy of {package} on QA Bot's virtual phone was removed.")
+        there = False  # its old record goes below, with the new one in its place
     if there and not ours:
         raise DeviceError(f"The app {package} is already on this phone, and QA Bot did not install it. QA Bot clears the data of the app "
                           "before every test case, so it does not touch an app that may hold your data. Uninstall it first, or use a test phone.")
@@ -413,6 +443,8 @@ class AndroidRunner(Runner):
         if not package or not serial or not config.get("ours"):
             raise DeviceError("The app is not installed by QA Bot yet. Read the app again.")
         try:
+            if is_virtual(config):
+                self.lab.virtual.ensure(lambda text: self.live.doing(run.id, text))
             # Only the phone where QA Bot installed the app: the data of the app is cleared before every case.
             chosen = self.lab.pick(serial, only=True, hw=str(config.get("hw", "")))
         except AndroidError as err:
@@ -587,8 +619,9 @@ class AndroidRunner(Runner):
         info = config.get("device") or {}
         name = describe_device(info) if info.get("model") else (device.model or device.serial)
         link = "Wi-Fi debugging" if wireless(device.serial) else "USB debugging"
+        where = f"QA Bot's virtual phone, {name} (the Android Emulator)" if device.serial == VIRTUAL else f"Android device {name} ({link})"
         return {
-            "machine": f"Android device {name} ({link}); the data of the app was cleared before the case",
+            "machine": f"{where}; the data of the app was cleared before the case",
             "log": crash[:15],
             "windows": [],
             "screen_text": (screen.texts(package) if screen else [])[:40],

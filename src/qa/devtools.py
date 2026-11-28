@@ -311,7 +311,9 @@ class Browser:
                 port = int(port_text)
                 break
             except (OSError, ValueError):
-                if time.monotonic() > deadline or self._proc.poll() is not None:
+                # Exit code 0: the starter handed over to the browser itself (Edge does so after an
+                # update), which writes the port file a moment later. Any other end is a failure.
+                if time.monotonic() > deadline or self._proc.poll() not in (None, 0):
                     raise BrowserError("The browser did not start its debugging connection.") from None
                 time.sleep(0.1)
         self._ws = WebSocket.connect(port, path.strip(), timeout=START_TIMEOUT_S)
