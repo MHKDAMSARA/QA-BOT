@@ -15,6 +15,7 @@ from __future__ import annotations
 import hashlib
 import http.client
 import os
+import platform
 import re
 import shutil
 import stat
@@ -42,6 +43,7 @@ NAME = "qa-phone"
 PORT = 5554
 SERIAL = f"emulator-{PORT}"
 BOOT_S = 600  # the first start of a fresh phone takes a few minutes
+ACCEL_RETRY_S = 120  # a "no" of the hypervisor check is asked again after this; a "yes" is kept
 MAX_LIST = 16 * 1024 * 1024
 ARCHIVE = re.compile(r"[A-Za-z0-9._-]+\.zip")
 _GET_LOCK = threading.Lock()
@@ -77,6 +79,12 @@ def host_os() -> str:
     return "windows" if os.name == "nt" else "macosx" if os.uname().sysname == "Darwin" else "linux"  # type: ignore[attr-defined]
 
 
+def host_arch() -> str:
+    """The processor in the words of Google's list: x64 or aarch64."""
+    machine = platform.machine().lower()
+    return "aarch64" if machine in ("arm64", "aarch64") else "x64" if machine in ("amd64", "x86_64", "x64") else machine
+
+
 # --------------------------------------------------------------------------
 # Google's list of packages
 # --------------------------------------------------------------------------
@@ -95,9 +103,13 @@ def _local(tag: str) -> str:
     return tag.rsplit("}", 1)[-1]
 
 
-def find_package(xml: bytes, path: str, base: str, host: str = "") -> Package:
-    """The stable version of a package in a list of Google (repository2-3.xml, sys-img2-3.xml)."""
-    root = ElementTree.fromstring(xml)
+def find_package(xml: bytes, path: str, base: str, host: str = "", arch: str = "") -> Package:
+    """The stable version of a package in a list of Google (repository2-3.xml, sys-img2-3.xml):
+    the full archive (never a patch) for this system and this processor."""
+    try:
+        root = ElementTree.fromstring(xml)
+    except ElementTree.ParseError as err:
+        raise AndroidError("Google's list of Android packages cannot be read (the answer is not the list; a proxy?).") from err
     for item in root:
         if _local(item.tag) != "remotePackage" or item.get("path") != path:
             continue
@@ -106,17 +118,28 @@ def find_package(xml: bytes, path: str, base: str, host: str = "") -> Package:
             continue  # only the stable one, never a preview
         revision = next((c for c in item if _local(c.tag) == "revision"), None)
         version = ".".join((e.text or "").strip() for e in revision) if revision is not None else ""
+        # An archive without a processor is for every processor; one for exactly this processor goes first.
+        candidates = []
         for archive in item.iter():
             if _local(archive.tag) != "archive":
                 continue
-            fields = {_local(e.tag): (e.text or "").strip() for e in archive.iter()}
-            if (fields.get("host-os") or "") != host:
+            own = {_local(e.tag): (e.text or "").strip() for e in archive}  # its own fields, not those of <complete> or <patches>
+            if (own.get("host-os") or "") != host:
                 continue
+            if arch and own.get("host-arch") and own["host-arch"] != arch:
+                continue
+            candidates.append((not own.get("host-arch"), archive))
+        candidates.sort(key=lambda c: c[0])
+        for _any_arch, archive in candidates:
+            complete = next((c for c in archive if _local(c.tag) == "complete"), None)
+            if complete is None:
+                continue
+            fields = {_local(e.tag): (e.text or "").strip() for e in complete}
             url = fields.get("url", "")
             if not ARCHIVE.fullmatch(url) or not fields.get("size", "").isdigit() or not re.fullmatch(r"[0-9a-f]{40}", fields.get("checksum", "")):
                 raise AndroidError(f"Google's list has a strange entry for {path}.")
             return Package(path, version, base + url, int(fields["size"]), fields["checksum"])
-    raise AndroidError(f"Google's list has no stable {path} for {host or 'this machine'}.")
+    raise AndroidError(f"Google's list has no stable {path} for {' '.join(filter(None, (host, arch))) or 'this machine'}.")
 
 
 def _fetch_list(url: str) -> bytes:
@@ -305,11 +328,15 @@ class Emulator:
     run: Callable[..., subprocess.CompletedProcess[bytes]] = subprocess.run
     popen: Callable[..., Any] = subprocess.Popen
     sleep: Callable[[float], None] = time.sleep
+    clock: Callable[[], float] = time.monotonic
     progress: Progress = field(default_factory=Progress)
     note: str = ""  # what the last start, stop or reset from the page did
     _proc: Any = None
     _accel: tuple[bool, str] | None = None
+    _accel_at: float = 0.0
+    _accel_thread: threading.Thread | None = None
     _lock: threading.Lock = field(default_factory=threading.Lock)
+    _accel_lock: threading.Lock = field(default_factory=threading.Lock)
 
     # ---- set up
 
@@ -326,7 +353,7 @@ class Emulator:
             if not find_adb():
                 p.step = "Getting the Android platform-tools (about 8 MB)"
                 get_platform_tools()
-            emulator = find_package(fetch_list(EMULATOR_LIST), "emulator", REPOSITORY, host_os())
+            emulator = find_package(fetch_list(EMULATOR_LIST), "emulator", REPOSITORY, host_os(), host_arch())
             image = find_package(fetch_list(IMAGE_LIST), IMAGE, REPOSITORY + "sys-img/google_apis/")
             sdk = sdk_folder()
             sdk.mkdir(parents=True, exist_ok=True)
@@ -349,7 +376,7 @@ class Emulator:
         except AndroidError as err:
             p.error = str(err)
             raise
-        except OSError as err:
+        except Exception as err:  # noqa: BLE001 - every problem shows on the page, in words
             p.error = f"{type(err).__name__}: {err}"
             raise AndroidError(p.error) from err
         finally:
@@ -361,8 +388,8 @@ class Emulator:
         def work() -> None:
             try:
                 self.get()
-            except AndroidError:
-                pass  # the error is in self.progress
+            except Exception:  # noqa: BLE001, S110 - the error is in self.progress
+                pass
         thread = threading.Thread(target=work, name="virtual-phone-download", daemon=True)
         thread.start()
         return thread
@@ -375,43 +402,82 @@ class Emulator:
                    ANDROID_EMULATOR_HOME=str(_home() / "android-emulator-home"))
         return env
 
+    def _accel_known(self) -> tuple[bool, str] | None:
+        """The last answer while it holds: a yes stays, a no is asked again after ACCEL_RETRY_S."""
+        known = self._accel
+        if known is not None and (known[0] or time.monotonic() - self._accel_at < ACCEL_RETRY_S):
+            return known
+        return None
+
+    def _remember(self, answer: tuple[bool, str]) -> tuple[bool, str]:
+        self._accel, self._accel_at = answer, time.monotonic()
+        return answer
+
     def accel(self, fresh: bool = False) -> tuple[bool, str]:
         """Can the emulator use a hypervisor here? (True, what it uses) or (False, what to do)."""
-        if self._accel is not None and not fresh:
-            return self._accel
+        known = None if fresh else self._accel_known()
+        if known is not None:
+            return known
         if not emulator_path().is_file():
             return False, "The virtual phone is not downloaded yet."
         try:
             done = self.run([str(emulator_path()), "-accel-check"], capture_output=True, timeout=90, check=False, env=self._env(),
                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         except (OSError, subprocess.TimeoutExpired) as err:
-            self._accel = (False, f"The emulator cannot be started here ({type(err).__name__}: {err}).")
-            return self._accel
+            return self._remember((False, f"The emulator cannot be started here ({type(err).__name__}: {err})."))
         lines = [line.strip() for line in (done.stdout or b"").decode("utf-8", "replace").splitlines()]
         lines = [line for line in lines if line and line not in ("accel:", "accel")]
         if lines and lines[0].isdigit():
             lines = lines[1:]  # the number of the answer
         said = " ".join(" ".join(lines).split())
         if done.returncode == 0:
-            self._accel = (True, said or "A hypervisor is ready.")
-        elif os.name == "nt" and re.search(r"WHPX|Hypervisor Platform|hypervisor", said, re.I):
-            self._accel = (False, "Windows Hypervisor Platform is off. Turn it on once (PowerShell as administrator: "
-                                  "dism /online /enable-feature /featurename:HypervisorPlatform /all), then restart the computer. "
-                                  f"The emulator says: {said[:200]}")
-        else:
-            self._accel = (False, f"The emulator cannot use a hypervisor here: {said[:300] or 'no answer'}")
-        return self._accel
+            return self._remember((True, said or "A hypervisor is ready."))
+        if os.name == "nt" and re.search(r"WHPX|Hypervisor Platform|hypervisor", said, re.I):
+            return self._remember((False, "Windows Hypervisor Platform is off. Turn it on once (PowerShell as administrator: "
+                                          "dism /online /enable-feature /featurename:HypervisorPlatform /all), then restart the computer. "
+                                          f"The emulator says: {said[:200]}"))
+        return self._remember((False, f"The emulator cannot use a hypervisor here: {said[:300] or 'no answer'}"))
+
+    def accel_now(self) -> tuple[bool | None, str]:
+        """The same without waiting, for the pages: the known answer, or (None, ...) while it is asked in the background."""
+        known = self._accel_known()
+        if known is not None:
+            return known
+        if not emulator_path().is_file():
+            return False, "The virtual phone is not downloaded yet."
+        with self._accel_lock:
+            if self._accel_thread is None or not self._accel_thread.is_alive():
+                self._accel_thread = threading.Thread(target=self.accel, kwargs={"fresh": True}, name="virtual-phone-accel-check", daemon=True)
+                self._accel_thread.start()
+        return None, "QA Bot is checking whether the emulator can run on this computer…"
 
     # ---- running
 
+    def ours(self) -> bool:
+        """Is the emulator on SERIAL QA Bot's own phone? Another emulator (of Android Studio, say) can use the same port."""
+        try:
+            said = self.adb().run("emu", "avd", "name", serial=SERIAL, timeout=15, check=False).decode("utf-8", "replace")
+        except AndroidError:
+            return False
+        return any(line.strip() == NAME for line in said.splitlines())
+
+    def _listed(self) -> str:
+        """The adb state of SERIAL ("" when adb does not list it)."""
+        return {d.serial: d.state for d in self.adb().devices()}.get(SERIAL, "")
+
+    def _running(self) -> bool:
+        return self._proc is not None and self._proc.poll() is None
+
     def state(self) -> str:
-        """missing, off, starting or ready."""
+        """missing, off, starting, ready, or other (another emulator, not QA Bot's phone, is on its port)."""
         if not self.installed():
             return "missing"
-        listed = {d.serial: d.state for d in self.adb().devices()}
-        if listed.get(SERIAL) == "device":
+        listed = self._listed()
+        if listed == "device":
+            if not self.ours():
+                return "other"
             return "ready" if self._booted() else "starting"
-        if listed.get(SERIAL) or (self._proc is not None and self._proc.poll() is None):
+        if listed or self._running():
             return "starting"
         return "off"
 
@@ -427,25 +493,32 @@ class Emulator:
         ok, said = self.accel()
         if not ok:
             raise AndroidError(said)
-        if self.state() in ("ready", "starting"):
+        now = self.state()
+        if now == "other":
+            raise AndroidError(f"Another emulator (not QA Bot's phone) uses {SERIAL}. QA Bot does not touch it: stop it, "
+                               "or start it on another port, then try again.")
+        if now in ("ready", "starting"):
+            if wipe:
+                raise AndroidError("The virtual phone is still running, so it cannot be made fresh. Stop it, then try again.")
             return
         args = [str(emulator_path()), "-avd", NAME, "-port", str(PORT), "-no-window", "-no-audio", "-no-boot-anim",
                 "-gpu", "swiftshader_indirect", "-accel", "on", "-no-metrics"]
         if wipe:
             args.append("-wipe-data")
-        log = log_path().open("ab")
+        log = log_path().open("wb")  # only the log of this start, so it does not grow from start to start
         try:
             self._proc = self.popen(args, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, env=self._env(),
-                                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0))
+                                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
+                                    **({} if os.name == "nt" else {"start_new_session": True}))
         except OSError as err:
             raise AndroidError(f"The emulator cannot be started here ({type(err).__name__}: {err}).") from err
         finally:
             log.close()
 
     def wait_ready(self, say: Callable[[str], None] = lambda _t: None, timeout: float = BOOT_S) -> None:
-        deadline = time.monotonic() + timeout
+        deadline = self.clock() + timeout
         said = False
-        while time.monotonic() < deadline:
+        while self.clock() < deadline:
             if self._proc is not None and self._proc.poll() is not None and SERIAL not in {d.serial for d in self.adb().devices()}:
                 raise AndroidError("The virtual phone stopped while starting: " + self._log_tail())
             if self.state() == "ready":
@@ -479,13 +552,42 @@ class Emulator:
             self._stop()
 
     def _stop(self) -> None:
-        self.adb().run("emu", "kill", serial=SERIAL, timeout=30, check=False)
-        deadline = time.monotonic() + 60
-        while time.monotonic() < deadline and SERIAL in {d.serial for d in self.adb().devices()}:
-            self.sleep(1)
-        if self._proc is not None and self._proc.poll() is None:
-            self._proc.kill()
+        """Stop QA Bot's phone and only it; an error when it is still running afterwards."""
+        if self._listed():
+            if self.ours():
+                self.adb().run("emu", "kill", serial=SERIAL, timeout=30, check=False)
+            elif not self._running():
+                raise AndroidError(f"The emulator on {SERIAL} is not QA Bot's phone. QA Bot does not stop it.")
+        self._wait_gone(60)
+        if self._running():
+            self._kill_tree(self._proc)
+            self._wait_gone(20)
+        if self._running():
+            raise AndroidError("The virtual phone does not stop: its process is still running.")
         self._proc = None
+        if self._listed():
+            raise AndroidError("The virtual phone does not stop: adb still lists it. Try again in a minute.")
+
+    def _wait_gone(self, seconds: float) -> None:
+        deadline = self.clock() + seconds
+        while self.clock() < deadline and (self._listed() or self._running()):
+            self.sleep(1)
+
+    def _kill_tree(self, proc: Any) -> None:
+        """The emulator starter and its children (qemu): on Windows they outlive a kill of the starter alone."""
+        pid = getattr(proc, "pid", None)
+        try:
+            if os.name == "nt" and pid:
+                self.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True, timeout=30, check=False,
+                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            elif pid:
+                os.killpg(pid, 9)  # it has its own session (start_new_session), so its own process group
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+        try:
+            proc.kill()
+        except OSError:
+            pass
 
     def reset(self, say: Callable[[str], None] = lambda _t: None) -> None:
         """A fresh phone: every app and all data gone, as on the first day."""
@@ -522,8 +624,9 @@ class Emulator:
     def summary(self) -> dict[str, Any]:
         """What the Test lab page shows."""
         installed = self.installed()
-        ok, said = self.accel() if installed else (False, "")
-        return {"installed": installed, "state": self.state() if installed else "missing", "accel_ok": ok, "accel": said,
+        ok, said = self.accel_now() if installed else (False, "")
+        return {"installed": installed, "state": self.state() if installed else "missing", "accel_ok": ok is True,
+                "accel_checking": ok is None, "accel": said,
                 "progress": self.progress.state(), "serial": SERIAL, "note": self.note}
 
 

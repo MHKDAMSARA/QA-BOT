@@ -70,8 +70,9 @@ def save_config(folder: Path, project: Project, data: dict[str, Any]) -> None:
 
 
 def is_virtual(config: dict[str, Any]) -> bool:
-    """Does the project test on QA Bot's own virtual phone (not on a phone of yours)?"""
-    return bool(config.get("virtual")) or config.get("serial") == VIRTUAL
+    """Does the project test on QA Bot's own virtual phone (not on a phone of yours)? Only the flag of the
+    project decides: an emulator of yours can have the same adb name."""
+    return bool(config.get("virtual"))
 
 
 class AndroidLab:
@@ -107,8 +108,11 @@ class AndroidLab:
                 except AndroidError:
                     pass
             listed.append(entry)
-        result = {"adb": self.adb.exe if found else "", "devices": [d for d in listed if d["serial"] != VIRTUAL],
-                  "virtual": self.virtual.summary()}
+        virtual = self.virtual.summary()
+        # QA Bot's own phone is shown in its own panel; another emulator on its port is a device of yours.
+        ours = virtual["state"] in ("ready", "starting")
+        result = {"adb": self.adb.exe if found else "", "devices": [d for d in listed if not (ours and d["serial"] == VIRTUAL)],
+                  "virtual": virtual}
         self._checked = (time.monotonic(), result)
         return result
 
@@ -140,6 +144,8 @@ class AndroidLab:
             raise DeviceError("QA Bot does not know the phone of this project. Read the app again.")
         devices = self.adb.devices()
         ready = [d for d in devices if d.state == "device"]
+        if wanted != VIRTUAL and any(d.serial == VIRTUAL for d in ready) and self.virtual.ours():
+            ready = [d for d in ready if d.serial != VIRTUAL]  # QA Bot's own phone only when it is asked for by name
         if wanted or hw:
             mine = [d for d in ready if self.same(d.serial, wanted, hw)]
             if len(mine) > 1:  # one phone over two links (USB and Wi-Fi): the saved name first, then the cable
