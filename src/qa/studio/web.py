@@ -55,6 +55,8 @@ FEED_ICONS = {"explore": "search", "plan": "sparkle", "start": "play", "case": "
 APP_KINDS = {"web": ("globe", "Web app"), "linux": ("window", "Linux app"), "windows": ("window", "Windows app"),
              "android": ("phone", "Android app")}
 VIRTUAL_CHOICE = "qa-virtual-phone"  # the choice of the new-project form, never an adb name
+_PORT_WORDS = {"other": "Another emulator (not QA Bot's phone) uses {serial}. QA Bot does not touch it; stop it to use the virtual phone.",
+               "unknown": "An emulator on {serial} does not answer, so QA Bot cannot tell whether it is its phone. Try again in a minute."}
 _ID = r"(\d{1,9})"
 
 
@@ -555,6 +557,8 @@ class StudioWeb:
         ready = [d for d in check["devices"] if d["state"] == "device"]
         virt = check["virtual"]
         virtual_ok = virt["installed"] and virt["accel_ok"]
+        # While the hypervisor check still runs, the virtual phone stays the first choice: never a phone of yours by default.
+        offer_virtual = virt["installed"] and (virt["accel_ok"] or bool(virt.get("accel_checking")))
 
         def part(title: str, *children: object) -> Safe:
             return el("section", el("div", el("h2", title), class_="card-head"), *children, class_="panel")
@@ -566,10 +570,10 @@ class StudioWeb:
                        class_="info" if virt.get("accel_checking") else "warn")
         else:
             state = el("p", "QA Bot's virtual phone (Android 14) is not downloaded yet. ", setup, class_="warn")
-        options = ([el("option", "QA Bot's virtual phone · Android 14", value=VIRTUAL_CHOICE)] if virtual_ok else []) + \
+        options = ([el("option", "QA Bot's virtual phone · Android 14", value=VIRTUAL_CHOICE)] if offer_virtual else []) + \
             [el("option", f"A phone of yours: {d['model'] or 'Android device'} · {d['serial']}", value=d["serial"]) for d in ready]
         devices = el("select", *options, name="serial", id="serial") if options else Safe("")
-        ready = [*ready, *([{"serial": android.VIRTUAL}] if virtual_ok else [])]
+        ready = [*ready, *([{"serial": android.VIRTUAL}] if offer_virtual else [])]
         body = join([
             self._kind_picker("mobile"),
             el("p", problem, class_="warn") if problem else Safe(""),
@@ -624,6 +628,9 @@ class StudioWeb:
         # The virtual phone has its own choice: an emulator of yours can have the same adb name.
         chosen = form.get("serial", "")[:100]
         virtual = chosen in ("", VIRTUAL_CHOICE)
+        if chosen == android.VIRTUAL:  # a form from before the update named the virtual phone by its adb name
+            listed_as_yours = any(d["serial"] == android.VIRTUAL for d in self.worker.android.check(fresh=True)["devices"])
+            virtual = not listed_as_yours
         save_config(self.folder, project, {"package": package, "serial": android.VIRTUAL if virtual else chosen, "virtual": virtual, "ours": False})
         self.worker.prepare(project.id)
         return redirect(f"/p/{project.id}")
@@ -1331,6 +1338,7 @@ class StudioWeb:
                   pill("running", "Checking") if v.get("accel_checking") else
                   pill("failed", "Needs a Windows setting") if not v["accel_ok"] else
                   pill("failed", "Port in use") if v["state"] == "other" else
+                  pill("failed", "Not answering") if v["state"] == "unknown" else
                   pill("ready", "On") if v["state"] == "ready" else pill("running", "Starting") if v["state"] == "starting" else pill("off", "Off"),
                   class_="card-head")
         about = el("p", "QA Bot's own phone: the official Android Emulator of Google with Android 14 (Google APIs), 1080 × 2400. "
@@ -1353,9 +1361,8 @@ class StudioWeb:
         elif not v["accel_ok"]:
             parts.append(el("p", v["accel"], class_="note" if v.get("accel_checking") else "warn"))
         else:
-            if v["state"] == "other":
-                parts.append(el("p", f"Another emulator (not QA Bot's phone) uses {v['serial']}. QA Bot does not touch it; "
-                                     "stop it to use the virtual phone.", class_="warn"))
+            if v["state"] in ("other", "unknown"):
+                parts.append(el("p", _PORT_WORDS[v["state"]].format(serial=v["serial"]), class_="warn"))
             parts += [el("p", f"{v['accel']} adb name: {v['serial']}.", class_="small"),
                       el("div", *[hubpages.form(f"/lab/android/virtual-{action}", csrf, el("button", label, type="submit", class_=css), class_="inline",
                                                 **({"data_confirm": "Make the virtual phone fresh? Every app and all data on it are deleted."}
@@ -1454,13 +1461,18 @@ class StudioWeb:
     def _android_card(self) -> tuple[str, str, str, str, str]:
         check = self.worker.android.check()
         v = check["virtual"]
+        allow = " A phone of yours waits: unlock it and tap Allow (USB debugging)." \
+            if any(d["state"] == "unauthorized" for d in check["devices"]) else ""
         if v["installed"] and v["accel_ok"]:
-            return ("Android apps", "phone", "ready", "Ready", "QA Bot's virtual phone (Android 14) starts by itself when a test needs it. "
-                    + ("It is on now." if v["state"] == "ready" else "It is off now."))
+            if v["state"] in ("other", "unknown"):
+                return ("Android apps", "phone", "failed", "Port in use" if v["state"] == "other" else "Not answering",
+                        _PORT_WORDS[v["state"]].format(serial=v["serial"]) + allow)
+            now = {"ready": "It is on now.", "starting": "It is starting now."}.get(v["state"], "It is off now.")
+            return ("Android apps", "phone", "ready", "Ready", f"QA Bot's virtual phone (Android 14) starts by itself when a test needs it. {now}{allow}")
         if v["installed"] and v.get("accel_checking"):
-            return ("Android apps", "phone", "running", "Checking", v["accel"])
+            return ("Android apps", "phone", "running", "Checking", v["accel"] + allow)
         if v["installed"]:
-            return ("Android apps", "phone", "failed", "Needs a Windows setting", v["accel"])
+            return ("Android apps", "phone", "failed", "Needs a Windows setting", v["accel"] + allow)
         ready = [d for d in check["devices"] if d["state"] == "device"]
         if ready:
             return ("Android apps", "phone", "ready", "Ready", "A phone of yours is connected: " + ", ".join(d["model"] or d["serial"] for d in ready)

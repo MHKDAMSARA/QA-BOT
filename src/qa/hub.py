@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import base64
 import re
+import signal
 import sqlite3
 import sys
 import threading
@@ -911,6 +912,24 @@ def make_server(hub: Hub) -> ThreadingHTTPServer:
     return server
 
 
+def _stop_now(_signum: int, _frame: object) -> None:
+    raise KeyboardInterrupt
+
+
+def stop_on_signals() -> None:
+    """A closed terminal (SIGHUP) or a service stop (SIGTERM) ends the hub like Ctrl+C, so its clean-up at exit
+    runs: QA Bot's virtual phone, in its own process group, is stopped with it and does not run on unseen."""
+    if threading.current_thread() is not threading.main_thread():
+        return  # signal handlers can only be set in the main thread
+    for name in ("SIGTERM", "SIGHUP"):
+        number = getattr(signal, name, None)
+        if number is not None:
+            try:
+                signal.signal(number, _stop_now)
+            except (OSError, ValueError):
+                pass
+
+
 def serve(
     paths: QaPaths,
     port: int = DEFAULT_PORT,
@@ -923,6 +942,7 @@ def serve(
     """Run the hub until it is stopped with Ctrl+C."""
     hub = Hub(paths, port, names, public=public, trust_proxy=trust_proxy, model=model)
     server = make_server(hub)
+    stop_on_signals()
     try:
         server.serve_forever()
     except KeyboardInterrupt:

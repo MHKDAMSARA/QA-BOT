@@ -100,6 +100,7 @@ def test_a_download_must_match_the_size_and_checksum_of_google(tmp_path: Path, m
 
 def test_getting_the_virtual_phone_makes_it_ready(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(emulator, "find_adb", lambda: "adb")  # no platform-tools download in a test
+    monkeypatch.setattr(emulator, "host_arch", lambda: "x64")  # the same on an ARM computer that runs the tests
     lists = {emulator.EMULATOR_LIST: LIST, emulator.IMAGE_LIST: LIST}
     exe = "emulator/emulator.exe" if os.name == "nt" else "emulator/emulator"
 
@@ -153,10 +154,16 @@ class FakeProcess:
         self.killed = False
 
     def poll(self) -> int | None:
-        return None
+        return -9 if self.killed else None
 
     def kill(self) -> None:
         self.killed = True
+
+
+def fake_time() -> tuple[Any, Any]:
+    """A clock that only the fake sleep moves on: waits of minutes take no time."""
+    now = [0.0]
+    return (lambda s: now.__setitem__(0, now[0] + s)), (lambda: now[0])
 
 
 def test_the_virtual_phone_starts_without_a_window_and_is_made_ready_for_tests(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -170,8 +177,9 @@ def test_the_virtual_phone_starts_without_a_window_and_is_made_ready_for_tests(m
                              "getprop sys.boot_completed": b"1", "emu avd name": b"qa-phone\r\nOK\r\n"})
         return started[-1]
 
+    sleep, clock = fake_time()
     virtual = Emulator(lambda: Adb(fake, exe="adb"), run=done(0, b"accel:\n0\nWHPX is installed and usable.\naccel"), popen=popen,
-                       sleep=lambda _s: None)
+                       sleep=sleep, clock=clock)
     assert virtual.state() == "off"
     virtual.ensure()
     assert virtual.state() == "ready" and len(started) == 1
@@ -180,6 +188,167 @@ def test_the_virtual_phone_starts_without_a_window_and_is_made_ready_for_tests(m
     assert ["-s", SERIAL, "shell", "settings", "put", "global", "window_animation_scale", "0"] in fake.calls
     virtual.ensure()
     assert len(started) == 1  # already on: not started again
+    virtual._stop_at_exit()  # the hub ends: its phone ends with it
+    assert ["-s", SERIAL, "emu", "kill"] in fake.calls and started[0].killed
+
+
+def test_another_emulator_that_takes_the_port_ends_the_wait_at_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    installed_phone(monkeypatch)
+    fake = FakeAdb()
+
+    def popen(args: list[str], **kw: Any) -> FakeProcess:
+        fake.answers.update({"devices -l": OTHER_EMULATOR, "emu avd name": b"Pixel_8_API_34\r\nOK\r\n"})
+        return FakeProcess(args, **kw)
+
+    sleep, clock = fake_time()
+    virtual = Emulator(lambda: Adb(fake, exe="adb"), run=done(0, b"accel:\n0\nWHPX is usable.\naccel"), popen=popen, sleep=sleep, clock=clock)
+    with pytest.raises(AndroidError, match="Another emulator"):
+        virtual.ensure()
+    assert clock() < 60  # not the ten minutes of a start
+
+
+def test_an_emulator_of_yours_that_boots_is_not_qa_bots_phone_starting(monkeypatch: pytest.MonkeyPatch) -> None:
+    installed_phone(monkeypatch)
+    fake = FakeAdb({"devices -l": b"List of devices attached\nemulator-5554 offline\n", "emu avd name": b"Pixel_8_API_34\r\nOK\r\n"})
+    virtual = Emulator(lambda: Adb(fake, exe="adb"), run=done(0, b"accel:\n0\nWHPX is usable.\naccel"))
+    assert virtual.state() == "other"
+    lab = AndroidLab(Adb(fake, exe="adb"), virtual=virtual)
+    assert [d["serial"] for d in lab.check()["devices"]] == [SERIAL]  # still shown as yours
+
+
+def test_an_emulator_that_does_not_answer_is_not_called_another_one(monkeypatch: pytest.MonkeyPatch) -> None:
+    installed_phone(monkeypatch)
+    fake = FakeAdb({"devices -l": b"List of devices attached\nemulator-5554 device model:sdk\n", "getprop sys.boot_completed": b"1"})
+    sleep, clock = fake_time()
+    virtual = Emulator(lambda: Adb(fake, exe="adb"), run=done(0, b"accel:\n0\nWHPX is usable.\naccel"), popen=FakeProcess,
+                       sleep=sleep, clock=clock)
+    assert virtual.owner() is None and virtual.state() == "unknown"
+    with pytest.raises(AndroidError, match="does not answer") as said:
+        virtual.start()
+    assert "Another emulator" not in str(said.value)
+    with pytest.raises(android.DeviceError, match="does not answer"):
+        AndroidLab(Adb(fake, exe="adb"), virtual=virtual).pick(SERIAL, only=True, virtual=True)
+    assert [d["serial"] for d in AndroidLab(Adb(fake, exe="adb"), virtual=virtual).check()["devices"]] == []  # never "a phone of yours"
+    virtual._proc = FakeProcess([])  # QA Bot's own process runs: that alone does not make the emulator on the port its own
+    assert virtual.owner(fresh=True) is None and virtual.state() == "unknown"
+    virtual.start()  # but QA Bot waits for its own start instead of giving up
+
+
+def test_a_console_error_is_no_answer_and_a_second_hub_is_not_this_one(monkeypatch: pytest.MonkeyPatch) -> None:
+    installed_phone(monkeypatch)
+    listed = b"List of devices attached\nemulator-5554 device model:sdk\n"
+    token = FakeAdb({"devices -l": listed, "emu avd name": b"KO: authentication token does not match ~/.emulator_console_auth_token\r\n"})
+    assert Emulator(lambda: Adb(token, exe="adb")).ours() is None  # never "another emulator", so never killed for it
+    mine = str(emulator.avd_folder() / "qa-phone.avd").encode()
+    here = FakeAdb({"devices -l": listed, "emu avd name": b"qa-phone\r\nOK\r\n", "emu avd path": mine + b"\r\nOK\r\n"})
+    assert Emulator(lambda: Adb(here, exe="adb")).ours() is True
+    other_hub = FakeAdb({"devices -l": listed, "emu avd name": b"qa-phone\r\nOK\r\n", "emu avd path": b"/srv/other-hub/android-avd/qa-phone.avd\r\nOK\r\n"})
+    assert Emulator(lambda: Adb(other_hub, exe="adb")).ours() is False
+
+
+def test_a_stop_asks_again_and_never_trusts_an_old_answer(monkeypatch: pytest.MonkeyPatch) -> None:
+    installed_phone(monkeypatch)
+    fake = FakeAdb({"devices -l": b"List of devices attached\nemulator-5554 device model:sdk\n", "emu avd name": b"qa-phone\r\nOK\r\n"})
+    sleep, clock = fake_time()
+    virtual = Emulator(lambda: Adb(fake, exe="adb"), sleep=sleep, clock=clock)
+    assert virtual.owner() is True  # remembered for the pages
+    fake.answers["emu avd name"] = b"Pixel_8_API_34\r\nOK\r\n"  # QA Bot's phone ended, an emulator of yours took the port
+    with pytest.raises(AndroidError, match="not QA Bot's phone"):
+        virtual.stop()
+    assert not any("kill" in call for call in fake.calls)
+
+
+class Silent(FakeAdb):
+    """adb whose emulator console does not answer the first few times (a busy phone)."""
+
+    def __init__(self, answers: dict[str, bytes], silent: int) -> None:
+        super().__init__(answers)
+        self.silent = silent
+
+    def __call__(self, args: list[str], data: bytes | None, timeout: float) -> tuple[int, bytes, bytes]:
+        if "avd" in args and self.silent > 0:
+            self.silent -= 1
+            self.calls.append(args[1:])
+            return 1, b"", b"error: the console did not answer"
+        return super().__call__(args, data, timeout)
+
+
+def test_a_busy_phone_gets_a_few_tries(monkeypatch: pytest.MonkeyPatch) -> None:
+    installed_phone(monkeypatch)
+    fake = Silent({"devices -l": b"List of devices attached\nemulator-5554 device model:sdk\n", "emu avd name": b"qa-phone\r\nOK\r\n"}, silent=3)
+    sleep, clock = fake_time()
+    virtual = Emulator(lambda: Adb(fake, exe="adb"), sleep=sleep, clock=clock)
+    lab = AndroidLab(Adb(fake, exe="adb"), virtual=virtual)
+    assert lab.pick(SERIAL, only=True, virtual=True).serial == SERIAL  # not one silent moment ending the whole run
+
+
+def test_a_hanging_console_does_not_hold_up_the_pages(monkeypatch: pytest.MonkeyPatch) -> None:
+    import time
+
+    installed_phone(monkeypatch)
+    monkeypatch.setattr(emulator, "PAGE_WAIT_S", 0.2)
+
+    class Hanging(FakeAdb):
+        def __call__(self, args: list[str], data: bytes | None, timeout: float) -> tuple[int, bytes, bytes]:
+            if "avd" in args:
+                time.sleep(1)
+                raise AndroidError("The Android device did not answer within 8 seconds.")
+            return super().__call__(args, data, timeout)
+
+    fake = Hanging({"devices -l": b"List of devices attached\nemulator-5554 device model:sdk\n"})
+    virtual = Emulator(lambda: Adb(fake, exe="adb"), run=done(0, b"accel:\n0\nWHPX is usable.\naccel"))
+    began = time.monotonic()
+    assert virtual.summary()["state"] == "unknown"
+    assert time.monotonic() - began < 1
+
+
+def test_a_no_of_the_hypervisor_stays_while_it_is_asked_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    installed_phone(monkeypatch)
+    sleep, clock = fake_time()
+    virtual = Emulator(lambda: Adb(FakeAdb(), exe="adb"), run=done(1, b"accel:\n1\nWHPX is not installed.\naccel"), sleep=sleep, clock=clock)
+    virtual.accel()
+    sleep(emulator.ACCEL_RETRY_S + 1)
+    page = virtual.summary()  # asked again in the background: the page keeps the last no, never "checking"
+    assert not page["accel_checking"] and not page["accel_ok"] and "WHPX" in page["accel"]
+    assert virtual._accel_thread is not None
+    virtual._accel_thread.join(5)
+
+
+def test_the_hub_ends_like_ctrl_c_on_a_signal() -> None:
+    import signal
+
+    from qa import hub
+
+    before = {name: signal.getsignal(getattr(signal, name)) for name in ("SIGTERM", "SIGHUP") if hasattr(signal, name)}
+    try:
+        hub.stop_on_signals()
+        for name in before:
+            assert signal.getsignal(getattr(signal, name)) is hub._stop_now
+        with pytest.raises(KeyboardInterrupt):
+            hub._stop_now(15, None)
+    finally:
+        for name, handler in before.items():
+            signal.signal(getattr(signal, name), handler)
+
+
+def test_a_problem_in_the_background_never_leaves_the_page_waiting(monkeypatch: pytest.MonkeyPatch) -> None:
+    installed_phone(monkeypatch)
+    virtual = Emulator(lambda: Adb(FakeAdb(), exe="adb"))
+
+    def broken(*_a: Any, **_k: Any) -> None:
+        raise PermissionError("android-emulator.log is in use")
+
+    monkeypatch.setattr(virtual, "ensure", broken)
+    virtual.later("start").join(5)
+    assert virtual.note.startswith("Problem: PermissionError")
+
+
+def test_an_arm_computer_is_told_at_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(emulator, "host_arch", lambda: "aarch64")
+    virtual = Emulator(lambda: Adb(FakeAdb(), exe="adb"))
+    with pytest.raises(AndroidError, match="x64"):
+        virtual.get(fetch_list=lambda _url: pytest.fail("nothing is downloaded"))
+    assert "x64" in virtual.progress.error
 
 
 def test_the_list_gives_the_full_archive_for_this_processor() -> None:
@@ -197,10 +366,13 @@ def test_the_list_gives_the_full_archive_for_this_processor() -> None:
     assert find_package(listed, "emulator", emulator.REPOSITORY, "linux", "aarch64").url.endswith("emulator-linux_aarch64.zip")
     with pytest.raises(AndroidError, match="cannot be read"):
         find_package(b"<html><body>Sign in to the Wi-Fi</body>", "emulator", emulator.REPOSITORY, "linux", "x64")
+    with pytest.raises(AndroidError, match="cannot be read"):  # XML, but not the list
+        find_package(b"<html><body>Sign in to the Wi-Fi</body></html>", "emulator", emulator.REPOSITORY, "linux", "x64")
 
 
 def test_a_failed_download_says_why(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(emulator, "find_adb", lambda: "adb")
+    monkeypatch.setattr(emulator, "host_arch", lambda: "x64")
     virtual = Emulator(lambda: Adb(FakeAdb(), exe="adb"))
     with pytest.raises(AndroidError):
         virtual.get(fetch_list=lambda _url: b"<html>a proxy page")
@@ -223,6 +395,8 @@ def test_an_emulator_of_yours_on_the_same_port_is_never_touched(monkeypatch: pyt
     lab = AndroidLab(Adb(fake, exe="adb"), virtual=virtual)
     assert [d["serial"] for d in lab.check()["devices"]] == [SERIAL]  # shown as a device of yours
     assert lab.pick("R5CT123").serial == SERIAL  # yours, so a phone-of-yours project may fall back to it
+    with pytest.raises(android.DeviceError, match="not QA Bot's phone"):  # a virtual project (or its clean-up) never takes it
+        lab.pick(SERIAL, only=True, virtual=True)
 
 
 def test_a_phone_of_yours_never_falls_back_to_the_virtual_phone(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -231,7 +405,16 @@ def test_a_phone_of_yours_never_falls_back_to_the_virtual_phone(monkeypatch: pyt
     lab = AndroidLab(Adb(fake, exe="adb"), virtual=Emulator(lambda: Adb(fake, exe="adb")))
     with pytest.raises(android.DeviceError, match="No Android device"):
         lab.pick("R5CT123", hw="R5CT123")
-    assert lab.pick(SERIAL, only=True).serial == SERIAL
+    # A project once made on an emulator of yours with the same adb name: never QA Bot's phone instead.
+    with pytest.raises(android.DeviceError, match="not connected"):
+        lab.pick(SERIAL, only=True)
+    assert lab.pick(SERIAL, only=True, virtual=True).serial == SERIAL
+
+
+def test_the_evidence_names_the_phone_by_the_project() -> None:
+    yours = android.AndroidRunner._evidence_of(Device(SERIAL, "device", "Pixel 8"), {"virtual": False}, None, [], "")
+    ours = android.AndroidRunner._evidence_of(Device(SERIAL, "device", "sdk"), {"virtual": True}, None, [], "")
+    assert yours["machine"].startswith("Android device") and ours["machine"].startswith("QA Bot's virtual phone")
 
 
 def test_only_the_flag_makes_a_project_virtual() -> None:
@@ -249,9 +432,8 @@ def test_a_reset_that_cannot_stop_the_phone_says_so(monkeypatch: pytest.MonkeyPa
         started.append(FakeProcess(args, **kw))
         return started[-1]
 
-    now = [0.0]
-    virtual = Emulator(lambda: Adb(fake, exe="adb"), run=done(0, b"accel:\n0\nWHPX is usable.\naccel"), popen=popen,
-                       sleep=lambda s: now.__setitem__(0, now[0] + s), clock=lambda: now[0])
+    sleep, clock = fake_time()
+    virtual = Emulator(lambda: Adb(fake, exe="adb"), run=done(0, b"accel:\n0\nWHPX is usable.\naccel"), popen=popen, sleep=sleep, clock=clock)
     with pytest.raises(AndroidError, match="does not stop"):
         virtual.reset()  # the phone stays in the list of adb: never "fresh again"
     assert started == []
@@ -267,13 +449,16 @@ def test_the_hypervisor_check_does_not_hold_up_the_pages(monkeypatch: pytest.Mon
         calls.append(1)
         raise subprocess.TimeoutExpired("emulator", 90)
 
-    virtual = Emulator(lambda: Adb(FakeAdb(), exe="adb"), run=slow)
+    sleep, clock = fake_time()
+    virtual = Emulator(lambda: Adb(FakeAdb(), exe="adb"), run=slow, sleep=sleep, clock=clock)
     first = virtual.summary()
     assert first["accel_checking"] and not first["accel_ok"]
     assert virtual._accel_thread is not None
     virtual._accel_thread.join(5)
     assert "TimeoutExpired" in virtual.summary()["accel"]
-    monkeypatch.setattr(emulator, "ACCEL_RETRY_S", 0)  # a no is asked again later, never kept for good
+    virtual.accel()
+    assert len(calls) == 1  # the no holds for a while
+    sleep(emulator.ACCEL_RETRY_S + 1)  # then it is asked again, never kept for good
     virtual.accel()
     assert len(calls) == 2
 
@@ -281,20 +466,22 @@ def test_the_hypervisor_check_does_not_hold_up_the_pages(monkeypatch: pytest.Mon
 class FakeVirtual:
     """The virtual phone for the hub tests: no emulator."""
 
-    def __init__(self, installed: bool = True, accel_ok: bool = True) -> None:
+    def __init__(self, installed: bool = True, accel_ok: bool = True, *, checking: bool = False, state: str = "off") -> None:
         self.ensured = 0
         self.actions: list[str] = []
-        self._installed, self._accel_ok = installed, accel_ok
+        self._installed, self._accel_ok, self._checking, self._state = installed, accel_ok, checking, state
 
     def summary(self) -> dict[str, Any]:
-        return {"installed": self._installed, "state": "off", "accel_ok": self._accel_ok,
-                "accel": "WHPX is installed and usable." if self._accel_ok else "Windows Hypervisor Platform is off.",
+        said = "QA Bot is checking whether the emulator can run on this computer…" if self._checking else \
+            "WHPX is installed and usable." if self._accel_ok else "Windows Hypervisor Platform is off."
+        return {"installed": self._installed, "state": self._state, "accel_ok": self._accel_ok and not self._checking,
+                "accel_checking": self._checking, "accel": said,
                 "progress": {"step": "", "done": 0, "total": 0, "error": "", "working": False, "finished": False}, "serial": SERIAL, "note": ""}
 
     def ensure(self, say: Any = None) -> None:
         self.ensured += 1
 
-    def ours(self) -> bool:
+    def owner(self, *, fresh: bool = False, patient: bool = False) -> bool | None:
         return True
 
     def get_later(self) -> None:
@@ -326,8 +513,8 @@ class VirtualLab(AndroidLab):
         self._phone_now = phone
         self.wanted: list[tuple[str, bool]] = []
 
-    def pick(self, wanted: str = "", *, only: bool = False, hw: str = "") -> Device:
-        self.wanted.append((wanted, only))
+    def pick(self, wanted: str = "", *, only: bool = False, hw: str = "", virtual: bool = False) -> Device:
+        self.wanted.append((wanted, virtual))
         return Device(SERIAL, "device", "sdk_gphone64_x86_64")
 
     def phone(self, serial: str) -> Phone:
@@ -406,6 +593,15 @@ def test_the_virtual_choice_of_the_form_is_not_an_adb_name(tmp_path: Path) -> No
                                                               "models": None, "adb": "", "docker": ""})
     form = web.get("/test/new", {"kind": "mobile"}, "c")
     assert form is not None and f'value="{VIRTUAL_CHOICE}"'.encode() in form.body
+    # While the hypervisor check runs, the virtual phone stays the first choice, before any phone of yours.
+    phone = FakeAdb({"devices -l": b"List of devices attached\nR5CT123 device usb:1-1 model:Nord_5\n"})
+    worker.android = AndroidLab(Adb(phone, exe="adb"), virtual=FakeVirtual(checking=True))  # type: ignore[arg-type]
+    form = web.get("/test/new", {"kind": "mobile"}, "c")
+    assert form is not None and form.body.index(VIRTUAL_CHOICE.encode()) < form.body.index(b"R5CT123")
+    # Another emulator on the port: the Test lab says so, never "Ready".
+    worker.android = AndroidLab(Adb(FakeAdb(), exe="adb"), virtual=FakeVirtual(state="other"))  # type: ignore[arg-type]
+    page = web.get("/machines", {}, "c")
+    assert page is not None and b"Port in use" in page.body and b"It is off now" not in page.body
 
 
 # ---- the real thing ----------------------------------------------------------------

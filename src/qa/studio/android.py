@@ -109,9 +109,11 @@ class AndroidLab:
                     pass
             listed.append(entry)
         virtual = self.virtual.summary()
-        # QA Bot's own phone is shown in its own panel; another emulator on its port is a device of yours.
-        ours = virtual["state"] in ("ready", "starting")
-        result = {"adb": self.adb.exe if found else "", "devices": [d for d in listed if not (ours and d["serial"] == VIRTUAL)],
+        # QA Bot's own phone is shown in its own panel. The emulator on its port is a device of yours only when it
+        # said so (or QA Bot's phone is not on this computer): the same rule as pick(), so the form never offers
+        # a device that pick() then refuses.
+        yours = virtual["state"] in ("other", "missing")
+        result = {"adb": self.adb.exe if found else "", "devices": [d for d in listed if yours or d["serial"] != VIRTUAL],
                   "virtual": virtual}
         self._checked = (time.monotonic(), result)
         return result
@@ -135,17 +137,31 @@ class AndroidLab:
         self._checked = None
         self.adb.disconnect(serial)
 
-    def pick(self, wanted: str = "", *, only: bool = False, hw: str = "") -> Device:
+    def pick(self, wanted: str = "", *, only: bool = False, hw: str = "", virtual: bool = False) -> Device:
         """A connected device: the wanted one if it is there (by its adb name, or by its own serial number
-        when it came back under a new Wi-Fi address). With only=True never another one."""
+        when it came back under a new Wi-Fi address). With only=True never another one.
+
+        The project decides, not the adb name: virtual=True is QA Bot's own phone and nothing else (an
+        emulator of yours on its port is never taken), and a project for a phone of yours never gets
+        QA Bot's phone, also when an emulator of yours once had the same adb name."""
         if not self.adb.found():
             raise DeviceError("adb (Android platform-tools) is not installed on this machine.")
-        if only and not (wanted or hw):
-            raise DeviceError("QA Bot does not know the phone of this project. Read the app again.")
         devices = self.adb.devices()
         ready = [d for d in devices if d.state == "device"]
-        if wanted != VIRTUAL and any(d.serial == VIRTUAL for d in ready) and self.virtual.ours():
-            ready = [d for d in ready if d.serial != VIRTUAL]  # QA Bot's own phone only when it is asked for by name
+        if virtual:
+            there = [d for d in ready if d.serial == VIRTUAL]
+            if not there:
+                raise DeviceError("QA Bot's virtual phone is not on. Start it in the Test lab, or run the test again.")
+            owner = self.virtual.owner(fresh=True, patient=True)  # asked now: the app is installed or cleared next
+            if owner is not True:
+                raise DeviceError("Another emulator (not QA Bot's phone) uses its port. QA Bot does not touch it." if owner is False else
+                                  "The emulator on the port of QA Bot's phone does not answer, so QA Bot cannot tell whether it is its phone. "
+                                  "Try again in a minute.")
+            return there[0]
+        if only and not (wanted or hw):
+            raise DeviceError("QA Bot does not know the phone of this project. Read the app again.")
+        if any(d.serial == VIRTUAL for d in ready) and self.virtual.owner(fresh=True) is not False:
+            ready = [d for d in ready if d.serial != VIRTUAL]  # QA Bot's own phone (or one that may be) is never a phone of yours
         if wanted or hw:
             mine = [d for d in ready if self.same(d.serial, wanted, hw)]
             if len(mine) > 1:  # one phone over two links (USB and Wi-Fi): the saved name first, then the cable
@@ -203,7 +219,7 @@ def uninstall_ours(lab: AndroidLab, config: dict[str, Any]) -> list[str]:
     said: list[str] = []
     for entry in installed_on(config) if package else []:
         try:
-            device = lab.pick(entry["serial"], only=True, hw=entry["hw"])
+            device = lab.pick(entry["serial"], only=True, hw=entry["hw"], virtual=is_virtual(config) and entry["serial"] == VIRTUAL)
             phone = lab.phone(device.serial)
             if not (entry["since"] and same_install(phone.first_install(package), entry["since"])):
                 said.append(f"The app {package} stays on the phone {device.serial}: QA Bot cannot be sure it is the copy it installed "
@@ -292,7 +308,7 @@ def ready_phone(lab: AndroidLab, folder: Path, project: Project, say: Callable[[
         package = apk_package(apk)
         if virtual:
             lab.virtual.ensure(say)
-            device = lab.pick(VIRTUAL, only=True)  # never a phone of yours instead
+            device = lab.pick(VIRTUAL, only=True, virtual=True)  # never a phone or an emulator of yours instead
         else:
             # Another phone is fine here: the app is installed on it only if it is not there yet (below).
             device = lab.pick(str(config.get("serial", "")), hw=str(config.get("hw", "")))
@@ -452,7 +468,7 @@ class AndroidRunner(Runner):
             if is_virtual(config):
                 self.lab.virtual.ensure(lambda text: self.live.doing(run.id, text))
             # Only the phone where QA Bot installed the app: the data of the app is cleared before every case.
-            chosen = self.lab.pick(serial, only=True, hw=str(config.get("hw", "")))
+            chosen = self.lab.pick(serial, only=True, hw=str(config.get("hw", "")), virtual=is_virtual(config))
         except AndroidError as err:
             raise DeviceError(str(err)) from err
         phone = self.lab.phone(chosen.serial)
@@ -625,7 +641,7 @@ class AndroidRunner(Runner):
         info = config.get("device") or {}
         name = describe_device(info) if info.get("model") else (device.model or device.serial)
         link = "Wi-Fi debugging" if wireless(device.serial) else "USB debugging"
-        where = f"QA Bot's virtual phone, {name} (the Android Emulator)" if device.serial == VIRTUAL else f"Android device {name} ({link})"
+        where = f"QA Bot's virtual phone, {name} (the Android Emulator)" if is_virtual(config) else f"Android device {name} ({link})"
         return {
             "machine": f"{where}; the data of the app was cleared before the case",
             "log": crash[:15],
