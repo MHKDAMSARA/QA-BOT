@@ -152,15 +152,13 @@ class AndroidLab:
             there = [d for d in ready if d.serial == VIRTUAL]
             if not there:
                 raise DeviceError("QA Bot's virtual phone is not on. Start it in the Test lab, or run the test again.")
-            owner = self.virtual.owner(fresh=True, patient=True)  # asked now: the app is installed or cleared next
-            if owner is not True:
-                raise DeviceError("Another emulator (not QA Bot's phone) uses its port. QA Bot does not touch it." if owner is False else
-                                  "The emulator on the port of QA Bot's phone does not answer, so QA Bot cannot tell whether it is its phone. "
-                                  "Try again in a minute.")
+            why = self.virtual.usable()  # asked now: the app is installed or cleared next
+            if why:
+                raise DeviceError(why)
             return there[0]
         if only and not (wanted or hw):
             raise DeviceError("QA Bot does not know the phone of this project. Read the app again.")
-        if any(d.serial == VIRTUAL for d in ready) and self.virtual.owner(fresh=True) is not False:
+        if any(d.serial == VIRTUAL for d in ready) and self.virtual.identity(fresh=True) != "other":
             ready = [d for d in ready if d.serial != VIRTUAL]  # QA Bot's own phone (or one that may be) is never a phone of yours
         if wanted or hw:
             mine = [d for d in ready if self.same(d.serial, wanted, hw)]
@@ -213,13 +211,39 @@ def installed_on(config: dict[str, Any]) -> list[dict[str, str]]:
     return []
 
 
+def settle_legacy(lab: AndroidLab, folder: Path, project: Project, config: dict[str, Any]) -> dict[str, Any]:
+    """An older QA Bot could install the app of a project for a phone of yours on its own virtual phone (when that
+    phone of yours was not connected), and save its adb name. Such a project becomes a virtual project again, but
+    only when QA Bot's own phone runs now and holds exactly that install of the app (the same first-install time):
+    an emulator of yours with the same adb name never turns a project into a virtual one."""
+    if is_virtual(config) or str(config.get("serial", "")) != VIRTUAL or not config.get("ours"):
+        return config
+    package, since = str(config.get("package", "")), str(config.get("since", ""))
+    if not (package and since) or VIRTUAL not in {d.serial for d in lab.adb.devices() if d.state == "device"}:
+        return config
+    if lab.virtual.usable():
+        return config  # not surely QA Bot's own phone (or not on): nothing is decided
+    try:
+        phone = lab.phone(VIRTUAL)
+        if not (phone.has(package) and same_install(phone.first_install(package), since)):
+            return config
+    except AndroidError:
+        return config
+    settled = {**config, "virtual": True}
+    save_config(folder, project, settled)
+    return settled
+
+
 def uninstall_ours(lab: AndroidLab, config: dict[str, Any]) -> list[str]:
     """Remove the app from every phone where QA Bot installed it, and from no other. What was done, in words."""
     package = str(config.get("package", ""))
     said: list[str] = []
     for entry in installed_on(config) if package else []:
         try:
-            device = lab.pick(entry["serial"], only=True, hw=entry["hw"], virtual=is_virtual(config) and entry["serial"] == VIRTUAL)
+            # A copy on QA Bot's phone (also of a project an older QA Bot put there instead of a phone of yours) is
+            # removed there only while that phone surely is QA Bot's own; the install time below decides the rest.
+            on_virtual = entry["serial"] == VIRTUAL and (is_virtual(config) or not lab.virtual.usable())
+            device = lab.pick(entry["serial"], only=True, hw=entry["hw"], virtual=on_virtual)
             phone = lab.phone(device.serial)
             if not (entry["since"] and same_install(phone.first_install(package), entry["since"])):
                 said.append(f"The app {package} stays on the phone {device.serial}: QA Bot cannot be sure it is the copy it installed "
@@ -465,11 +489,16 @@ class AndroidRunner(Runner):
         if not package or not serial or not config.get("ours"):
             raise DeviceError("The app is not installed by QA Bot yet. Read the app again.")
         try:
+            config = settle_legacy(self.lab, self.folder, project, config)
             if is_virtual(config):
                 self.lab.virtual.ensure(lambda text: self.live.doing(run.id, text))
             # Only the phone where QA Bot installed the app: the data of the app is cleared before every case.
             chosen = self.lab.pick(serial, only=True, hw=str(config.get("hw", "")), virtual=is_virtual(config))
         except AndroidError as err:
+            if serial == VIRTUAL and not is_virtual(config):
+                raise DeviceError(f"{err} This project was set up on {VIRTUAL}. If that was QA Bot's virtual phone, start it in the "
+                                  "Test lab and run again (QA Bot then finds its copy of the app there); if it is an emulator of yours, "
+                                  "start that one.") from err
             raise DeviceError(str(err)) from err
         phone = self.lab.phone(chosen.serial)
         since = str(config.get("since", ""))

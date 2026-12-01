@@ -55,8 +55,12 @@ FEED_ICONS = {"explore": "search", "plan": "sparkle", "start": "play", "case": "
 APP_KINDS = {"web": ("globe", "Web app"), "linux": ("window", "Linux app"), "windows": ("window", "Windows app"),
              "android": ("phone", "Android app")}
 VIRTUAL_CHOICE = "qa-virtual-phone"  # the choice of the new-project form, never an adb name
+YOURS = "yours:"  # a phone of yours in the new-project form: its adb name after this, never read as the virtual phone
 _PORT_WORDS = {"other": "Another emulator (not QA Bot's phone) uses {serial}. QA Bot does not touch it; stop it to use the virtual phone.",
-               "unknown": "An emulator on {serial} does not answer, so QA Bot cannot tell whether it is its phone. Try again in a minute."}
+               "unknown": "An emulator on {serial} does not answer, so QA Bot cannot tell whether it is its phone. Try again in a minute.",
+               "leftover": "QA Bot's virtual phone from an earlier start of the hub is still running. Nothing is tested on it until "
+                           "it is started again: Start does that (or Stop ends it)."}
+_PORT_PILLS = {"other": "Port in use", "unknown": "Not answering", "leftover": "Left running"}
 _ID = r"(\d{1,9})"
 
 
@@ -563,7 +567,10 @@ class StudioWeb:
         def part(title: str, *children: object) -> Safe:
             return el("section", el("div", el("h2", title), class_="card-head"), *children, class_="panel")
         setup = el("a", "Set up the virtual phone in the Test lab", href="/machines#virtual")
-        if virtual_ok:
+        if virtual_ok and virt["state"] in _PORT_WORDS:  # the virtual phone cannot run now: said before the project is made
+            state = el("p", _PORT_WORDS[virt["state"]].format(serial=virt["serial"]), " ",
+                       el("a", "Test lab", href="/machines#virtual"), class_="warn")
+        elif virtual_ok:
             state = el("p", "The app is tested on QA Bot's virtual phone (Android 14). It starts by itself.", class_="info")
         elif virt["installed"]:
             state = el("p", virt["accel"], " Open this page again in a moment." if virt.get("accel_checking") else "",
@@ -571,7 +578,7 @@ class StudioWeb:
         else:
             state = el("p", "QA Bot's virtual phone (Android 14) is not downloaded yet. ", setup, class_="warn")
         options = ([el("option", "QA Bot's virtual phone · Android 14", value=VIRTUAL_CHOICE)] if offer_virtual else []) + \
-            [el("option", f"A phone of yours: {d['model'] or 'Android device'} · {d['serial']}", value=d["serial"]) for d in ready]
+            [el("option", f"A phone of yours: {d['model'] or 'Android device'} · {d['serial']}", value=YOURS + d["serial"]) for d in ready]
         devices = el("select", *options, name="serial", id="serial") if options else Safe("")
         ready = [*ready, *([{"serial": android.VIRTUAL}] if offer_virtual else [])]
         body = join([
@@ -616,6 +623,18 @@ class StudioWeb:
             return self._new_mobile(csrf, "Choose the .apk file of your app.", values)
         if not name.lower().endswith(".apk"):
             return self._new_mobile(csrf, "A mobile app is an Android .apk file.", values)
+        # The form says what was chosen, without a second look at the devices: "yours:<adb name>" is a phone of yours,
+        # the virtual phone has its own value. A page from before this update sends bare adb names; a bare
+        # emulator-5554 there may mean either the virtual phone or an emulator of yours, so it is asked again.
+        chosen = form.get("serial", "")[:100]
+        if chosen == android.VIRTUAL:
+            return self._new_mobile(csrf, "This page is from before an update of QA Bot. Choose the phone again.", values)
+        if chosen.startswith(YOURS) and chosen[len(YOURS):]:
+            virtual, serial = False, chosen[len(YOURS):]
+        elif chosen in ("", VIRTUAL_CHOICE):
+            virtual, serial = True, android.VIRTUAL
+        else:
+            virtual, serial = False, chosen  # a phone of yours, from a page before this update
         try:
             package = apk_package(sent)
         except AndroidError as err:
@@ -625,13 +644,7 @@ class StudioWeb:
         target = app_file(self.folder, project)
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.move(str(sent), target)
-        # The virtual phone has its own choice: an emulator of yours can have the same adb name.
-        chosen = form.get("serial", "")[:100]
-        virtual = chosen in ("", VIRTUAL_CHOICE)
-        if chosen == android.VIRTUAL:  # a form from before the update named the virtual phone by its adb name
-            listed_as_yours = any(d["serial"] == android.VIRTUAL for d in self.worker.android.check(fresh=True)["devices"])
-            virtual = not listed_as_yours
-        save_config(self.folder, project, {"package": package, "serial": android.VIRTUAL if virtual else chosen, "virtual": virtual, "ours": False})
+        save_config(self.folder, project, {"package": package, "serial": serial, "virtual": virtual, "ours": False})
         self.worker.prepare(project.id)
         return redirect(f"/p/{project.id}")
 
@@ -1337,8 +1350,7 @@ class StudioWeb:
                   pill("off", "Not downloaded") if not v["installed"] else
                   pill("running", "Checking") if v.get("accel_checking") else
                   pill("failed", "Needs a Windows setting") if not v["accel_ok"] else
-                  pill("failed", "Port in use") if v["state"] == "other" else
-                  pill("failed", "Not answering") if v["state"] == "unknown" else
+                  pill("failed", _PORT_PILLS[v["state"]]) if v["state"] in _PORT_PILLS else
                   pill("ready", "On") if v["state"] == "ready" else pill("running", "Starting") if v["state"] == "starting" else pill("off", "Off"),
                   class_="card-head")
         about = el("p", "QA Bot's own phone: the official Android Emulator of Google with Android 14 (Google APIs), 1080 × 2400. "
@@ -1361,7 +1373,7 @@ class StudioWeb:
         elif not v["accel_ok"]:
             parts.append(el("p", v["accel"], class_="note" if v.get("accel_checking") else "warn"))
         else:
-            if v["state"] in ("other", "unknown"):
+            if v["state"] in _PORT_WORDS:
                 parts.append(el("p", _PORT_WORDS[v["state"]].format(serial=v["serial"]), class_="warn"))
             parts += [el("p", f"{v['accel']} adb name: {v['serial']}.", class_="small"),
                       el("div", *[hubpages.form(f"/lab/android/virtual-{action}", csrf, el("button", label, type="submit", class_=css), class_="inline",
@@ -1464,9 +1476,8 @@ class StudioWeb:
         allow = " A phone of yours waits: unlock it and tap Allow (USB debugging)." \
             if any(d["state"] == "unauthorized" for d in check["devices"]) else ""
         if v["installed"] and v["accel_ok"]:
-            if v["state"] in ("other", "unknown"):
-                return ("Android apps", "phone", "failed", "Port in use" if v["state"] == "other" else "Not answering",
-                        _PORT_WORDS[v["state"]].format(serial=v["serial"]) + allow)
+            if v["state"] in _PORT_WORDS:
+                return ("Android apps", "phone", "failed", _PORT_PILLS[v["state"]], _PORT_WORDS[v["state"]].format(serial=v["serial"]) + allow)
             now = {"ready": "It is on now.", "starting": "It is starting now."}.get(v["state"], "It is off now.")
             return ("Android apps", "phone", "ready", "Ready", f"QA Bot's virtual phone (Android 14) starts by itself when a test needs it. {now}{allow}")
         if v["installed"] and v.get("accel_checking"):

@@ -912,22 +912,35 @@ def make_server(hub: Hub) -> ThreadingHTTPServer:
     return server
 
 
+_STOP_SIGNALS = ("SIGTERM", "SIGHUP")
+
+
 def _stop_now(_signum: int, _frame: object) -> None:
+    for name in _STOP_SIGNALS:  # once is enough: a second SIGHUP of a closing terminal does not cut the clean-up short
+        number = getattr(signal, name, None)
+        if number is not None:
+            try:
+                signal.signal(number, signal.SIG_IGN)
+            except (OSError, ValueError):
+                pass
     raise KeyboardInterrupt
 
 
 def stop_on_signals() -> None:
     """A closed terminal (SIGHUP) or a service stop (SIGTERM) ends the hub like Ctrl+C, so its clean-up at exit
-    runs: QA Bot's virtual phone, in its own process group, is stopped with it and does not run on unseen."""
+    runs and stops QA Bot's virtual phone cleanly. A signal that is ignored already stays ignored: a hub started
+    with nohup keeps running when its terminal closes."""
     if threading.current_thread() is not threading.main_thread():
         return  # signal handlers can only be set in the main thread
-    for name in ("SIGTERM", "SIGHUP"):
+    for name in _STOP_SIGNALS:
         number = getattr(signal, name, None)
-        if number is not None:
-            try:
+        if number is None:
+            continue
+        try:
+            if signal.getsignal(number) is signal.SIG_DFL:
                 signal.signal(number, _stop_now)
-            except (OSError, ValueError):
-                pass
+        except (OSError, ValueError):
+            pass
 
 
 def serve(
@@ -949,4 +962,7 @@ def serve(
         pass
     finally:
         server.server_close()
-        print("The hub has stopped.", file=sys.stderr)
+        try:
+            print("The hub has stopped.", file=sys.stderr)
+        except (OSError, ValueError):
+            pass  # the terminal is gone (it was closed): nothing to tell, and not a problem with the port
