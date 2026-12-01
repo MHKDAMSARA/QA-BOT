@@ -244,6 +244,9 @@ def test_a_console_error_is_no_answer_and_a_second_hub_is_not_this_one(monkeypat
     assert Emulator(lambda: Adb(here, exe="adb")).ours() is True
     other_hub = FakeAdb({"devices -l": listed, "emu avd name": b"qa-phone\r\nOK\r\n", "emu avd path": b"/srv/other-hub/android-avd/qa-phone.avd\r\nOK\r\n"})
     assert Emulator(lambda: Adb(other_hub, exe="adb")).ours() is False
+    for network in (b"\\\\attacker\\share\\qa-phone.avd", b"//attacker/share/qa-phone.avd"):
+        unc = FakeAdb({"devices -l": listed, "emu avd name": b"qa-phone\r\nOK\r\n", "emu avd path": network + b"\r\nOK\r\n"})
+        assert Emulator(lambda unc=unc: Adb(unc, exe="adb")).ours() is False  # compared as text, never opened
 
 
 def test_a_stop_asks_again_and_never_trusts_an_old_answer(monkeypatch: pytest.MonkeyPatch) -> None:

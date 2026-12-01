@@ -765,15 +765,17 @@ class Emulator:
 
 
 def _same_folder(said: str, folder: Path) -> bool:
-    """Is the AVD folder the emulator names this hub's own? (A second hub on this computer has another one.)"""
+    """Is the AVD folder the emulator names this hub's own? (A second hub on this computer has another one.)
+
+    Text only: the answer comes from whatever listens on the port, so it is never opened or resolved
+    (on Windows that would follow a network path like \\\\host\\share and send the user's credentials there)."""
+    said = said.strip()
+    if said.startswith(("\\\\", "//")):
+        return False  # a network path is never this hub's folder
+
     def norm(path: str) -> str:
-        return os.path.normcase(os.path.normpath(path.strip().rstrip("/\\")))
-    if norm(said) == norm(str(folder)):
-        return True
-    try:
-        return Path(said.strip()).resolve() == folder.resolve()
-    except OSError:
-        return False
+        return os.path.normcase(os.path.normpath(path.rstrip("/\\")))
+    return norm(said) == norm(str(folder))
 
 
 def _same_version(target: Path, package: Package) -> bool:
