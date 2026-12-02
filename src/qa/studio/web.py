@@ -59,8 +59,11 @@ YOURS = "yours:"  # a phone of yours in the new-project form: its adb name after
 _PORT_WORDS = {"other": "Another emulator (not QA Bot's phone) uses {serial}. QA Bot does not touch it; stop it to use the virtual phone.",
                "unknown": "An emulator on {serial} does not answer, so QA Bot cannot tell whether it is its phone. Try again in a minute.",
                "leftover": "QA Bot's virtual phone from an earlier start of the hub is still running. Nothing is tested on it until "
-                           "it is started again: Start does that (or Stop ends it)."}
-_PORT_PILLS = {"other": "Port in use", "unknown": "Not answering", "leftover": "Left running"}
+                           "it is started again: Start does that (or Stop ends it).",
+               "unsure": "An emulator named qa-phone that this hub did not start uses {serial}, and it does not tell its folder (it may be "
+                         "the phone of a second QA Bot on this computer). QA Bot does not touch it: stop it (adb -s {serial} emu kill) "
+                         "to use the virtual phone."}
+_PORT_PILLS = {"other": "Port in use", "unknown": "Not answering", "leftover": "Left running", "unsure": "Port in use"}
 _ID = r"(\d{1,9})"
 
 

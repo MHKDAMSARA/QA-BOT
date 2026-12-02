@@ -55,6 +55,7 @@ UNREADABLE = "Google's list of Android packages cannot be read (the answer is no
 MAX_LIST = 16 * 1024 * 1024
 ARCHIVE = re.compile(r"[A-Za-z0-9._-]+\.zip")
 _GET_LOCK = threading.Lock()
+_CREATE_SUSPENDED = 0x00000004  # Windows: the process waits until it is resumed (subprocess has no name for it)
 
 
 def _home() -> Path:
@@ -354,6 +355,7 @@ class Emulator:
     _at_exit: bool = False
     _lock: threading.Lock = field(default_factory=threading.Lock)
     _accel_lock: threading.Lock = field(default_factory=threading.Lock)
+    _job_lock: threading.Lock = field(default_factory=threading.Lock)
 
     # ---- set up
 
@@ -497,8 +499,10 @@ class Emulator:
             return ""
 
     def identify(self) -> str | None:
-        """Who is the emulator on SERIAL, by its own answers: "mine" (QA Bot's phone of this hub), "other" (an
-        emulator of yours, or of a second hub on this computer), or None (no answer: never taken for a yes)."""
+        """Who is the emulator on SERIAL, by its own answers: "mine" (QA Bot's phone of this hub: its name and
+        this hub's AVD folder), "named" (its name, but it does not tell its folder: QA Bot's phone of this hub,
+        or of a second hub on this computer; only the emulator process this hub runs makes it this hub's own),
+        "other" (an emulator of yours, or of a second hub), or None (no answer: never taken for a yes)."""
         kind, name = self._console("avd", "name")
         if kind == "none":
             kind, name = self._console("avd", "name")
@@ -514,7 +518,7 @@ class Emulator:
         if kind == "answer":
             return "mine" if _same_folder(path, avd_folder() / f"{NAME}.avd") else "other"
         if kind in ("ko", "empty"):
-            return "mine"  # an emulator without "avd path" (or no console text): the name decides
+            return "named"  # an emulator without "avd path" (or no console text): the name fits, the folder is not known
         return None  # the folder was asked and not answered: unknown, never a yes
 
     def _forget(self) -> None:
@@ -554,12 +558,20 @@ class Emulator:
     def usable(self) -> str:
         """"" when the emulator on SERIAL is QA Bot's phone that this hub runs now (asked now); else why not.
         Both are needed: the answers alone could come from any program that listens on the port."""
-        who = self.identity(fresh=True, patient=True)
-        if who == "mine" and self._running():
+        return self.why_not(self.identity(fresh=True, patient=True))
+
+    def why_not(self, who: str | None) -> str:
+        """usable() for an answer already asked for (identity(fresh=True, patient=True)): "" or why not."""
+        if self._ours(who):
             return ""
         if who == "mine":
             return "QA Bot's virtual phone from an earlier start of the hub is still running. Start it again in the Test lab."
         return self._not_ours(who)
+
+    def _ours(self, who: str | None) -> bool:
+        """The emulator that answered `who` is the phone this hub runs now. A phone that tells only its name
+        (not its folder) is this hub's own only while this hub's emulator process runs."""
+        return who in ("mine", "named") and self._running()
 
     def _identity_for_page(self) -> str | None:
         """The same for the pages: asked in the background, waited for at most PAGE_WAIT_S."""
@@ -583,6 +595,10 @@ class Emulator:
         if who == "other":
             return (f"Another emulator (not QA Bot's phone) uses {SERIAL}. QA Bot does not touch it: stop it, "
                     "or start it on another port, then try again.")
+        if who == "named":
+            return (f"An emulator named {NAME} that this hub did not start uses {SERIAL}, and it does not tell its folder, so QA Bot "
+                    "cannot tell whether it is its own phone or the phone of a second QA Bot on this computer. QA Bot does not touch it: "
+                    f"stop it (adb -s {SERIAL} emu kill), then try again.")
         return f"The emulator on {SERIAL} does not answer, so QA Bot cannot tell whether it is its phone. Try again in a minute."
 
     def _listed(self) -> str:
@@ -590,12 +606,15 @@ class Emulator:
         return {d.serial: d.state for d in self.adb().devices()}.get(SERIAL, "")
 
     def _running(self) -> bool:
-        return self._proc is not None and self._proc.poll() is None
+        proc = self._proc  # read once: a stop in another thread may set it to None meanwhile
+        return proc is not None and proc.poll() is None
 
     def state(self, *, page: bool = False) -> str:
         """missing, off, starting, ready; other (another emulator is on the port of QA Bot's phone), unknown
-        (an emulator is there and does not say whose it is), or leftover (QA Bot's phone of this hub that a
-        hub before this one left running: it can be stopped, but nothing is tested on it)."""
+        (an emulator is there and does not say whose it is), leftover (QA Bot's phone of this hub that a
+        hub before this one left running: it can be stopped, but nothing is tested on it), or unsure (an
+        emulator with the name of QA Bot's phone that this hub did not start and that does not tell its
+        folder: maybe a second hub's phone, so it is never stopped or tested on)."""
         if not self.installed():
             return "missing"
         listed = self._listed()
@@ -609,7 +628,7 @@ class Emulator:
         if who is None:
             return "starting" if self._running() else "unknown"  # QA Bot's own phone, still too busy to answer
         if not self._running():
-            return "leftover"
+            return "leftover" if who == "mine" else "unsure"
         if listed == "device":
             return "ready" if self._booted() else "starting"
         return "starting"
@@ -634,9 +653,9 @@ class Emulator:
             now = self.state()
         if now == "other" and self._running():  # QA Bot's own start lost the port: wait_ready ends it
             return
-        if now in ("other", "unknown"):
-            raise AndroidError(self._not_ours("other" if now == "other" else None))
-        if now == "leftover":  # this hub's phone from an earlier hub: stopped, then started as QA Bot's own
+        if now in ("other", "unknown", "unsure"):  # never stopped for a start: it may not be this hub's phone
+            raise AndroidError(self._not_ours({"other": "other", "unsure": "named"}.get(now)))
+        if now == "leftover":  # this hub's phone (by its folder) from an earlier hub: stopped, then started as QA Bot's own
             self._stop()
             now = "off"
         if now in ("ready", "starting"):
@@ -657,11 +676,14 @@ class Emulator:
         except OSError as err:
             raise AndroidError(f"The log of the emulator cannot be written ({type(err).__name__}: {err}).") from err
         if os.name == "nt":
+            # Started suspended: it is put in the job before it runs, so qemu and every other process it starts are in the job.
             argv, extra = args, {"stdin": subprocess.DEVNULL,
-                                 "creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)}
+                                 "creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+                                 | _CREATE_SUSPENDED}
         else:
             # The watchdog reads the pipe from the hub: it ends when the hub's end of it closes, for whatever reason.
             argv, extra = [sys.executable, "-I", "-c", _WATCHDOG, *args], {"stdin": subprocess.PIPE, "start_new_session": True}
+        self._end_job()  # the job of an earlier start (whatever of it still runs is not on the port): never left open
         try:
             if self._closing:
                 raise AndroidError("The hub is stopping: the virtual phone is not started now.")
@@ -670,25 +692,38 @@ class Emulator:
             raise AndroidError(f"The emulator cannot be started here ({type(err).__name__}: {err}).") from err
         finally:
             log.close()
-        pid = getattr(self._proc, "pid", None)
-        if os.name == "nt" and pid:
-            self._job = winjob.new_job()
-            if self._job is not None and not winjob.add_process(self._job, pid):
-                winjob.end_job(self._job)
-                self._job = None
+        if os.name == "nt":
+            self._run_in_job(self._proc)
         self._forget()
         if not self._at_exit:
             atexit.register(self._stop_at_exit)  # a clean stop first; the job or the watchdog is the safety net
             self._at_exit = True
+
+    def _run_in_job(self, proc: Any) -> None:
+        """Windows: the emulator starter, started suspended, goes into a job that ends with the hub, and only then runs.
+        So every process it starts (qemu) is in the job from its first moment, and ends with the hub too."""
+        pid = getattr(proc, "pid", None)
+        if not pid:
+            return
+        job = winjob.new_job()
+        if job is not None and not winjob.add_process(job, pid):
+            winjob.end_job(job)
+            job = None  # then Stop and the clean-up at exit end the process tree with taskkill /T
+        with self._job_lock:
+            self._job = job
+        if not winjob.resume(pid):
+            self._kill_tree(proc)  # never left waiting (and holding the files of the phone)
+            raise AndroidError("The emulator cannot be started here: Windows did not let it run after it was started.")
 
     def wait_ready(self, say: Callable[[str], None] = lambda _t: None, timeout: float = BOOT_S) -> None:
         deadline = self.clock() + timeout
         said = False
         while self.clock() < deadline:
             if not self._running():  # QA Bot's own start has ended (whatever adb still lists for a moment)
+                self._end_job()  # whatever of it is left ends now, and the job is given back
                 raise AndroidError("The virtual phone stopped while starting: " + self._log_tail())
             now = self.state()
-            if now == "ready" and self.identity(fresh=True) == "mine":  # asked again right before its settings change
+            if now == "ready" and self._ours(self.identity(fresh=True)):  # asked again right before its settings change
                 self._prepare()
                 return
             if now == "other" and self.identity(fresh=True) == "other":  # confirmed now, not a late old answer
@@ -725,7 +760,9 @@ class Emulator:
         """Stop QA Bot's phone and only it; an error when it is still running afterwards."""
         listed = bool(self._listed())
         who = self.identity(fresh=True, patient=True) if listed else None  # never a remembered answer before a kill
-        mine = listed and who == "mine"  # this hub's phone (also one an earlier hub left running) is in the list
+        # This hub's phone is in the list: by its folder (also one an earlier hub left running), or by its name
+        # while this hub runs it. A phone that tells only its name and that this hub did not start is never stopped.
+        mine = listed and (who == "mine" or self._ours(who))
         if mine:
             self.adb().run("emu", "kill", serial=SERIAL, timeout=30, check=False)
             self._wait_gone(60, listed=True)
@@ -754,23 +791,28 @@ class Emulator:
         _ignore_stop_signals()
         got = self._lock.acquire(timeout=5)  # a start that is just launching sets its process first
         try:
-            if not self._running():
+            proc = self._proc  # read once: a stop still running in another thread (no lock got) may clear it
+
+            def running() -> bool:
+                return proc is not None and proc.poll() is None
+            if not running():
                 return
             try:
                 print("Stopping QA Bot's virtual phone…", file=sys.stderr)
             except (OSError, ValueError):
                 pass
             try:
-                if self.identify() == "mine":  # only a sure answer gets "emu kill": never another emulator
+                # This hub runs the phone: only its own answer gets "emu kill", never another emulator's.
+                if self.identify() in ("mine", "named"):
                     self.adb().run("emu", "kill", serial=SERIAL, timeout=10, check=False)
                     deadline = self.clock() + 15
-                    while self._running() and self.clock() < deadline:
+                    while running() and self.clock() < deadline:
                         self.sleep(0.5)
             except Exception:  # noqa: BLE001, S110 - the process tree below ends it anyway
                 pass
             finally:
-                if self._running():
-                    self._kill_tree(self._proc)
+                if running():
+                    self._kill_tree(proc)
                 self._end_job()
         finally:
             if got:
@@ -778,11 +820,12 @@ class Emulator:
 
     def _kill_tree(self, proc: Any) -> None:
         """The emulator starter and its children (qemu): on Windows they outlive a kill of the starter alone."""
+        if proc is None:
+            return
         pid = getattr(proc, "pid", None)
         try:
-            if os.name == "nt" and self._job is not None:
-                winjob.end_job(self._job)  # every process of the phone, also the ones the starter started
-                self._job = None
+            if os.name == "nt" and self._end_job():
+                pass  # every process of the phone, also the ones the starter started
             elif os.name == "nt" and pid:
                 self.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True, timeout=30, check=False,
                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
@@ -795,10 +838,15 @@ class Emulator:
         except OSError:
             pass
 
-    def _end_job(self) -> None:
-        if self._job is not None:
-            winjob.end_job(self._job)
-            self._job = None
+    def _end_job(self) -> bool:
+        """End the job of the phone (and so every process in it), once: also when a stop and the clean-up at exit
+        both get here. True when there was a job."""
+        with self._job_lock:
+            job, self._job = self._job, None
+        if job is None:
+            return False
+        winjob.end_job(job)
+        return True
 
     def reset(self, say: Callable[[str], None] = lambda _t: None) -> None:
         """A fresh phone: every app and all data gone, as on the first day."""

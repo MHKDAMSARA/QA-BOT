@@ -20,6 +20,21 @@ _EXTENDED_LIMIT_INFORMATION = 9  # JobObjectExtendedLimitInformation
 _PROCESS_TERMINATE = 0x0001
 _PROCESS_SET_QUOTA = 0x0100
 _EXIT_CODE_KILLED = 1
+_SNAP_THREADS = 0x00000004  # TH32CS_SNAPTHREAD
+_THREAD_SUSPEND_RESUME = 0x0002
+_RESUME_FAILED = 0xFFFFFFFF  # (DWORD)-1
+
+
+class _ThreadEntry(ctypes.Structure):  # THREADENTRY32
+    _fields_ = [
+        ("dwSize", ctypes.c_uint32),
+        ("cntUsage", ctypes.c_uint32),
+        ("th32ThreadID", ctypes.c_uint32),
+        ("th32OwnerProcessID", ctypes.c_uint32),
+        ("tpBasePri", ctypes.c_long),
+        ("tpDeltaPri", ctypes.c_long),
+        ("dwFlags", ctypes.c_uint32),
+    ]
 
 
 class _BasicLimits(ctypes.Structure):
@@ -78,6 +93,16 @@ def _kernel32() -> Any:
     lib.TerminateJobObject.restype = flag
     lib.CloseHandle.argtypes = [handle]
     lib.CloseHandle.restype = flag
+    lib.CreateToolhelp32Snapshot.argtypes = [number, number]
+    lib.CreateToolhelp32Snapshot.restype = handle
+    lib.Thread32First.argtypes = [handle, ctypes.POINTER(_ThreadEntry)]
+    lib.Thread32First.restype = flag
+    lib.Thread32Next.argtypes = [handle, ctypes.POINTER(_ThreadEntry)]
+    lib.Thread32Next.restype = flag
+    lib.OpenThread.argtypes = [number, flag, number]
+    lib.OpenThread.restype = handle
+    lib.ResumeThread.argtypes = [handle]
+    lib.ResumeThread.restype = number
     return lib
 
 
@@ -117,6 +142,39 @@ def add_process(job: int, pid: int) -> bool:
         return bool(lib.AssignProcessToJobObject(job, process))
     finally:
         lib.CloseHandle(process)
+
+
+def resume(pid: int) -> bool:
+    """Let a process that was started suspended (CREATE_SUSPENDED) run.
+
+    Start a process suspended, put it into a job, then resume it: so it
+    is in the job before it runs, and every process it starts is in the
+    job too. Returns False if it failed (the process still waits then).
+    """
+    if os.name != "nt":
+        return False
+    lib = _kernel32()
+    snapshot = lib.CreateToolhelp32Snapshot(_SNAP_THREADS, 0)
+    if not snapshot or snapshot == ctypes.c_void_p(-1).value:  # INVALID_HANDLE_VALUE
+        return False
+    resumed = False
+    try:
+        entry = _ThreadEntry()
+        entry.dwSize = ctypes.sizeof(entry)
+        more = lib.Thread32First(snapshot, ctypes.byref(entry))
+        while more:
+            if entry.th32OwnerProcessID == pid:
+                thread = lib.OpenThread(_THREAD_SUSPEND_RESUME, 0, entry.th32ThreadID)
+                if thread:
+                    try:
+                        if lib.ResumeThread(thread) != _RESUME_FAILED:
+                            resumed = True
+                    finally:
+                        lib.CloseHandle(thread)
+            more = lib.Thread32Next(snapshot, ctypes.byref(entry))
+    finally:
+        lib.CloseHandle(snapshot)
+    return resumed
 
 
 def end_job(job: int) -> None:

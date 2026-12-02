@@ -158,22 +158,33 @@ class AndroidLab:
             return there[0]
         if only and not (wanted or hw):
             raise DeviceError("QA Bot does not know the phone of this project. Read the app again.")
-        if any(d.serial == VIRTUAL for d in ready) and self.virtual.identity(fresh=True) != "other":
-            ready = [d for d in ready if d.serial != VIRTUAL]  # QA Bot's own phone (or one that may be) is never a phone of yours
+        asked: list[bool] = []
+
+        def yours(device: Device) -> bool:
+            """QA Bot's own phone (or one that may be) is never a phone of yours. Its console is asked only when that
+            emulator could be the one chosen, so a test on a USB phone never waits for a busy virtual phone."""
+            if device.serial != VIRTUAL:
+                return True
+            if not asked:
+                asked.append(self.virtual.identity(fresh=True) == "other")
+            return asked[0]
+        pools = [ready]
         if wanted or hw:
-            mine = [d for d in ready if self.same(d.serial, wanted, hw)]
+            mine = [d for d in ready if self.same(d.serial, wanted, hw) and yours(d)]
             if len(mine) > 1:  # one phone over two links (USB and Wi-Fi): the saved name first, then the cable
                 mine.sort(key=lambda d: (d.serial != wanted, wireless(d.serial)))
             if only and not mine:
                 raise DeviceError(f"The phone of this project ({wanted or hw}) is not connected. Connect it again "
                                   "(QA Bot tests only on the phone where it installed the app).")
-            ready = mine or [d for d in ready if d.serial == wanted] or ready
-        if not ready:
-            waiting = [d for d in devices if d.state == "unauthorized"]
-            if waiting:
-                raise DeviceError("The phone asks to allow USB debugging: unlock it and tap Allow.")
-            raise DeviceError("No Android device is connected. Connect the phone with USB debugging on.")
-        return ready[0]
+            pools = [mine, [d for d in ready if d.serial == wanted], ready]
+        for pool in pools:
+            chosen = next((d for d in pool if yours(d)), None)
+            if chosen is not None:
+                return chosen
+        waiting = [d for d in devices if d.state == "unauthorized"]
+        if waiting:
+            raise DeviceError("The phone asks to allow USB debugging: unlock it and tap Allow.")
+        raise DeviceError("No Android device is connected. Connect the phone with USB debugging on.")
 
     def phone(self, serial: str) -> Phone:
         return Phone(self.adb, serial)
@@ -240,9 +251,17 @@ def uninstall_ours(lab: AndroidLab, config: dict[str, Any]) -> list[str]:
     said: list[str] = []
     for entry in installed_on(config) if package else []:
         try:
-            # A copy on QA Bot's phone (also of a project an older QA Bot put there instead of a phone of yours) is
-            # removed there only while that phone surely is QA Bot's own; the install time below decides the rest.
-            on_virtual = entry["serial"] == VIRTUAL and (is_virtual(config) or not lab.virtual.usable())
+            on_virtual = entry["serial"] == VIRTUAL and is_virtual(config)
+            if entry["serial"] == VIRTUAL and not on_virtual:
+                # A copy an older QA Bot put on its own phone instead of a phone of yours is removed there only while that
+                # phone surely is QA Bot's own; on an emulator of yours as on any phone of yours; else it stays. Asked
+                # once, so a console that does not answer is waited for only once.
+                who = lab.virtual.identity(fresh=True, patient=True)
+                if who != "other":
+                    why = lab.virtual.why_not(who)
+                    if why:
+                        raise DeviceError(why)  # neither QA Bot's own phone nor surely an emulator of yours
+                    on_virtual = True
             device = lab.pick(entry["serial"], only=True, hw=entry["hw"], virtual=on_virtual)
             phone = lab.phone(device.serial)
             if not (entry["since"] and same_install(phone.first_install(package), entry["since"])):
@@ -455,6 +474,7 @@ class AndroidRunner(Runner):
         self.folder = folder
         self._sleep = sleep
         self._live_every_s = live_every_s
+        self._settled: set[tuple[int, int]] = set()  # (run, project) whose older set-up was looked at (settle_legacy)
 
     def _open(self, project: Project) -> Any:
         return nullcontext(None)
@@ -489,16 +509,20 @@ class AndroidRunner(Runner):
         if not package or not serial or not config.get("ours"):
             raise DeviceError("The app is not installed by QA Bot yet. Read the app again.")
         try:
-            config = settle_legacy(self.lab, self.folder, project, config)
+            if (run.id, project.id) not in self._settled:  # once a run: it may ask a busy phone for a minute
+                config = settle_legacy(self.lab, self.folder, project, config)
+                self._settled.add((run.id, project.id))
             if is_virtual(config):
                 self.lab.virtual.ensure(lambda text: self.live.doing(run.id, text))
             # Only the phone where QA Bot installed the app: the data of the app is cleared before every case.
             chosen = self.lab.pick(serial, only=True, hw=str(config.get("hw", "")), virtual=is_virtual(config))
-        except AndroidError as err:
+        except (AndroidError, DeviceError) as err:  # pick() says DeviceError, adb and the emulator AndroidError
             if serial == VIRTUAL and not is_virtual(config):
                 raise DeviceError(f"{err} This project was set up on {VIRTUAL}. If that was QA Bot's virtual phone, start it in the "
                                   "Test lab and run again (QA Bot then finds its copy of the app there); if it is an emulator of yours, "
                                   "start that one.") from err
+            if isinstance(err, DeviceError):
+                raise
             raise DeviceError(str(err)) from err
         phone = self.lab.phone(chosen.serial)
         since = str(config.get("since", ""))
