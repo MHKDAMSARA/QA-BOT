@@ -129,7 +129,8 @@ def find_package(xml: bytes, path: str, base: str, host: str = "", arch: str = "
             continue  # only the stable one, never a preview
         revision = next((c for c in item if _local(c.tag) == "revision"), None)
         version = ".".join((e.text or "").strip() for e in revision) if revision is not None else ""
-        # An archive without a processor is for every processor; one for exactly this processor goes first.
+        # An archive without a processor is for every processor; one for exactly this processor goes first. When no
+        # processor is asked for (the list of system images), only the archives for every processor count.
         candidates = []
         for archive in item.iter():
             if _local(archive.tag) != "archive":
@@ -137,7 +138,7 @@ def find_package(xml: bytes, path: str, base: str, host: str = "", arch: str = "
             own = {_local(e.tag): (e.text or "").strip() for e in archive}  # its own fields, not those of <complete> or <patches>
             if (own.get("host-os") or "") != host:
                 continue
-            if arch and own.get("host-arch") and own["host-arch"] != arch:
+            if (own.get("host-arch") or "") not in ("", arch):
                 continue
             candidates.append((not own.get("host-arch"), archive))
         candidates.sort(key=lambda c: c[0])
@@ -344,6 +345,7 @@ class Emulator:
     note: str = ""  # what the last start, stop or reset from the page did
     _proc: Any = None
     _accel: tuple[bool, str] | None = None
+    _accel_label: str = ""  # what kind of "no" the last answer was, for the pages
     _accel_at: float = 0.0
     _accel_thread: threading.Thread | None = None
     _owner_seen: tuple[float, str | None] | None = None
@@ -431,8 +433,8 @@ class Emulator:
             return known
         return None
 
-    def _remember(self, answer: tuple[bool, str]) -> tuple[bool, str]:
-        self._accel, self._accel_at = answer, self.clock()
+    def _remember(self, answer: tuple[bool, str], label: str = "") -> tuple[bool, str]:
+        self._accel, self._accel_label, self._accel_at = answer, label, self.clock()
         return answer
 
     def accel(self, fresh: bool = False) -> tuple[bool, str]:
@@ -446,7 +448,7 @@ class Emulator:
             done = self.run([str(emulator_path()), "-accel-check"], capture_output=True, timeout=90, check=False, env=self._env(),
                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         except (OSError, subprocess.TimeoutExpired) as err:
-            return self._remember((False, f"The emulator cannot be started here ({type(err).__name__}: {err})."))
+            return self._remember((False, f"The emulator cannot be started here ({type(err).__name__}: {err})."), "Emulator cannot start")
         lines = [line.strip() for line in (done.stdout or b"").decode("utf-8", "replace").splitlines()]
         lines = [line for line in lines if line and line not in ("accel:", "accel")]
         if lines and lines[0].isdigit():
@@ -457,8 +459,8 @@ class Emulator:
         if os.name == "nt" and re.search(r"WHPX|Hypervisor Platform|hypervisor", said, re.I):
             return self._remember((False, "Windows Hypervisor Platform is off. Turn it on once (PowerShell as administrator: "
                                           "dism /online /enable-feature /featurename:HypervisorPlatform /all), then restart the computer. "
-                                          f"The emulator says: {said[:200]}"))
-        return self._remember((False, f"The emulator cannot use a hypervisor here: {said[:300] or 'no answer'}"))
+                                          f"The emulator says: {said[:200]}"), "Needs a Windows setting")
+        return self._remember((False, f"The emulator cannot use a hypervisor here: {said[:300] or 'no answer'}"), "No hypervisor")
 
     def accel_now(self) -> tuple[bool | None, str]:
         """The same without waiting, for the pages: the known answer, or (None, ...) while it is asked in the background."""
@@ -506,12 +508,13 @@ class Emulator:
         kind, name = self._console("avd", "name")
         if kind == "none":
             kind, name = self._console("avd", "name")
-        if kind == "empty":
-            # With console authentication off, adb drops the line with the name: Android tells it instead.
-            name = self._prop_name()
-            kind = "answer" if name else "none"
         if kind != "answer":
-            return None  # an error (KO) or silence is no answer, never "another emulator" and never "mine"
+            # No name from the console (authentication off drops the line, an error like a token that does not match,
+            # or a busy console): Android tells its own AVD name. Without that either, there is no answer: an error or
+            # silence is never "another emulator" and never "mine".
+            name = self._prop_name()
+            if not name:
+                return None
         if name != NAME:
             return "other"
         kind, path = self._console("avd", "path")
@@ -527,10 +530,10 @@ class Emulator:
         self._owner_seen = None
 
     def _ask(self) -> str | None:
-        gen, at = self._owner_gen, self.clock()
+        gen = self._owner_gen
         who = self.identify()
-        if gen == self._owner_gen:  # not reset meanwhile (a stop, a start, an empty port)
-            self._owner_seen = (at, who)
+        if gen == self._owner_gen:  # not reset meanwhile (a stop, a start, an empty port): the generation drops a late answer
+            self._owner_seen = (self.clock(), who)  # held from when it came: a slow answer is not old as soon as it is kept
         return who
 
     def _seen(self) -> tuple[bool, str | None]:
@@ -727,7 +730,9 @@ class Emulator:
                 self._prepare()
                 return
             if now == "other" and self.identity(fresh=True) == "other":  # confirmed now, not a late old answer
-                self._kill_tree(self._proc)  # another emulator holds the port: QA Bot's phone cannot come up there
+                if self._running():  # another emulator holds the port: QA Bot's phone cannot come up there
+                    self._kill_tree(self._proc)
+                self._end_job()
                 raise AndroidError(self._not_ours("other"))
             if not said:
                 say("Starting QA Bot's virtual phone (Android 14). The first start takes a few minutes.")
@@ -829,8 +834,10 @@ class Emulator:
             elif os.name == "nt" and pid:
                 self.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True, timeout=30, check=False,
                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-            elif pid:
-                os.killpg(pid, 9)  # the watchdog leads its own session, so the group is the watchdog and the phone
+            elif pid and proc.poll() is None:
+                # The watchdog leads its own session, so the group is the watchdog and the phone. Only while the watchdog
+                # was not reaped yet: then its number is still its own, never a group of another program that got it since.
+                os.killpg(pid, 9)
         except (OSError, subprocess.TimeoutExpired):
             pass
         try:
@@ -887,7 +894,7 @@ class Emulator:
         installed = self.installed()
         ok, said = self.accel_now() if installed else (False, "")
         return {"installed": installed, "state": self.state(page=True) if installed else "missing", "accel_ok": ok is True,
-                "accel_checking": ok is None, "accel": said,
+                "accel_checking": ok is None, "accel": said, "accel_label": (self._accel_label or "No hypervisor") if ok is False else "",
                 "progress": self.progress.state(), "serial": SERIAL, "note": self.note}
 
 

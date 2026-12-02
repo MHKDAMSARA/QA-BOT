@@ -955,8 +955,8 @@ def serve(
     """Run the hub until it is stopped with Ctrl+C."""
     hub = Hub(paths, port, names, public=public, trust_proxy=trust_proxy, model=model)
     server = make_server(hub)
-    stop_on_signals()
     try:
+        stop_on_signals()  # inside the try: a signal right after it ends the hub as cleanly as one later
         server.serve_forever()
     except KeyboardInterrupt:
         pass

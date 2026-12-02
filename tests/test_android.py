@@ -225,7 +225,7 @@ class FakeLab(AndroidLab):
         super().__init__(Adb(FakeAdb(), exe="adb"))
         self._phone = phone_factory
 
-    def pick(self, wanted: str = "", *, only: bool = False, hw: str = "", virtual: bool = False) -> Device:
+    def pick(self, wanted: str = "", *, only: bool = False, hw: str = "", virtual: bool = False, checked: bool = False) -> Device:
         return Device("R5CT123", "device", "Nord 5")
 
     def phone(self, serial: str) -> Phone:

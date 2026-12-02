@@ -570,7 +570,7 @@ class StudioWeb:
         def part(title: str, *children: object) -> Safe:
             return el("section", el("div", el("h2", title), class_="card-head"), *children, class_="panel")
         setup = el("a", "Set up the virtual phone in the Test lab", href="/machines#virtual")
-        if virtual_ok and virt["state"] in _PORT_WORDS:  # the virtual phone cannot run now: said before the project is made
+        if offer_virtual and virt["state"] in _PORT_WORDS:  # it cannot run now: said before the project is made, also while checking
             state = el("p", _PORT_WORDS[virt["state"]].format(serial=virt["serial"]), " ",
                        el("a", "Test lab", href="/machines#virtual"), class_="warn")
         elif virtual_ok:
@@ -629,11 +629,13 @@ class StudioWeb:
         # The form says what was chosen, without a second look at the devices: "yours:<adb name>" is a phone of yours,
         # the virtual phone has its own value. A page from before this update sends bare adb names; a bare
         # emulator-5554 there may mean either the virtual phone or an emulator of yours, so it is asked again.
-        chosen = form.get("serial", "")[:100]
+        chosen = form.get("serial", "")[:100].strip()
         if chosen == android.VIRTUAL:
             return self._new_mobile(csrf, "This page is from before an update of QA Bot. Choose the phone again.", values)
-        if chosen.startswith(YOURS) and chosen[len(YOURS):]:
-            virtual, serial = False, chosen[len(YOURS):]
+        if chosen.startswith(YOURS) and not chosen[len(YOURS):].strip():
+            return self._new_mobile(csrf, "Choose the phone again.", values)  # a phone of yours without its adb name
+        if chosen.startswith(YOURS):
+            virtual, serial = False, chosen[len(YOURS):].strip()
         elif chosen in ("", VIRTUAL_CHOICE):
             virtual, serial = True, android.VIRTUAL
         else:
@@ -1352,7 +1354,7 @@ class StudioWeb:
                   pill("running", "Downloading") if p["working"] else
                   pill("off", "Not downloaded") if not v["installed"] else
                   pill("running", "Checking") if v.get("accel_checking") else
-                  pill("failed", "Needs a Windows setting") if not v["accel_ok"] else
+                  pill("failed", v.get("accel_label") or "No hypervisor") if not v["accel_ok"] else
                   pill("failed", _PORT_PILLS[v["state"]]) if v["state"] in _PORT_PILLS else
                   pill("ready", "On") if v["state"] == "ready" else pill("running", "Starting") if v["state"] == "starting" else pill("off", "Off"),
                   class_="card-head")
@@ -1470,7 +1472,8 @@ class StudioWeb:
         head = heading("Test lab", crumbs=[("Projects", "/")], sub="What this computer can test now. Every value is read from this machine.")
         messages = join([el("p", done[:300], class_="note") if done else Safe(""), el("p", problem[:300], class_="warn") if problem else Safe("")])
         v = self.worker.android.check()["virtual"]
-        busy = v["progress"]["working"] or v["state"] == "starting" or v.get("accel_checking") or v.get("note", "").endswith("…")
+        # "unknown" too: the answer of a slow console comes a moment after the page was made, and is shown by itself.
+        busy = v["progress"]["working"] or v["state"] in ("starting", "unknown") or v.get("accel_checking") or v.get("note", "").endswith("…")
         return self._page("Test lab", join([messages, grid, self._android_panel(csrf), note]), csrf, head, section="lab", refresh=5 if busy else 0)
 
     def _android_card(self) -> tuple[str, str, str, str, str]:
@@ -1486,7 +1489,7 @@ class StudioWeb:
         if v["installed"] and v.get("accel_checking"):
             return ("Android apps", "phone", "running", "Checking", v["accel"] + allow)
         if v["installed"]:
-            return ("Android apps", "phone", "failed", "Needs a Windows setting", v["accel"] + allow)
+            return ("Android apps", "phone", "failed", v.get("accel_label") or "No hypervisor", v["accel"] + allow)
         ready = [d for d in check["devices"] if d["state"] == "device"]
         if ready:
             return ("Android apps", "phone", "ready", "Ready", "A phone of yours is connected: " + ", ".join(d["model"] or d["serial"] for d in ready)

@@ -137,13 +137,14 @@ class AndroidLab:
         self._checked = None
         self.adb.disconnect(serial)
 
-    def pick(self, wanted: str = "", *, only: bool = False, hw: str = "", virtual: bool = False) -> Device:
+    def pick(self, wanted: str = "", *, only: bool = False, hw: str = "", virtual: bool = False, checked: bool = False) -> Device:
         """A connected device: the wanted one if it is there (by its adb name, or by its own serial number
         when it came back under a new Wi-Fi address). With only=True never another one.
 
         The project decides, not the adb name: virtual=True is QA Bot's own phone and nothing else (an
         emulator of yours on its port is never taken), and a project for a phone of yours never gets
-        QA Bot's phone, also when an emulator of yours once had the same adb name."""
+        QA Bot's phone, also when an emulator of yours once had the same adb name. checked=True: the caller
+        has just found QA Bot's phone usable (Emulator.usable), so it is not asked a second time."""
         if not self.adb.found():
             raise DeviceError("adb (Android platform-tools) is not installed on this machine.")
         devices = self.adb.devices()
@@ -152,7 +153,7 @@ class AndroidLab:
             there = [d for d in ready if d.serial == VIRTUAL]
             if not there:
                 raise DeviceError("QA Bot's virtual phone is not on. Start it in the Test lab, or run the test again.")
-            why = self.virtual.usable()  # asked now: the app is installed or cleared next
+            why = "" if checked else self.virtual.usable()  # asked now: the app is installed or cleared next
             if why:
                 raise DeviceError(why)
             return there[0]
@@ -165,8 +166,8 @@ class AndroidLab:
             emulator could be the one chosen, so a test on a USB phone never waits for a busy virtual phone."""
             if device.serial != VIRTUAL:
                 return True
-            if not asked:
-                asked.append(self.virtual.identity(fresh=True) == "other")
+            if not asked:  # a busy console gets a few tries, as for QA Bot's own phone: a run is never lost to one slow answer
+                asked.append(self.virtual.identity(fresh=True, patient=True) == "other")
             return asked[0]
         pools = [ready]
         if wanted or hw:
@@ -251,18 +252,19 @@ def uninstall_ours(lab: AndroidLab, config: dict[str, Any]) -> list[str]:
     said: list[str] = []
     for entry in installed_on(config) if package else []:
         try:
-            on_virtual = entry["serial"] == VIRTUAL and is_virtual(config)
-            if entry["serial"] == VIRTUAL and not on_virtual:
+            on_virtual, checked = entry["serial"] == VIRTUAL and is_virtual(config), False
+            if entry["serial"] == VIRTUAL and not on_virtual and lab.adb.found() \
+                    and VIRTUAL in {d.serial for d in lab.adb.devices() if d.state == "device"}:
                 # A copy an older QA Bot put on its own phone instead of a phone of yours is removed there only while that
                 # phone surely is QA Bot's own; on an emulator of yours as on any phone of yours; else it stays. Asked
-                # once, so a console that does not answer is waited for only once.
+                # once (and only when an emulator is there), so a console that does not answer is waited for only once.
                 who = lab.virtual.identity(fresh=True, patient=True)
                 if who != "other":
                     why = lab.virtual.why_not(who)
                     if why:
                         raise DeviceError(why)  # neither QA Bot's own phone nor surely an emulator of yours
-                    on_virtual = True
-            device = lab.pick(entry["serial"], only=True, hw=entry["hw"], virtual=on_virtual)
+                    on_virtual = checked = True
+            device = lab.pick(entry["serial"], only=True, hw=entry["hw"], virtual=on_virtual, checked=checked)
             phone = lab.phone(device.serial)
             if not (entry["since"] and same_install(phone.first_install(package), entry["since"])):
                 said.append(f"The app {package} stays on the phone {device.serial}: QA Bot cannot be sure it is the copy it installed "
@@ -479,6 +481,16 @@ class AndroidRunner(Runner):
     def _open(self, project: Project) -> Any:
         return nullcontext(None)
 
+    def _legacy_hint(self) -> str:
+        """How to go on with an older project, set up on the adb name of QA Bot's phone, whose phone cannot be used now."""
+        virtual = self.lab.virtual
+        if not virtual.why_not(virtual.identity()):
+            # QA Bot's phone is on, so settle_legacy looked at it: it does not hold the copy QA Bot installed for this project.
+            return (f"This project was set up on {VIRTUAL}. QA Bot's virtual phone is on, but the app on it is not the copy QA Bot "
+                    "installed for this project (it was removed or installed again since). Read the app again.")
+        return (f"This project was set up on {VIRTUAL}. If that was QA Bot's virtual phone, start it in the Test lab and run again "
+                "(QA Bot then finds its copy of the app there); if it is an emulator of yours, start that one.")
+
     @contextmanager
     def _pictures(self, phone: Phone, run_id: int) -> Iterator[None]:
         stop = threading.Event()
@@ -518,9 +530,7 @@ class AndroidRunner(Runner):
             chosen = self.lab.pick(serial, only=True, hw=str(config.get("hw", "")), virtual=is_virtual(config))
         except (AndroidError, DeviceError) as err:  # pick() says DeviceError, adb and the emulator AndroidError
             if serial == VIRTUAL and not is_virtual(config):
-                raise DeviceError(f"{err} This project was set up on {VIRTUAL}. If that was QA Bot's virtual phone, start it in the "
-                                  "Test lab and run again (QA Bot then finds its copy of the app there); if it is an emulator of yours, "
-                                  "start that one.") from err
+                raise DeviceError(f"{err} {self._legacy_hint()}") from err
             if isinstance(err, DeviceError):
                 raise
             raise DeviceError(str(err)) from err
