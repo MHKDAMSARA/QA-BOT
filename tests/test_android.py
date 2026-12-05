@@ -378,12 +378,33 @@ def test_a_run_never_uses_another_phone(tmp_path: Path) -> None:
 
 def test_a_failed_screen_dump_is_an_error_not_an_old_screen() -> None:
     fake = FakeAdb({"uiautomator dump": b"ERROR: null root node returned by UiTestAutomationBridge.", "exec-out cat": UI})
+    waits: list[float] = []
     with pytest.raises(AndroidError, match="cannot be read now"):
-        Phone(Adb(fake, exe="adb"), "R5CT123").look()
+        Phone(Adb(fake, exe="adb"), "R5CT123", sleep=waits.append).look()
     assert ["-s", "R5CT123", "shell", "rm", "-f", "/data/local/tmp/qa-bot-ui.xml"] in fake.calls  # an old dump is removed first
+    assert sum("dump" in call for call in fake.calls) == 3 and waits == [1.0, 1.0]  # three tries, then the case is blocked
+    assert not any("cat" in call for call in fake.calls)  # a failed dump is never read
     fake = FakeAdb({"uiautomator dump": b"UI hierchary dumped to: /data/local/tmp/qa-bot-ui.xml", "exec-out cat": UI,
                     "wm size": b"Physical size: 1080x2400"})
     assert Phone(Adb(fake, exe="adb"), "R5CT123").look().find("Save", PACKAGE) is not None
+
+
+def test_a_screen_dump_that_fails_once_is_tried_again() -> None:
+    # Seen on the real virtual phone: right after an app crashed, one dump failed and the case was blocked.
+    answers = [b"ERROR: could not get idle state.", b"UI hierchary dumped to: /data/local/tmp/qa-bot-ui.xml"]
+
+    class Flaky(FakeAdb):
+        def __call__(self, args: list[str], data: bytes | None, timeout: float) -> tuple[int, bytes, bytes]:
+            if "dump" in args:
+                self.calls.append(args[1:])
+                return 0, answers.pop(0), b""
+            return super().__call__(args, data, timeout)
+
+    fake = Flaky({"exec-out cat": UI, "wm size": b"Physical size: 1080x2400"})
+    screen = Phone(Adb(fake, exe="adb"), "R5CT123", sleep=lambda _s: None).look()
+    assert screen.find("Save", PACKAGE) is not None and answers == []
+    rm = ["-s", "R5CT123", "shell", "rm", "-f", "/data/local/tmp/qa-bot-ui.xml"]
+    assert fake.calls.count(rm) == 3  # before each try (no half dump of the first is read) and after the read
 
 
 def test_only_crashes_of_this_package_count() -> None:

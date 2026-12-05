@@ -84,6 +84,18 @@ def log_path() -> Path:
     return _home() / "android-emulator.log"
 
 
+def emulator_home() -> Path:
+    return _home() / "android-emulator-home"
+
+
+def make_folders() -> None:
+    """The folders the emulator needs and never makes itself. It takes an SDK folder only with "platforms" and
+    "platform-tools" in it (empty is enough): without them it ignores ANDROID_SDK_ROOT and stops with "Broken AVD
+    system path". Its home folder must be there too, or it cannot keep its files."""
+    for folder in (sdk_folder() / "platforms", sdk_folder() / "platform-tools", emulator_home()):
+        folder.mkdir(parents=True, exist_ok=True)
+
+
 def host_os() -> str:
     return "windows" if os.name == "nt" else "macosx" if os.uname().sysname == "Darwin" else "linux"  # type: ignore[attr-defined]
 
@@ -358,6 +370,8 @@ class Emulator:
     _lock: threading.Lock = field(default_factory=threading.Lock)
     _accel_lock: threading.Lock = field(default_factory=threading.Lock)
     _job_lock: threading.Lock = field(default_factory=threading.Lock)
+    _note_gen: int = 0  # the Start, Stop or Reset clicked last: only its outcome is the note
+    _note_lock: threading.Lock = field(default_factory=threading.Lock)
 
     # ---- set up
 
@@ -423,7 +437,7 @@ class Emulator:
     def _env(self) -> dict[str, str]:
         env = dict(os.environ)
         env.update(ANDROID_SDK_ROOT=str(sdk_folder()), ANDROID_HOME=str(sdk_folder()), ANDROID_AVD_HOME=str(avd_folder()),
-                   ANDROID_EMULATOR_HOME=str(_home() / "android-emulator-home"))
+                   ANDROID_EMULATOR_HOME=str(emulator_home()))
         return env
 
     def _accel_known(self) -> tuple[bool, str] | None:
@@ -675,9 +689,10 @@ class Emulator:
         """Start the emulator so that it ends whenever the hub ends, also when the hub is killed or crashes:
         on Windows in a job that ends with the hub, elsewhere under a watchdog that ends it when the hub is gone."""
         try:
+            make_folders()  # also for a phone downloaded before they were made
             log = log_path().open("wb")  # only the log of this start, so it does not grow from start to start
         except OSError as err:
-            raise AndroidError(f"The log of the emulator cannot be written ({type(err).__name__}: {err}).") from err
+            raise AndroidError(f"The folders or the log of the emulator cannot be written ({type(err).__name__}: {err}).") from err
         if os.name == "nt":
             # Started suspended: it is put in the job before it runs, so qemu and every other process it starts are in the job.
             argv, extra = args, {"stdin": subprocess.DEVNULL,
@@ -867,16 +882,27 @@ class Emulator:
         work = {"start": (self.ensure, "The virtual phone is on."), "stop": (self.stop, "The virtual phone is off."),
                 "reset": (self.reset, "The virtual phone is fresh again: every app and all data are gone.")}[action]
 
-        def run() -> None:
+        with self._note_lock:
+            self._note_gen += 1
+            gen = self._note_gen
             self.note = {"start": "Starting the virtual phone…", "stop": "Stopping the virtual phone…",
                          "reset": "Making the virtual phone fresh…"}[action]
+
+        def say(text: str) -> None:
+            # Seen on the real phone: Stop clicked while a start finished, and the start's "The virtual phone is on."
+            # came last, next to a phone that was off. A newer click's note stays until that click is done.
+            with self._note_lock:
+                if gen == self._note_gen:
+                    self.note = text
+
+        def run() -> None:
             try:
                 work[0]()
-                self.note = work[1]
+                say(work[1])
             except AndroidError as err:
-                self.note = f"Problem: {err}"
+                say(f"Problem: {err}")
             except Exception as err:  # noqa: BLE001 - never a note that says "…" for good
-                self.note = f"Problem: {type(err).__name__}: {err}"
+                say(f"Problem: {type(err).__name__}: {err}")
         thread = threading.Thread(target=run, name=f"virtual-phone-{action}", daemon=True)
         thread.start()
         return thread

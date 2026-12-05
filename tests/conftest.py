@@ -18,6 +18,9 @@ _WINDOWS_NO_PRIVILEGE = 1314
 def _own_qa_home(monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory) -> None:
     """Every test gets an empty folder of the hub, so nothing of this machine (adb, the virtual phone,
     the store) is used by chance. QA_REAL_HOME=1 keeps the real one, for the tests on a real phone."""
+    # pytest's temp folder is made here in any case, before the symlink guard below is on: its "-current" link would
+    # otherwise skip the first test that asks for tmp_path on a Windows account without symlinks (a real-phone test).
+    tmp_path_factory.getbasetemp()
     if os.environ.get("QA_REAL_HOME") != "1":
         monkeypatch.setenv("QA_HOME", str(tmp_path_factory.mktemp("qa-home")))
 

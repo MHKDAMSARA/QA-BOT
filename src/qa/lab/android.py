@@ -624,10 +624,19 @@ class Phone:
         return found[:20]
 
     def look(self) -> Screen:
-        """The screen now. A dump that fails is an error, never the screen of an earlier dump."""
+        """The screen now. A dump that fails is an error, never the screen of an earlier dump.
+
+        uiautomator fails now and then while the screen changes (seen on a real phone right after an app crashed),
+        so it gets three tries before the case is blocked."""
         dump = "/data/local/tmp/qa-bot-ui.xml"  # only the shell can write here, not the app under test
-        self.shell("rm", "-f", dump, timeout=20, check=False)
-        said = self.shell("uiautomator", "dump", dump, timeout=60, check=False)
+        said = ""
+        for attempt in range(3):
+            if attempt:
+                self._sleep(1.0)
+            self.shell("rm", "-f", dump, timeout=20, check=False)  # an old dump is never read as the screen now
+            said = self.shell("uiautomator", "dump", dump, timeout=60, check=False)
+            if "dumped to" in said:
+                break
         if "dumped to" not in said:
             raise AndroidError("The screen of the device cannot be read now (uiautomator: "
                                + (" ".join(said.split())[-120:] or "no answer") + ").")

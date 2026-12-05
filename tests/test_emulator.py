@@ -502,6 +502,24 @@ def test_a_problem_in_the_background_never_leaves_the_page_waiting(monkeypatch: 
     assert virtual.note.startswith("Problem: PermissionError")
 
 
+def test_the_note_is_the_outcome_of_the_last_click(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Seen on the real phone: Stop clicked while a start finished; the start's "on" came last, next to a phone that was off.
+    installed_phone(monkeypatch)
+    virtual = Emulator(lambda: Adb(FakeAdb(), exe="adb"))
+    starting, stopping = threading.Event(), threading.Event()
+    monkeypatch.setattr(virtual, "ensure", lambda: starting.wait(5))
+    monkeypatch.setattr(virtual, "stop", lambda: stopping.wait(5))
+    start = virtual.later("start")
+    stop = virtual.later("stop")
+    assert virtual.note == "Stopping the virtual phone…"  # at once, in the order of the clicks
+    starting.set()
+    start.join(5)
+    assert virtual.note == "Stopping the virtual phone…"  # the start that ended meanwhile does not say "on"
+    stopping.set()
+    stop.join(5)
+    assert virtual.note == "The virtual phone is off."
+
+
 def test_an_arm_computer_is_told_at_once(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(emulator, "host_arch", lambda: "aarch64")
     virtual = Emulator(lambda: Adb(FakeAdb(), exe="adb"))
@@ -770,6 +788,24 @@ def test_the_job_of_a_start_that_ended_is_given_back(monkeypatch: pytest.MonkeyP
     virtual._kill_tree(None)  # a stop in another thread already cleared the process: nothing to do, no error
 
 
+def test_a_start_makes_the_folders_the_emulator_needs(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Found on a real computer: without "platforms" and "platform-tools" the emulator ignores ANDROID_SDK_ROOT and stops
+    # with "Broken AVD system path", and without its home folder it cannot keep its files.
+    installed_phone(monkeypatch)
+    started: list[dict[str, Any]] = []
+
+    def popen(argv: list[str], **kwargs: Any) -> FakeProcess:
+        started.append(kwargs["env"])
+        return FakeProcess([])
+
+    virtual = Emulator(lambda: Adb(FakeAdb(), exe="adb"), popen=popen)
+    virtual._launch(["emulator"])
+    sdk = Path(started[0]["ANDROID_SDK_ROOT"])
+    assert (sdk / "platforms").is_dir() and (sdk / "platform-tools").is_dir()
+    assert Path(started[0]["ANDROID_EMULATOR_HOME"]).is_dir()
+    virtual._proc.kill()
+
+
 @pytest.mark.skipif(os.name != "nt", reason="Windows only")
 def test_a_process_started_suspended_runs_once_it_is_resumed() -> None:
     from qa import winjob
@@ -1017,5 +1053,6 @@ def test_the_real_virtual_phone_finds_the_three_faults(tmp_path: Path) -> None:
     run = studio.add_run(project.id, ["phone"])
     android.AndroidRunner(studio, tmp_path / "shots", lab=worker.android, folder=tmp_path).run(run.id)
     titles = {b.title for b in studio.bugs(project.id)}
-    print([(r.state, r.actual[:90]) for r in studio.results(run.id)])
+    for r in studio.results(run.id):  # every case in full: a run on a real phone that fails says why
+        print(f"[{r.state}] {studio.case(r.case_id).title}: {r.actual}")
     assert {"Tap “Help”: Contact book stops (crash)", "“Save” with every field empty is accepted", "Buttons without a label for TalkBack"} <= titles
