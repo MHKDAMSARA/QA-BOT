@@ -222,6 +222,13 @@ The tests of the AI QA engineer run a real browser against a small app with know
 (`tests/studio_app.py`). They check that exactly those faults are found and nothing else.
 The browser tests are skipped when no browser is installed.
 
+The tests of the virtual phone use a fake emulator. The real one is checked by
+[tests/real_phone](tests/real_phone/README.md) on a desktop or laptop with a hypervisor (not a
+server): it starts the phone, kills a hub by force, clicks through the Test lab and runs the test
+app until exactly its three faults are found. Windows:
+`powershell -ExecutionPolicy Bypass -File tests\real_phone\run.ps1`; Linux and WSL 2:
+`tests/real_phone/run.sh`.
+
 ## License
 
 MIT. See [LICENSE](LICENSE).
