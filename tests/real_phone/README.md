@@ -72,10 +72,18 @@ The first run on a real computer (5 December 2026) found these bugs; every unit 
 5. On a Windows account that may not make symbolic links, the real-phone test in `tests/test_emulator.py`
    skipped itself quietly.
 
+The first run in WSL 2 (the same day) found two more:
+
+6. After the app crashed twice (a case that fails runs a second time), Android's "keeps stopping" dialog
+   stayed over the app, also when the app was stopped and opened again, so every later case was blocked.
+   QA Bot's phone now shows no such dialog (`hide_error_dialogs`); a crash is read from Android's log.
+7. The quick boot of the emulator saved the phone at Stop, with that dialog open, and brought it back at
+   the next Start: then every case with a tap was blocked. Every start is now a cold boot (`-no-snapshot`).
+
 ## Where it ran
 
 | Computer | Result |
 |---|---|
-| Windows 11 Home, Intel i5-11400H, WHPX, Emulator 37.3.10 | All 6 checks pass with `run.ps1`, in about 5 minutes: ready in 18 s, 3 processes ended with the killed hub, exactly the 3 faults in 146 s |
-| WSL 2 (Ubuntu, Python 3.14) on the same PC | Not run yet: `run.sh` asked for `python3-venv` and the group `kvm` first (both need the password of the user) |
+| Windows 11 Home, Intel i5-11400H, WHPX, Emulator 37.3.10 | All 6 checks pass with `run.ps1`, in about 6 minutes: a cold boot in 38 s, 3 processes ended with the killed hub (by the job), exactly the 3 faults in 144 s |
+| WSL 2 (Ubuntu 26.04, Python 3.14, KVM) on the same PC | All 6 checks pass with `run.sh`, in about 6 minutes (the first time 3 more for the download): a cold boot in 32 s, 2 processes ended with the killed hub (by the watchdog), exactly the 3 faults in 155 s |
 | Linux on a desktop, Intel Mac | Not tried |

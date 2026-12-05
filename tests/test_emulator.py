@@ -191,9 +191,11 @@ def test_the_virtual_phone_starts_without_a_window_and_is_made_ready_for_tests(m
     argv = started[0].args
     args = argv[argv.index(str(emulator.emulator_path())):]  # on Linux and macOS after the watchdog
     assert args[1:5] == ["-avd", "qa-phone", "-port", "5554"] and "-no-window" in args and "-wipe-data" not in args
+    assert "-no-snapshot" in args  # a cold boot: no crash dialog of an earlier start comes back
     if os.name != "nt":
         assert argv[1:3] == ["-I", "-c"] and argv[3] == emulator._WATCHDOG
     assert ["-s", SERIAL, "shell", "settings", "put", "global", "window_animation_scale", "0"] in fake.calls
+    assert ["-s", SERIAL, "shell", "settings", "put", "global", "hide_error_dialogs", "1"] in fake.calls
     virtual.ensure()
     assert len(started) == 1  # already on: not started again
     with kept_signals():

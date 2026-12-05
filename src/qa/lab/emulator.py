@@ -679,8 +679,10 @@ class Emulator:
             if wipe:
                 raise AndroidError("The virtual phone is still running, so it cannot be made fresh. Stop it, then try again.")
             return
+        # -no-snapshot: every start is a cold boot. The quick boot of the emulator saves the whole phone at a stop and
+        # brings it back at the next start, also a crash dialog of the last app it tested, which then covers every app.
         args = [str(emulator_path()), "-avd", NAME, "-port", str(PORT), "-no-window", "-no-audio", "-no-boot-anim",
-                "-gpu", "swiftshader_indirect", "-accel", "on", "-no-metrics"]
+                "-no-snapshot", "-gpu", "swiftshader_indirect", "-accel", "on", "-no-metrics"]
         if wipe:
             args.append("-wipe-data")
         self._launch(args)
@@ -756,10 +758,13 @@ class Emulator:
         raise AndroidError(f"The virtual phone did not start within {timeout / 60:.0f} minutes: " + self._log_tail())
 
     def _prepare(self) -> None:
-        """A phone for tests: no animations (pictures of a moving screen are wrong), the screen always on, unlocked."""
+        """A phone for tests: no animations (pictures of a moving screen are wrong), the screen always on, unlocked,
+        and no "keeps stopping" or "isn't responding" dialog of Android. Such a dialog stays over the app, also when the
+        app is stopped and opened again, so every later case would be blocked; a crash is read from Android's crash log."""
         phone = Phone(self.adb(), SERIAL)
         for name in ("window_animation_scale", "transition_animation_scale", "animator_duration_scale"):
             phone.shell("settings", "put", "global", name, "0", timeout=20, check=False)
+        phone.shell("settings", "put", "global", "hide_error_dialogs", "1", timeout=20, check=False)
         phone.shell("svc", "power", "stayon", "true", timeout=20, check=False)
         phone.shell("input", "keyevent", "KEYCODE_WAKEUP", timeout=20, check=False)
         phone.shell("wm", "dismiss-keyguard", timeout=20, check=False)
