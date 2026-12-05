@@ -19,7 +19,7 @@ servers, cloud machines and CI runners do not give one to their programs (no nes
   the folder of the hub, `~/.local/share/qa`, where the hub then uses it too).
 - **Stop the hub first** (Ctrl+C). A check never touches a phone that is already running.
 
-All checks together take about 10 minutes (plus the download the first time).
+All checks together take 5 to 10 minutes (plus the download the first time).
 
 ## Run it
 

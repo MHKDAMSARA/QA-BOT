@@ -190,7 +190,8 @@ the memory, the model server, and whether Android or Docker are there.
 
 ## Not built yet
 
-- **Android apps.** The plan is Android in Docker (redroid) on a Linux server whose kernel
+- **Android on a server.** The virtual phone needs a hypervisor, and most servers do not
+  give one. The plan there is Android in Docker (redroid) on a Linux server whose kernel
   has the binder module (`qa lab check` tells). iPhone, iPad and Mac apps need a Mac, so
   they are not planned.
 - **Desktop apps, more of them.** The model does not write desktop cases yet; the cases
