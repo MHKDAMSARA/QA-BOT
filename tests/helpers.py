@@ -10,6 +10,7 @@ from pathlib import Path
 
 from qa.models import SandboxLevel
 from qa.runner import EXIT_NOT_FOUND, EXIT_TIMEOUT, CommandResult
+from qa.sandbox import _WINDOWS_ENV
 
 
 class LocalRunner:
@@ -38,6 +39,8 @@ class LocalRunner:
         argv = [str(a) for a in argv]
         self.calls.append(argv)
         full_env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin")}
+        if os.name == "nt":  # as HostRunner: without SYSTEMROOT a Windows Python cannot even load its sockets (WinError 10106)
+            full_env.update({name: os.environ[name] for name in _WINDOWS_ENV if name in os.environ})
         full_env.update(env or {})
         start = time.monotonic()
         try:
