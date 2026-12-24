@@ -23,7 +23,7 @@ from qa.lab.screen import Machine
 from qa.studio import plan
 from qa.studio.browse import Browse
 from qa.studio.db import Case, Project, Studio
-from qa.studio import android
+from qa.studio import android, inside
 from qa.studio.desktop import DesktopRunner, app_file, read_app, template_of
 from qa.studio.explore import explore
 from qa.studio.live import LiveScreen
@@ -157,6 +157,10 @@ class Worker:
         try:
             with self._factory(project.url) as browse:
                 pages = explore(browse, project.url, say=say)
+                if pages and project.login_user and project.may_change:
+                    pages += inside.explore_inside(browse, project.url, pages, (project.login_user, project.login_secret), say=say)
+                elif pages and project.login_user:
+                    say("The pages behind the login were not read: a login sends a form, and sending forms is off for this app.")
         except devtools.BrowserError as err:
             studio.set_project_state(project_id, "failed", str(err))
             say(f"The browser could not be used: {err}")
@@ -167,7 +171,7 @@ class Worker:
             return
         studio.clear_pages(project_id)
         for page in pages:
-            studio.save_page(project_id, str(page["url"]), str(page.get("title") or ""), page)
+            studio.save_page(project_id, str(page["url"]) + (" (logged in)" if page.get("login") else ""), str(page.get("title") or ""), page)
         studio.set_project_state(project_id, "planning", "Writing the test cases.")
         login = (project.login_user, project.login_secret) if project.login_user else None
         self._keep(project_id, plan.rule_cases(pages, login))

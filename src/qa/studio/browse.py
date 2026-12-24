@@ -12,6 +12,7 @@ from __future__ import annotations
 import base64
 import ipaddress
 import json
+import re
 import socket
 import time
 import urllib.parse
@@ -31,10 +32,16 @@ QUIET_LIMIT_S = 6.0
 PICTURE_QUALITY = 70
 
 Resolver = Callable[..., list[Any]]
+# Links that look like they change something: they are never opened, not even to see if they work.
+SKIP_WORDS = re.compile(r"log-?out|sign-?out|logoff|delete|remove|destroy|unsubscribe|cancel-account|reset", re.I)
 
 
 class StepProblem(Exception):
     """A step could not be done (the element is missing, hidden or covered). One sentence."""
+
+
+class NotShown(StepProblem):
+    """The element is on the page, but it has no size on this screen."""
 
 
 def _not_global(address: str) -> bool:
@@ -222,6 +229,7 @@ class Browse:
         self.traffic = Traffic()
         self.device = "desktop"
         self.url = ""
+        self._seed = ""  # the script that puts the stored data of a session back, until the next page is open
         # For the live view of a run: the pictures of the screencast, where a click lands, the address.
         self.on_frame: Callable[[bytes], None] | None = None
         self.on_point: Callable[[float, float, float, float], None] | None = None
@@ -269,6 +277,10 @@ class Browse:
                     self.on_frame(base64.b64decode(str(params.get("data", ""))))
                 except ValueError:
                     pass
+            return True
+        if method == "Page.javascriptDialogOpening":
+            # A question nobody answers would stop the page for good. "Are you sure?" is answered with no.
+            self.cdp.send("Page.handleJavaScriptDialog", {"accept": params.get("type") in ("alert", "beforeunload")})
             return True
         if method == "Fetch.requestPaused":
             url = str((params.get("request") or {}).get("url", ""))
@@ -342,14 +354,55 @@ class Browse:
 
     def fresh(self) -> None:
         """Forget cookies and stored data, so one case cannot change the next."""
+        self._drop_seed()
+        origin = self._origin()
+        try:
+            self.evaluate("(() => { try { sessionStorage.clear(); } catch (e) {} return true; })()")  # the browser call below leaves it
+        except (StepProblem, devtools.BrowserError):
+            pass
         self.cdp.call("Network.clearBrowserCookies")
-        origin = f"{self.guard.scheme}://{self.guard.host}" + ("" if self.guard.port in (80, 443) else f":{self.guard.port}")
         try:
             self.cdp.call("Storage.clearDataForOrigin", {"origin": origin, "storageTypes": "all"})
         except devtools.BrowserError:
             pass
 
+    def _origin(self) -> str:
+        host = f"[{self.guard.host}]" if ":" in self.guard.host else self.guard.host
+        return f"{self.guard.scheme}://{host}" + ("" if self.guard.port == (443 if self.guard.scheme == "https" else 80) else f":{self.guard.port}")
+
+    def session(self) -> dict[str, Any]:
+        """What makes this browser logged in: cookies and stored data. It is kept in memory only, never saved."""
+        cookies = self.cdp.call("Network.getAllCookies").get("cookies") or []
+        stored = self.evaluate("(() => { try { return location.origin === " + json.dumps(self._origin()) + " ?"
+                               " JSON.stringify({local: {...localStorage}, session: {...sessionStorage}}) : ''; } catch (e) { return ''; } })()")
+        return {"cookies": cookies, "stored": json.loads(stored) if stored else {}}
+
+    def restore(self, session: dict[str, Any]) -> None:
+        """Be logged in again with a kept session. The stored data is back when the next page opens."""
+        keys = ("name", "value", "domain", "path", "secure", "httpOnly", "sameSite", "priority", "sourceScheme", "sourcePort", "partitionKey")
+        cookies = [{**{k: c[k] for k in keys if k in c}, **({"expires": c["expires"]} if c.get("expires", -1) > 0 else {})}
+                   for c in session["cookies"]]
+        if cookies:
+            self.cdp.call("Network.setCookies", {"cookies": cookies})
+        if any(session["stored"].values()):
+            source = ("(() => { if (location.origin !== " + json.dumps(self._origin()) + " || window !== window.top) return;"
+                      " const kept = " + json.dumps(session["stored"]) + "; try {"
+                      " for (const [k, v] of Object.entries(kept.local || {})) localStorage.setItem(k, v);"
+                      " for (const [k, v] of Object.entries(kept.session || {})) sessionStorage.setItem(k, v); } catch (e) {} })()")
+            self._seed = str(self.cdp.call("Page.addScriptToEvaluateOnNewDocument", {"source": source}).get("identifier", ""))
+
+    def _drop_seed(self) -> None:
+        if self._seed:
+            self.cdp.call("Page.removeScriptToEvaluateOnNewDocument", {"identifier": self._seed})
+            self._seed = ""
+
     def goto(self, url: str) -> None:
+        try:
+            self._goto(url)
+        finally:
+            self._drop_seed()
+
+    def _goto(self, url: str) -> None:
         self.cdp.events.clear()
         answer = self.cdp.call("Page.navigate", {"url": url})
         if answer.get("errorText"):
@@ -375,10 +428,10 @@ class Browse:
             self.cdp.wait_for("Page.loadEventFired", LOAD_TIMEOUT_S)
             self.cdp.collect(SETTLE_S)
         elif not loading:
-            self._wait_until_quiet()
+            self.wait_until_quiet()
         self.cdp.events.clear()
 
-    def _wait_until_quiet(self) -> None:
+    def wait_until_quiet(self) -> None:
         """A script app answers on the same page, often after a second ("Checking…", then the message)."""
         end = time.monotonic() + QUIET_LIMIT_S
         shown, since = None, time.monotonic()
@@ -415,10 +468,21 @@ class Browse:
     # --------------------------------------------------------------- actions
 
     def _find(self, selector: str) -> dict[str, Any]:
+        """Where the element is, once it stands still: a page that scrolls or moves softly would make a click miss."""
+        box = self._measure(selector)
+        for _ in range(15):
+            self.cdp.collect(0.05)
+            again = self._measure(selector)
+            if abs(again["x"] - box["x"]) < 1 and abs(again["y"] - box["y"]) < 1:
+                return again
+            box = again
+        return box
+
+    def _measure(self, selector: str) -> dict[str, Any]:
         found = self.evaluate(
             "(() => { const el = document.querySelector(" + json.dumps(selector) + ");"
             " if (!el) return JSON.stringify({missing: true});"
-            " el.scrollIntoView({block: 'center', inline: 'center'});"
+            " el.scrollIntoView({block: 'center', inline: 'center', behavior: 'instant'});"
             " const r = el.getBoundingClientRect(); const x = r.left + r.width / 2, y = r.top + r.height / 2;"
             " const top = document.elementFromPoint(x, y);"
             " const free = !top || top === el || el.contains(top) || top.contains(el) || (el.labels && [...el.labels].some(l => l.contains(top)));"
@@ -431,7 +495,7 @@ class Browse:
         if box.get("missing"):
             raise StepProblem("The element is not on the page.")
         if not box.get("w") or not box.get("h"):
-            raise StepProblem("The element is on the page, but it cannot be seen.")
+            raise NotShown("The element is on the page, but it cannot be seen.")
         return box
 
     def click(self, selector: str) -> str:
@@ -439,11 +503,15 @@ class Browse:
         box = self._find(selector)
         if box.get("hidden"):
             return self._press_enter(selector)
+        for _ in range(3):  # the page may move when the mouse does (a menu that hides): a user looks again before pressing
+            self.cdp.call("Input.dispatchMouseEvent", {"type": "mouseMoved", "x": float(box["x"]), "y": float(box["y"])})
+            aimed, box = box, self._find(selector)
+            if abs(aimed["x"] - box["x"]) < 1 and abs(aimed["y"] - box["y"]) < 1:
+                break
         if box.get("covered"):
             raise StepProblem(f"Something covers it, so it cannot be clicked ({box['covered']}).")
         x, y = float(box["x"]), float(box["y"])
         self._point(x, y)
-        self.cdp.call("Input.dispatchMouseEvent", {"type": "mouseMoved", "x": x, "y": y})
         self.cdp.call("Input.dispatchMouseEvent", {"type": "mousePressed", "x": x, "y": y, "button": "left", "clickCount": 1})
         self.cdp.call("Input.dispatchMouseEvent", {"type": "mouseReleased", "x": x, "y": y, "button": "left", "clickCount": 1})
         self.settle()
@@ -503,6 +571,7 @@ class Browse:
         found = self.evaluate(
             "(async () => { const seen = new Set(); const out = [];"
             " for (const a of document.querySelectorAll('a[href]')) { const u = new URL(a.href, location.href);"
+            " if (new RegExp(" + json.dumps(SKIP_WORDS.pattern) + ", 'i').test(u.pathname + u.search + ' ' + a.innerText)) continue;"
             " if (u.origin !== location.origin || u.hash && u.pathname === location.pathname) continue; u.hash = '';"
             " if (seen.has(u.href)) continue; seen.add(u.href); if (seen.size > " + str(limit) + ") break;"
             " try { const r = await fetch(u.href, {method: 'GET', redirect: 'follow', credentials: 'same-origin'}); out.push([u.href, r.status]); }"

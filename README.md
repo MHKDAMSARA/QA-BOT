@@ -17,7 +17,10 @@ of every step. The AI model runs locally, so the app's data never leaves your ma
 ## What it does
 
 1. **Reads the app.** It opens the pages like a visitor and writes down every form,
-   field, button and link. Reading never sends a form.
+   field, button and link. Reading never sends a form, except the login: with a test
+   account, and your permission to send forms, it logs in and reads the pages behind the
+   login too (up to 10). There it never presses buttons such as Delete, Pay or Log out,
+   and never sends the forms of the account settings. Use a test copy of your app.
 2. **Writes the test plan.** Fixed QA rules write the cases that every app needs:
    - each page opens without script errors or missing files, fits the screen, has
      working links, alt texts and labels, and loads fast;

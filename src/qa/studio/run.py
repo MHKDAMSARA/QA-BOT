@@ -20,7 +20,8 @@ from pathlib import Path
 from typing import Any
 
 from qa import devtools
-from qa.studio.browse import Browse, StepProblem
+from qa.studio import inside
+from qa.studio.browse import Browse, NotShown, StepProblem
 from qa.studio.db import Case, Project, Run, Studio
 from qa.studio.live import LiveScreen
 
@@ -53,6 +54,8 @@ def describe(step: dict[str, Any]) -> str:
     action, label = step.get("do"), str(step.get("field") or "the field")
     if action == "open":
         return f"Open {step.get('url')}"
+    if action == "login":
+        return "Log in with the test account"
     if action == "fill":
         value = str(step.get("value", ""))
         return f"Leave {label} empty" if not value else f"Type “{short(value)}” in {label}"
@@ -149,6 +152,8 @@ class Runner:
 
     def run(self, run_id: int) -> None:
         studio = self.studio
+        self._session: dict[str, Any] | None = None  # the login of this run, for the pages behind it
+        self._no_login = ""
         run = studio.run(run_id)
         project = studio.project(run.project_id)
         cases = studio.cases(project.id, enabled_only=True)
@@ -164,7 +169,7 @@ class Runner:
                 for case, device, result in jobs:
                     if self.should_stop(run.id):
                         raise RunStopped
-                    if case.changes_data and not project.may_change:
+                    if (case.changes_data or any(s.get("do") == "login" for s in case.steps)) and not project.may_change:
                         studio.finish_result(result.id, "skipped", "Not run: this case sends a form, and sending forms is off "
                                              "for this app (it was not confirmed as yours).", 0, 0)
                         passed_everywhere[case.id] = False
@@ -232,8 +237,13 @@ class Runner:
             return "blocked"
         if not outcome.ok:
             studio.say(project.id, "retry", f"{case.code} failed: {short(outcome.actual, 120)} Running it again to be sure.", run.id)
+            self._session = None  # the second try is with a login of its own
             second = self._attempt(browse, project, run, case, device, result_id)
             tries = 2
+            if second.blocked:
+                studio.finish_result(result_id, "blocked", second.actual, _ms(started), tries, second.evidence)
+                studio.say(project.id, "fail", f"{case.code} is blocked: {short(second.actual, 160)}", run.id)
+                return "blocked"
             if second.ok:
                 note = f"Passed on the second try. The first try failed: {outcome.actual}"
                 studio.finish_result(result_id, "passed", note, _ms(started), tries, {**second.evidence, "flaky": True})
@@ -274,14 +284,32 @@ class Runner:
         before: dict[str, Any] | None = None
         sent_before = docs_before = 0
         last = 0
+        login: dict[str, Any] | None = None
+        kept = False  # logged in with the session of an earlier case, which the app may have ended
         for n, step in enumerate(case.steps, start=1):
             last = n
             text = describe(step)
             self.live.doing(run.id, text if step.get("do") != "secret" else "Type the test password")
             try:
                 action = step.get("do")
-                if action == "open":
+                if action == "login":
+                    login, kept = step, self._session is not None
+                    if self._session is not None:
+                        browse.restore(self._session)
+                        studio.add_step(result_id, n, f"{text} (the login of this run is used again)", "done", "")
+                        continue
+                    self._log_in(browse, project, step)
+                elif action == "open":
                     browse.goto(str(step["url"]))
+                    if login is not None:
+                        browse.wait_until_quiet()
+                        if kept and inside.login_shown(browse, login):
+                            browse.fresh()
+                            self._log_in(browse, project, login)
+                            browse.goto(str(step["url"]))
+                            browse.wait_until_quiet()
+                        if inside.login_shown(browse, login):
+                            raise inside.LoginProblem("The app shows the login form again when this page is opened, right after a login that worked.")
                 elif action == "fill":
                     browse.fill(str(step["sel"]), str(step.get("value", "")))
                 elif action == "secret":
@@ -299,9 +327,17 @@ class Runner:
                         text = f"{text} ({note})"
                 else:
                     raise StepProblem(f"The step {action!r} is not known.")
+            except inside.LoginProblem as problem:
+                picture = self._safe_picture(browse)
+                studio.add_step(result_id, n, f"{text}: {problem}", "failed", self._save(run, result_id, n, picture))
+                return Outcome(False, f"This page is behind the login. {problem}", "login", self._evidence(browse), blocked=True)
             except StepProblem as problem:
                 picture = self._safe_picture(browse)
                 studio.add_step(result_id, n, f"{text}: {problem}", "failed", self._save(run, result_id, n, picture))
+                if isinstance(problem, NotShown) and case.source == "ai" and device != "desktop":
+                    # The model wrote the case from the desktop page. Many apps hide a part of it on a small screen on purpose.
+                    return Outcome(False, f"{text}: it is not shown on the {device}, so this case could not be tried there. "
+                                   "Look if the app hides it on purpose.", "step", self._evidence(browse), blocked=True)
                 return Outcome(False, f"{text}: {problem}", "step", self._evidence(browse))
             studio.add_step(result_id, n, text, "done", self._save(run, result_id, n, self._safe_picture(browse)))
         browse._pump(0.2)
@@ -324,6 +360,22 @@ class Runner:
             return Outcome(False, " ".join(actual for _check, actual in failures), failures[0][0], self._evidence(browse))
         studio.add_step(result_id, last + 1, f"Check: {case.expected}", "passed", picture)
         return Outcome(True, " ".join(notes) or "As expected.", evidence=self._evidence(browse))
+
+    def _log_in(self, browse: Browse, project: Project, step: dict[str, Any]) -> None:
+        """A real login. When it fails twice, no other case of this run tries: too many tries lock an account."""
+        if self._no_login:
+            raise inside.LoginProblem(self._no_login)
+        self._session = None
+        try:
+            self._session = inside.log_in(browse, step, project.login_secret)
+        except inside.LoginProblem:
+            browse.fresh()
+            try:
+                self._session = inside.log_in(browse, step, project.login_secret)
+            except inside.LoginProblem as problem:
+                self._no_login = str(problem)
+                raise
+        browse.mark()  # what the login page did is not a result of this case
 
     @staticmethod
     def _safe_picture(browse: Browse) -> bytes:

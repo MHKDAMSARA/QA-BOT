@@ -498,8 +498,9 @@ class StudioWeb:
                         placeholder="For example: a hotel website. Guests search for rooms by date and book one with their name and email."),
                      el("p", "Write it the way you would tell a new QA engineer. The local AI model reads it and adds test cases for these journeys.", class_="hint")),
                 part("3. Test account (optional)",
-                     el("p", "For apps with a login. The password is only typed into the login form. It never goes to the AI model and is never "
-                             "shown in a report.", class_="hint"),
+                     el("p", "For apps with a login. With the permission below, QA Bot logs in and tests the pages behind the login too. "
+                             "The password is only typed into the login form. It never goes to the AI model and is never shown in a report. "
+                             "Pictures of these pages are saved, so use an account with made-up data.", class_="hint"),
                      el("div",
                         el("div", el("label", "User name or email", for_="user"), el("input", type="text", name="user", id="user", value=v.get("user", ""), autocomplete="off")),
                         el("div", el("label", "Password", for_="secret"), el("input", type="password", name="secret", id="secret", autocomplete="new-password")),
@@ -910,7 +911,7 @@ class StudioWeb:
                            el("td", str(sum(len(f.get("fields") or []) for f in forms)), class_="num"),
                            el("td", str(len(snap.get("links") or [])), class_="num hide-sm"),
                            el("td", ", ".join(h for h in snap.get("headings") or [])[:120] or "-", class_="faint hide-sm")))
-        head = self._project_head(project, csrf, "App map", sub="The pages QA Bot found when it read the app (only by opening pages, never by sending forms).")
+        head = self._project_head(project, csrf, "App map", sub="The pages QA Bot found when it read the app (by opening pages; the only form it sends is the login of the test account).")
         body = el("section", el("div", el("table", el("thead", el("tr", el("th", "Page"), el("th", "Forms", class_="num"), el("th", "Fields", class_="num"),
                                                                      el("th", "Links", class_="num hide-sm"), el("th", "Headings", class_="hide-sm"))),
                                               el("tbody", *rows)), class_="scroll-x"), class_="panel") if rows \

@@ -9,13 +9,14 @@ from __future__ import annotations
 
 import re
 import urllib.parse
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from typing import Any
 
-from qa.studio.browse import Browse, StepProblem
+from qa.studio.browse import SKIP_WORDS, Browse, StepProblem
 
 MAX_PAGES = 8
-_SKIP_WORDS = re.compile(r"log-?out|sign-?out|logoff|delete|remove|destroy|unsubscribe|cancel-account|reset", re.I)
+# With an account a plain link can do more ("Approve", "Revoke").
+_SKIP_INSIDE = re.compile(r"\b(?:deactivate|disable|revoke|approve|reject|archive|restore|log ?out|sign ?out)\b", re.I)
 _FILES = re.compile(r"\.(pdf|zip|gz|tar|rar|7z|exe|msi|dmg|apk|jpg|jpeg|png|gif|webp|svg|mp4|mp3|avi|mov|docx?|xlsx?|pptx?|csv)$", re.I)
 
 
@@ -32,31 +33,43 @@ def normal(url: str) -> str:
     return urllib.parse.urlunsplit((parts.scheme, parts.netloc.lower(), path, parts.query, route))
 
 
-def worth_opening(url: str, text: str, start: str) -> bool:
+def worth_opening(url: str, text: str, start: str, *, inside: bool = False) -> bool:
     if not same_app(url, start):
         return False
     parts = urllib.parse.urlsplit(url)
     path = parts.path
-    if _FILES.search(path) or _SKIP_WORDS.search(path) or _SKIP_WORDS.search(parts.fragment) or _SKIP_WORDS.search(text or ""):
+    words = (path, parts.fragment, text or "")
+    if _FILES.search(path) or any(SKIP_WORDS.search(w) for w in words):
+        return False
+    if inside and (SKIP_WORDS.search(parts.query) or any(_SKIP_INSIDE.search(w) for w in (*words, parts.query))):
         return False
     return True
 
 
 def explore(browse: Browse, start_url: str, *, max_pages: int = MAX_PAGES,
-            say: Callable[[str], None] = lambda _text: None) -> list[dict[str, Any]]:
-    """The pages of the app, as snapshots (see qa.studio.browse.SNAPSHOT_JS)."""
+            say: Callable[[str], None] = lambda _text: None, first: Sequence[str] = (),
+            keep: Callable[[dict[str, Any]], bool] | None = None, inside: bool = False) -> list[dict[str, Any]]:
+    """The pages of the app, as snapshots (see qa.studio.browse.SNAPSHOT_JS).
+
+    ``first``: pages to open before the start page. ``keep``: says no to a page that is not wanted (its links are
+    still followed). ``inside``: with a login (see qa.studio.inside).
+    """
     browse.use_device("desktop")
-    queue = [normal(start_url)]
+    queue = [normal(url) for url in (*first, start_url)]
+    visits = 0
     seen: set[str] = set()
     pages: list[dict[str, Any]] = []
-    while queue and len(pages) < max_pages:
+    while queue and len(pages) < max_pages and visits < max_pages * 3:
         url = queue.pop(0)
         if url in seen:
             continue
         seen.add(url)
+        visits += 1
         browse.mark()
         try:
             browse.goto(url)
+            if inside:
+                browse.wait_until_quiet()  # these pages ask the server for their data first
             snap = browse.snapshot()
         except StepProblem as problem:
             say(f"Could not read {url}: {problem}")
@@ -72,13 +85,16 @@ def explore(browse: Browse, start_url: str, *, max_pages: int = MAX_PAGES,
             continue
         snap["script_errors"] = traffic.script_errors[:10]
         snap["failed"] = traffic.failed[:10]
-        pages.append(snap)
+        wanted = keep is None or keep(snap)
+        if wanted:
+            pages.append(snap)
         forms = snap.get("forms") or []
         fields = sum(len(form.get("fields") or []) for form in forms) + len(snap.get("loose") or [])
-        say(f"Read “{snap.get('title') or landed}”: {len(forms)} form{'s' if len(forms) != 1 else ''}, "
-            f"{fields} field{'s' if fields != 1 else ''}, {len(snap.get('links') or [])} links")
+        if wanted:
+            say(f"Read “{snap.get('title') or landed}”{f' ({landed})' if inside else ''}: {len(forms)} form{'s' if len(forms) != 1 else ''}, "
+                f"{fields} field{'s' if fields != 1 else ''}, {len(snap.get('links') or [])} links")
         for link in snap.get("links") or []:
             href = normal(str(link.get("href", "")))
-            if href not in seen and href not in queue and worth_opening(href, str(link.get("text", "")), start_url):
+            if href not in seen and href not in queue and worth_opening(href, str(link.get("text", "")), start_url, inside=inside):
                 queue.append(href)
     return pages

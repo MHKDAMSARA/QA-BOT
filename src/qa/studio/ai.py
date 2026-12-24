@@ -61,6 +61,8 @@ def elements(page: dict[str, Any]) -> list[dict[str, Any]]:
     found: list[dict[str, Any]] = []
     for form in page.get("forms") or []:
         name = plan.form_name(form, page)
+        if plan.risky_form(form, page):
+            continue
         login, reset = name == "Login", plan.asks_for_a_reset(form, page)
         for f in form.get("fields") or []:
             found.append({"kind": "field", "form": name, "method": form.get("method"), **f, "login": login, "reset": reset})
@@ -72,6 +74,8 @@ def elements(page: dict[str, Any]) -> list[dict[str, Any]]:
     for f in loose:
         found.append({"kind": "field", "form": "", "method": "", **f, "login": login})
     for b in page.get("buttons") or []:
+        if plan.risky(page, str(b.get("text") or "")):
+            continue
         found.append({"kind": "button", "form": "", "method": "", "sel": b["sel"], "label": b.get("text") or "button"})
     return found[:40]
 
@@ -114,7 +118,8 @@ def prompt(project: Project, page: dict[str, Any], items: list[dict[str, Any]], 
 
 def to_draft(case: AiCase, page: dict[str, Any], items: list[dict[str, Any]], feature: str) -> plan.Draft | None:
     """The case as a draft with selectors, or None when it uses something that is not there."""
-    steps: list[dict[str, Any]] = [{"do": "open", "url": page["url"]}]
+    steps: list[dict[str, Any]] = plan.opening(page)
+    before = len(steps)
     too_long: dict[str, Any] | None = None
     cut = 0
     data: list[str] = []
@@ -153,6 +158,7 @@ def to_draft(case: AiCase, page: dict[str, Any], items: list[dict[str, Any]], fe
     if too_long is not None:
         steps, sends = steps[:cut], False
     clicks = any(s["do"] == "click" for s in steps)
+    pressed = {str(s.get("what") or "").strip().lower() for s in steps if s["do"] == "click"}
     seen_text = str(page.get("summary") or "").lower()
     checks: list[dict[str, Any]] = []
     if too_long is not None:
@@ -163,6 +169,8 @@ def to_draft(case: AiCase, page: dict[str, Any], items: list[dict[str, Any]], fe
             if not clicks:
                 return None
             wanted = {"check": check.check}
+        elif check.check == "text_visible" and check.text.strip().lower() in pressed:
+            continue  # a button may well go away when it is pressed ("Mark all as read")
         elif check.check == "text_visible" and clicks and check.text.strip().lower() not in seen_text:
             # A guessed message: the result is decided by the fixed meaning, not by the words.
             wanted = {"check": "rejected" if case.kind in ("negative", "boundary") else "accepted"}
@@ -172,7 +180,7 @@ def to_draft(case: AiCase, page: dict[str, Any], items: list[dict[str, Any]], fe
             continue
         if wanted not in checks:
             checks.append(wanted)
-    if not checks or len(steps) < 2:
+    if not checks or len(steps) <= before:
         return None
     title = re.sub(r"\s+", " ", case.title).strip()
     return plan.Draft(feature, title, case.kind, case.priority, str(page["url"]), steps, checks, case.expected.strip(),
@@ -208,12 +216,13 @@ def make_planner(client: LlmClient):  # noqa: ANN201 - a Planner (see qa.studio.
     def ai_plan(studio: Studio, project: Project, pages: list[dict[str, Any]]) -> int:
         added = 0
         kept: set[int] = set()
-        useful = [p for p in pages if elements(p)][:MAX_PAGES]
+        useful = [p for p in pages if elements(p)]
+        useful = [p for p in useful if not p.get("login")][:MAX_PAGES] + [p for p in useful if p.get("login")][:MAX_PAGES]
         for page in useful:
             items = elements(page)
             existing = [c.title for c in studio.cases(project.id) if c.page_url == page["url"] and c.source != "ai"]
             known = [c.title for c in studio.cases(project.id) if c.source != "ai" or c.id in kept]
-            studio.say(project.id, "plan", f"The AI model reads “{page.get('title') or page['url']}” ({len(items)} fields and buttons)…")
+            studio.say(project.id, "plan", f"The AI model reads “{page.get('name') or page.get('title') or page['url']}” ({len(items)} fields and buttons)…")
             try:
                 answer, _raw = client.ask_json("studio-plan", PROMPT_VERSION, SYSTEM, prompt(project, page, items, existing), AiPlan,
                                                max_output_tokens=MAX_OUTPUT_TOKENS)

@@ -41,7 +41,38 @@ class Draft:
     extra: dict[str, Any] = field(default_factory=dict)
 
 
+def opening(page: dict[str, Any]) -> list[dict[str, Any]]:
+    """The steps that bring a user to the page: with the login for a page behind it (see qa.studio.inside)."""
+    login = page.get("login")
+    return ([login] if login else []) + [{"do": "open", "url": str(page["url"])}]
+
+
+# With the test account, these would log it out, change or delete it, or spend money.
+_RISKY = re.compile(r"\b(?:delete|remove|destroy|erase|wipe|clear|deactivate|disable|close account|log ?-?out|sign ?-?out|logoff|reset|revoke|"
+                    r"unsubscribe|leave|block|ban|suspend|transfer|pay|purchase|buy|checkout|restart|shut ?down|restore|import|publish)\b", re.I)
+_ACCOUNT = re.compile(r"\b(?:profile|account|settings?|preferences|security|password)\b", re.I)
+
+
+def risky(page: dict[str, Any], text: str) -> bool:
+    """A button that QA Bot does not press while the test account is logged in."""
+    return bool(page.get("login")) and bool(_RISKY.search(re.sub(r"[-_/]+", " ", text)) or _is_account_page(page))
+
+
+def _is_account_page(page: dict[str, Any]) -> bool:
+    parts = urllib.parse.urlsplit(str(page.get("url", "")))
+    return bool(_ACCOUNT.search(re.sub(r"[-_/]+", " ", f"{parts.path} {parts.fragment} {page.get('title') or ''}")))
+
+
+def risky_form(form: dict[str, Any], page: dict[str, Any]) -> bool:
+    if not page.get("login"):
+        return False
+    action = urllib.parse.urlsplit(str(form.get("action") or "")).path
+    return any(is_password(f) for f in form.get("fields") or []) or risky(page, f"{(form.get('submit') or {}).get('text') or ''} {action}")
+
+
 def page_name(page: dict[str, Any]) -> str:
+    if page.get("name"):
+        return str(page["name"])
     title = re.split(r"\s+[|–—·:-]\s+", str(page.get("title") or "").strip())[0].strip()
     if title:
         return title[:40]
@@ -204,7 +235,7 @@ def _short(value: str) -> str:
 
 def page_cases(page: dict[str, Any], *, first: bool) -> list[Draft]:
     url, name = str(page["url"]), page_name(page)
-    open_step = [{"do": "open", "url": url}]
+    open_step = opening(page)
     found = [
         Draft(name, f"Open {name}", "positive", "high" if first else "medium", url, open_step,
               [{"check": "opens"}, {"check": "no_script_errors"}, {"check": "no_broken_files"}],
@@ -242,8 +273,10 @@ def form_cases(form: dict[str, Any], page: dict[str, Any], login: tuple[str, str
     sends = form.get("method") != "get"
     found: list[Draft] = []
     click = [{"do": "click", "sel": submit["sel"], "what": submit.get("text") or "Send"}] if submit else []
-    open_step = [{"do": "open", "url": url}]
-    if name == "Login":
+    open_step = opening(page)
+    if risky_form(form, page):
+        pass  # not sent: it could lock out or delete the test account
+    elif name == "Login":
         if login and login[0]:
             steps, data = fill_steps(fields, login=login)
             found.append(Draft(feature, "Log in with the test account", "positive", "high", url, open_step + steps + click,
