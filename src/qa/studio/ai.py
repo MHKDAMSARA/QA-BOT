@@ -4,7 +4,8 @@ The model gets the description of the app and, for one page, a numbered list of
 its fields and buttons. It answers in a fixed JSON form: steps that name an element
 by its number, and checks from a short list with fixed meanings. Code checks every
 answer: an unknown element, action or check drops the case. The model never sees
-the test password, and its cases run with the same rules as every other case.
+the test password, and its cases run with the same rules as every other case. So it
+cannot write a login that works: only the fixed rules write that case, with the test account.
 """
 
 from __future__ import annotations
@@ -14,14 +15,15 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
-from qa.llm import LlmClient
+from qa.llm import LlmClient, LlmError
 from qa.studio import plan
 from qa.studio.db import Project, Studio
 from qa.studio.worker import save_draft
 
-PROMPT_VERSION = "studio.plan/2"
+PROMPT_VERSION = "studio.plan/3"
 LONG = re.compile(r"^LONG:(\d{1,4})$")
 MAX_PAGES = 3
+MAX_OUTPUT_TOKENS = 1000  # three cases need about 400; a small model sometimes writes more steps than it needs
 SYSTEM = (
     "You are a senior QA engineer. You write test cases for one page of a web app. "
     "Use only the numbered elements of the page. Write cases for the journeys in the description: "
@@ -59,13 +61,16 @@ def elements(page: dict[str, Any]) -> list[dict[str, Any]]:
     found: list[dict[str, Any]] = []
     for form in page.get("forms") or []:
         name = plan.form_name(form, page)
+        login = name == "Login"
         for f in form.get("fields") or []:
-            found.append({"kind": "field", "form": name, "method": form.get("method"), **f})
+            found.append({"kind": "field", "form": name, "method": form.get("method"), **f, "login": login})
         if form.get("submit"):
             found.append({"kind": "submit", "form": name, "method": form.get("method"), "sel": form["submit"]["sel"],
-                          "label": form["submit"].get("text") or "Send"})
-    for f in page.get("loose") or []:
-        found.append({"kind": "field", "form": "", "method": "", **f})
+                          "label": form["submit"].get("text") or "Send", "login": login})
+    loose = page.get("loose") or []
+    login = plan.form_name({"fields": loose}, page) == "Login"  # a login without a form element, as in many script apps
+    for f in loose:
+        found.append({"kind": "field", "form": "", "method": "", **f, "login": login})
     for b in page.get("buttons") or []:
         found.append({"kind": "button", "form": "", "method": "", "sel": b["sel"], "label": b.get("text") or "button"})
     return found[:40]
@@ -96,11 +101,14 @@ def prompt(project: Project, page: dict[str, Any], items: list[dict[str, Any]], 
         *[describe_element(n, e) for n, e in enumerate(items, start=1)],
         "Cases that exist already (do not repeat them):",
         *[f"- {title}" for title in existing[:25]],
-        "Write up to 3 new test cases for this page. Each step uses one element number.",
+        "Write up to 3 new test cases for this page. The title says what is tested. Each step uses one element number:",
+        "fill a field, then click the button once, as the last step. Never fill a button.",
         "Checks: accepted (the form takes the data) or rejected (the form refuses the data). The tool finds the error",
         "messages itself, so do not guess the words of a message. Use text_visible only for a text that is on the page now.",
         "For a long text, write the value LONG:300 (a text of 300 characters).",
     ]
+    if any(e.get("login") for e in items):
+        lines.append("You do not know a user name or password that works. For the login, write only cases that must be rejected.")
     return "\n".join(lines)
 
 
@@ -116,11 +124,13 @@ def to_draft(case: AiCase, page: dict[str, Any], items: list[dict[str, Any]], fe
             return None
         e = items[step.element - 1]
         label = plan.field_label(e) if e["kind"] == "field" else str(e.get("label") or "the button")
-        if step.do == "click":
+        if step.do == "click" or (step.do == "fill" and e["kind"] != "field"):  # a small model "fills" a button to press it
             if e["kind"] == "field" and e.get("type") not in ("checkbox", "radio"):
-                return None
+                continue  # a click into a text field changes nothing
             steps.append({"do": "click", "sel": e["sel"], "what": label})
             sends = sends or e["kind"] != "submit" or e.get("method") != "get"
+            if e["kind"] == "submit":
+                break  # the form is sent: a step after it would work on another page
         elif step.do == "fill":
             if e["kind"] != "field" or e.get("tag") == "select" or e.get("type") in ("checkbox", "radio"):
                 return None
@@ -169,6 +179,14 @@ def to_draft(case: AiCase, page: dict[str, Any], items: list[dict[str, Any]], fe
                       "; ".join(data), changes_data=sends, source="ai")
 
 
+def guesses_a_login(case: AiCase, draft: plan.Draft, items: list[dict[str, Any]]) -> bool:
+    """The case sends a login and does not expect a refusal. The model knows no account, so it made one up:
+    the app rightly refuses it, and that would be reported as a bug."""
+    sends = any(step["do"] == "click" for step in draft.steps)
+    on_login = any(items[step.element - 1].get("login") for step in case.steps)
+    return sends and on_login and (case.kind == "positive" or {"check": "rejected"} not in draft.checks)
+
+
 def similar(a: str, b: str) -> bool:
     """Two titles that say nearly the same (the model repeats a case in other words)."""
     stop = {"a", "an", "the", "is", "with", "and", "of", "in", "on", "to", "form"}
@@ -189,8 +207,13 @@ def make_planner(client: LlmClient):  # noqa: ANN201 - a Planner (see qa.studio.
             existing = [c.title for c in studio.cases(project.id) if c.page_url == page["url"] and c.source != "ai"]
             known = [c.title for c in studio.cases(project.id) if c.source != "ai" or c.id in kept]
             studio.say(project.id, "plan", f"The AI model reads “{page.get('title') or page['url']}” ({len(items)} fields and buttons)…")
-            answer, _raw = client.ask_json("studio-plan", PROMPT_VERSION, SYSTEM, prompt(project, page, items, existing), AiPlan,
-                                           max_output_tokens=700)
+            try:
+                answer, _raw = client.ask_json("studio-plan", PROMPT_VERSION, SYSTEM, prompt(project, page, items, existing), AiPlan,
+                                               max_output_tokens=MAX_OUTPUT_TOKENS)
+            except LlmError as err:  # one page without an answer does not stop the others, and keeps the cases it had
+                studio.say(project.id, "fail", f"The model wrote no cases for “{page.get('title') or page['url']}”: {err}")
+                kept |= {c.id for c in studio.cases(project.id) if c.source == "ai" and c.page_url == page["url"]}
+                continue
             feature = plan.page_name(page)
             for case in answer.cases:
                 draft = to_draft(case, page, items, feature)
@@ -199,6 +222,9 @@ def make_planner(client: LlmClient):  # noqa: ANN201 - a Planner (see qa.studio.
                     continue
                 if draft is None:
                     studio.say(project.id, "plan", f"A case of the model was dropped: it used something that is not on the page ({case.title[:60]}).")
+                    continue
+                if guesses_a_login(case, draft, items):
+                    studio.say(project.id, "plan", f"A case of the model was dropped: it logs in with an account that the model made up ({draft.title[:60]}).")
                     continue
                 case, _new = save_draft(studio, project.id, draft)
                 kept.add(case.id)

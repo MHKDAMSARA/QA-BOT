@@ -321,6 +321,75 @@ def test_the_model_chooses_the_inputs_and_code_decides_the_result() -> None:
     assert not ai.similar("Log in with an empty password", "Log in with a wrong password is refused")
 
 
+def test_the_model_cannot_write_a_login_that_works(tmp_path: Path) -> None:
+    def case(title: str, kind: str, check: str, value: str = "secret") -> ai.AiCase:
+        return ai.AiCase(title=title, kind=kind, priority="high", expected="E",  # type: ignore[arg-type]
+                         steps=[ai.AiStep(do="fill", element=1, value="ann"), ai.AiStep(do="fill", element=2, value=value),
+                                ai.AiStep(do="click", element=3)],
+                         checks=[ai.AiCheck(check=check, text="Welcome")])  # type: ignore[arg-type]
+
+    class Model:
+        def __init__(self, *cases: ai.AiCase) -> None:
+            self.cases = list(cases)
+
+        def ask_json(self, *_args: object, **_more: object) -> tuple[ai.AiPlan, str]:
+            return ai.AiPlan(cases=self.cases), ""
+
+    form = LOGIN_PAGE["forms"][0]  # type: ignore[index]
+    no_form = {**LOGIN_PAGE, "forms": [], "loose": form["fields"], "buttons": [form["submit"]]}
+    model = Model(case("Correct account works", "positive", "accepted"), case("Welcome is shown", "positive", "text_visible"),
+                  case("Goes to the account page", "negative", "url_contains"))
+    refused = Model(case("Unknown user cannot enter", "negative", "rejected"))
+    for n, page in enumerate((LOGIN_PAGE, no_form)):
+        studio = Studio(tmp_path / f"{n}.sqlite")
+        project = studio.add_project(name="Shop", url="http://127.0.0.1:9/", description="", devices=["desktop"], may_change=True)
+        assert ai.make_planner(model)(studio, project, [page]) == 0 and studio.cases(project.id) == []  # type: ignore[arg-type]
+        assert sum("made up" in e.text for e in studio.events(project_id=project.id)) == 3
+        assert ai.make_planner(refused)(studio, project, [page]) == 1  # type: ignore[arg-type]
+        assert "must be rejected" in ai.prompt(project, page, ai.elements(page), [])
+    assert "must be rejected" not in ai.prompt(_project_stub(), CONTACT_PAGE, ai.elements(CONTACT_PAGE), [])
+    # A sign-up takes a new account, so a case that is accepted is right there.
+    sign_up = {**LOGIN_PAGE, "headings": ["Create an account"]}
+    assert not any(e["login"] for e in ai.elements(sign_up))
+
+
+def test_small_slips_of_the_model_are_put_right() -> None:
+    items = ai.elements(CONTACT_PAGE)
+    slip = ai.AiCase(title="Name and email empty", kind="negative", priority="high", expected="Refused",
+                     steps=[ai.AiStep(do="fill", element=1, value=""), ai.AiStep(do="click", element=2), ai.AiStep(do="fill", element=4, value="Send"),
+                            ai.AiStep(do="click", element=4), ai.AiStep(do="fill", element=1, value="after")],
+                     checks=[ai.AiCheck(check="rejected")])
+    draft = ai.to_draft(slip, CONTACT_PAGE, items, "Contact")
+    # The "filled" button is pressed once, the click into a field is left out, and nothing happens after sending.
+    assert draft is not None and [s["do"] for s in draft.steps] == ["open", "fill", "click"] and draft.changes_data
+
+
+def test_one_page_without_an_answer_does_not_stop_the_others(tmp_path: Path) -> None:
+    from qa.llm import LlmError
+
+    class Model:
+        fails = ""
+
+        def ask_json(self, _purpose: str, _version: str, _system: str, user: str, *_args: object, **_more: object) -> tuple[ai.AiPlan, str]:
+            if self.fails and self.fails in user:
+                raise LlmError("The answer was cut.")
+            button = 4 if "/contact" in user else 3
+            return ai.AiPlan(cases=[ai.AiCase(title="Name of spaces" if button == 4 else "Unknown user", kind="negative", priority="low", expected="Refused",
+                                              steps=[ai.AiStep(do="fill", element=1, value="  "), ai.AiStep(do="click", element=button)],
+                                              checks=[ai.AiCheck(check="rejected")])]), ""
+
+    studio, model = _studio(tmp_path), Model()
+    project = studio.add_project(name="Shop", url="http://127.0.0.1:9/", description="", devices=["desktop"], may_change=True)
+    planner = ai.make_planner(model)  # type: ignore[arg-type]
+    model.fails = "/contact"
+    assert planner(studio, project, [CONTACT_PAGE, LOGIN_PAGE]) == 1
+    model.fails = ""
+    assert planner(studio, project, [CONTACT_PAGE, LOGIN_PAGE]) == 2
+    model.fails = "/contact"  # the contact case of the last time stays
+    planner(studio, project, [CONTACT_PAGE, LOGIN_PAGE])
+    assert len(studio.cases(project.id)) == 2
+
+
 def test_reading_the_app_again_keeps_ids_history_and_your_choices(tmp_path: Path) -> None:
     studio = _studio(tmp_path)
     project = studio.add_project(name="Shop", url="http://x/", description="", devices=["desktop"], may_change=True)

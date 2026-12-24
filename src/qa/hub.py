@@ -202,7 +202,7 @@ class Hub:
             left.unlink(missing_ok=True)
         planner = None
         if model:
-            config = LlmConfig(enabled=True, model=model, context_tokens=4096, prompt_tokens=1500, max_output_tokens=700, timeout_s=900)
+            config = LlmConfig(enabled=True, model=model, context_tokens=4096, prompt_tokens=1500, max_output_tokens=studio_ai.MAX_OUTPUT_TOKENS, timeout_s=900)
             planner = studio_ai.make_planner(LlmClient(config, paths.llm_log))
         self.studio_worker = Worker(self.studio, folder, ai_planner=planner, lab=self.lab)
         self.studio_web = StudioWeb(self.studio, self.studio_worker, folder, model=model, lab=self.lab, uploads=self.uploads,
