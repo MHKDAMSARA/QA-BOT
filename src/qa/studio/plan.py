@@ -59,11 +59,20 @@ def field_label(f: dict[str, Any]) -> str:
 
 
 def is_email(f: dict[str, Any]) -> bool:
-    return f.get("type") == "email" or bool(re.search(r"e-?mail", _words(f)))
+    """Takes only an email address ("User name or email" takes other words too)."""
+    if f.get("type") == "email":
+        return True
+    return bool(re.search(r"e-?mail", _words(f))) and not re.search(r"user|login|phone|mobile", _words(f))
 
 
 def is_password(f: dict[str, Any]) -> bool:
     return f.get("type") == "password"
+
+
+def asks_for_a_reset(form: dict[str, Any], page: dict[str, Any]) -> bool:
+    """A "forgot your password" form. A safe one answers every name the same way, so nobody can find out who has an account."""
+    words = f"{(form.get('submit') or {}).get('text') or ''} {' '.join(page.get('headings') or [])}"
+    return not any(is_password(f) for f in form.get("fields") or []) and bool(re.search(r"forgot|forgotten|reset|recover", words, re.I))
 
 
 def form_name(form: dict[str, Any], page: dict[str, Any]) -> str:
@@ -264,7 +273,7 @@ def form_cases(form: dict[str, Any], page: dict[str, Any], login: tuple[str, str
                                [{"check": "rejected"}], "An empty form is not sent; the form says what is missing.",
                                "every field empty", changes_data=True))
         email = next((f for f in fields if is_email(f)), None)
-        if email:
+        if email and not asks_for_a_reset(form, page):
             steps, data = fill_steps(fields, replace={str(email["sel"]): "not-an-email"})
             found.append(Draft(feature, f"{name} with a wrong email is refused", "negative", "high", url, open_step + steps + click,
                                [{"check": "rejected"}], "The form is not sent, and it says that the email is wrong.",

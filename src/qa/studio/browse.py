@@ -26,6 +26,8 @@ SIZES = {"desktop": (1366, 900), "tablet": (820, 1180), "phone": (390, 844)}
 LOAD_TIMEOUT_S = 20.0
 SETTLE_S = 0.6
 AFTER_ACTION_S = 0.5
+QUIET_S = 1.0  # a page that shows nothing new for so long has answered
+QUIET_LIMIT_S = 6.0
 PICTURE_QUALITY = 70
 
 Resolver = Callable[..., list[Any]]
@@ -151,7 +153,9 @@ SNAPSHOT_JS = r"""
   const forms = [...document.forms].filter(vis).map(fm => {
     const b = [...fm.querySelectorAll('button, input[type=submit], input[type=image]')]
       .find(x => vis(x) && ((x.type || 'submit').toLowerCase() === 'submit' || x.type === 'image'));
-    return { sel: path(fm), action: fm.action, method: (fm.getAttribute('method') || 'get').toLowerCase(),
+    // Without a method and an action a script sends it, and nobody can say how: never call that a harmless "get".
+    const how = fm.getAttribute('method') || (fm.getAttribute('action') ? 'get' : 'script');
+    return { sel: path(fm), action: fm.action, method: how.toLowerCase(),
       novalidate: fm.noValidate, fields: fieldsOf(fm), submit: b ? { sel: path(b), text: text(b) } : null };
   }).filter(fm => fm.fields.length);
   const loose = fieldsOf(document).filter(f => { const el = document.querySelector(f.sel); return el && !el.form; });
@@ -350,6 +354,14 @@ class Browse:
         answer = self.cdp.call("Page.navigate", {"url": url})
         if answer.get("errorText"):
             raise StepProblem(f"The page {url} could not be opened ({answer['errorText']}).")
+        if not answer.get("loaderId"):
+            # Only the part after "#" is new (or nothing): the browser stays in the same document and never says
+            # "loaded". By way of an empty page it is a new visit, without what the last case left in it.
+            # (A reload is no way out: it can bring back the address from before.)
+            self.cdp.call("Page.navigate", {"url": "about:blank"})
+            self.cdp.wait_for("Page.loadEventFired", LOAD_TIMEOUT_S)
+            self.cdp.events.clear()
+            self.cdp.call("Page.navigate", {"url": url})
         if not self.cdp.wait_for("Page.loadEventFired", LOAD_TIMEOUT_S):
             raise StepProblem(f"The page {url} did not finish loading in {int(LOAD_TIMEOUT_S)} seconds.")
         self._pump(SETTLE_S)
@@ -362,7 +374,22 @@ class Browse:
         if loading and not any(e.get("method") == "Page.loadEventFired" for e in self.cdp.events):
             self.cdp.wait_for("Page.loadEventFired", LOAD_TIMEOUT_S)
             self.cdp.collect(SETTLE_S)
+        elif not loading:
+            self._wait_until_quiet()
         self.cdp.events.clear()
+
+    def _wait_until_quiet(self) -> None:
+        """A script app answers on the same page, often after a second ("Checking…", then the message)."""
+        end = time.monotonic() + QUIET_LIMIT_S
+        shown, since = None, time.monotonic()
+        while time.monotonic() < end and time.monotonic() - since < QUIET_S:
+            try:
+                now = self.evaluate("location.href + ' ' + (document.body ? document.body.innerText : '')")
+            except (StepProblem, devtools.BrowserError):
+                now = None  # the page is changing at this moment
+            if now is None or now != shown:
+                shown, since = now, time.monotonic()
+            self.cdp.collect(0.2)
 
     def evaluate(self, expression: str) -> Any:
         result = self.cdp.call("Runtime.evaluate", {"expression": expression, "returnByValue": True, "awaitPromise": True})
@@ -396,7 +423,9 @@ class Browse:
             " const top = document.elementFromPoint(x, y);"
             " const free = !top || top === el || el.contains(top) || top.contains(el) || (el.labels && [...el.labels].some(l => l.contains(top)));"
             " const name = (t) => t.tagName.toLowerCase() + (t.id ? '#' + t.id : '') + (t.className && typeof t.className === 'string' ? '.' + t.className.trim().split(/\\s+/).slice(0, 2).join('.') : '');"
-            " return JSON.stringify({x, y, w: r.width, h: r.height, covered: free ? '' : name(top), disabled: !!el.disabled}); })()"
+            " const css = getComputedStyle(el); const sends = el.form && (el.type === 'submit' || el.type === 'image');"
+            " const hidden = !!sends && (css.opacity === '0' || css.pointerEvents === 'none') && el.getAttribute('aria-hidden') === 'true';"
+            " return JSON.stringify({x, y, w: r.width, h: r.height, covered: free ? '' : name(top), disabled: !!el.disabled, hidden}); })()"
         )
         box = json.loads(found) if isinstance(found, str) else {"missing": True}
         if box.get("missing"):
@@ -405,8 +434,11 @@ class Browse:
             raise StepProblem("The element is on the page, but it cannot be seen.")
         return box
 
-    def click(self, selector: str) -> None:
+    def click(self, selector: str) -> str:
+        """Click like a mouse. Returns a note when a user cannot do it that way."""
         box = self._find(selector)
+        if box.get("hidden"):
+            return self._press_enter(selector)
         if box.get("covered"):
             raise StepProblem(f"Something covers it, so it cannot be clicked ({box['covered']}).")
         x, y = float(box["x"]), float(box["y"])
@@ -415,6 +447,23 @@ class Browse:
         self.cdp.call("Input.dispatchMouseEvent", {"type": "mousePressed", "x": x, "y": y, "button": "left", "clickCount": 1})
         self.cdp.call("Input.dispatchMouseEvent", {"type": "mouseReleased", "x": x, "y": y, "button": "left", "clickCount": 1})
         self.settle()
+        return ""
+
+    def _press_enter(self, selector: str) -> str:
+        """The app hides the send button on purpose (from the eye and from screen readers): its users press Enter."""
+        ready = self.evaluate(
+            "(() => { const el = document.querySelector(" + json.dumps(selector) + ");"
+            " const f = [...el.form.elements].filter(e => e.tagName === 'INPUT' && e.offsetParent !== null"
+            " && !['hidden', 'submit', 'button', 'checkbox', 'radio', 'file', 'image', 'reset'].includes(e.type)).pop();"
+            " if (!f) return false; f.focus(); return true; })()"
+        )
+        if not ready:
+            raise StepProblem("The send button is hidden, and the form has no field to press Enter in.")
+        key = {"key": "Enter", "code": "Enter", "windowsVirtualKeyCode": 13, "nativeVirtualKeyCode": 13}
+        self.cdp.call("Input.dispatchKeyEvent", {"type": "keyDown", "text": "\r", **key})
+        self.cdp.call("Input.dispatchKeyEvent", {"type": "keyUp", **key})
+        self.settle()
+        return "with the Enter key: the button is hidden"
 
     def fill(self, selector: str, value: str) -> None:
         box = self._find(selector)

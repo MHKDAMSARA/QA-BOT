@@ -294,7 +294,9 @@ class Runner:
                         browse._pump()
                         sent_before = len(browse.traffic.sent)
                         docs_before = len(browse.traffic.documents)
-                    browse.click(str(step["sel"]))
+                    note = browse.click(str(step["sel"]))
+                    if note:
+                        text = f"{text} ({note})"
                 else:
                     raise StepProblem(f"The step {action!r} is not known.")
             except StepProblem as problem:

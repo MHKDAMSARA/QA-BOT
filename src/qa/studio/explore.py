@@ -27,14 +27,17 @@ def same_app(url: str, start: str) -> bool:
 def normal(url: str) -> str:
     parts = urllib.parse.urlsplit(url)
     path = parts.path or "/"
-    return urllib.parse.urlunsplit((parts.scheme, parts.netloc.lower(), path, parts.query, ""))
+    # "#/orders" is a page of its own in many script apps; "#top" is only a place on the page.
+    route = parts.fragment if parts.fragment.startswith(("/", "!/")) and parts.fragment != "/" else ""
+    return urllib.parse.urlunsplit((parts.scheme, parts.netloc.lower(), path, parts.query, route))
 
 
 def worth_opening(url: str, text: str, start: str) -> bool:
     if not same_app(url, start):
         return False
-    path = urllib.parse.urlsplit(url).path
-    if _FILES.search(path) or _SKIP_WORDS.search(path) or _SKIP_WORDS.search(text or ""):
+    parts = urllib.parse.urlsplit(url)
+    path = parts.path
+    if _FILES.search(path) or _SKIP_WORDS.search(path) or _SKIP_WORDS.search(parts.fragment) or _SKIP_WORDS.search(text or ""):
         return False
     return True
 

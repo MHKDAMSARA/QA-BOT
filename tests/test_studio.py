@@ -5,7 +5,10 @@ from __future__ import annotations
 import io
 import json
 import socket
+import threading
+import time
 import zipfile
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
@@ -14,7 +17,7 @@ from qa.browsercheck import find_browser
 from qa.studio import ai, plan, xlsx
 from qa.studio.browse import Browse, Guard
 from qa.studio.db import Studio, StudioError
-from qa.studio.explore import explore, worth_opening
+from qa.studio.explore import explore, normal, worth_opening
 from qa.lab.android import Adb
 from qa.studio.android import AndroidLab
 from qa.studio.live import LiveScreen
@@ -107,6 +110,25 @@ def test_a_login_gets_a_wrong_password_case_and_the_password_is_never_written() 
     assert drafts[1].checks == [{"check": "rejected"}, {"check": "not_logged_in"}]
 
 
+def test_a_reset_form_may_answer_every_name_the_same_way() -> None:
+    page = {"url": "http://x/#/forgot", "title": "App", "headings": ["Forgot your password?"], "links": [],
+            "forms": [{"sel": "form", "method": "script", "action": "", "submit": {"sel": "#go", "text": "Send reset link"},
+                       "fields": [{"sel": "#who", "tag": "input", "type": "text", "name": "", "label": "Username or email", "required": True}]}]}
+    drafts = plan.form_cases(page["forms"][0], page, None)  # type: ignore[index]
+    assert [d.title for d in drafts] == ["Send reset link with valid data", "Send reset link with Username or email empty is refused"]
+    assert all(d.changes_data for d in drafts)  # a form that a script sends is not "read only"
+    items = ai.elements(page)
+
+    def case(value: str) -> ai.AiCase:
+        return ai.AiCase(title="T", kind="negative", priority="low", expected="E", checks=[ai.AiCheck(check="rejected")],
+                         steps=[ai.AiStep(do="fill", element=1, value=value), ai.AiStep(do="click", element=2)])
+
+    for value, dropped in (("nobody", True), ("", False)):
+        draft = ai.to_draft(case(value), page, items, "F")
+        assert draft is not None and ai.wants_a_reset_refused(case(value), draft, items) is dropped
+    assert plan.is_email({"label": "Email address"}) and not plan.is_email({"label": "Username or email"})
+
+
 def test_page_cases_and_names() -> None:
     page = {**CONTACT_PAGE, "links": [{"href": "http://127.0.0.1:9/", "text": "Home"}], "noAlt": []}
     titles = [d.title for d in plan.page_cases(page, first=True)]
@@ -139,6 +161,73 @@ def test_exploring_skips_what_looks_like_a_change() -> None:
     assert worth_opening("http://x/shop", "Shop", start)
     for url, text in (("http://x/logout", ""), ("http://x/a", "Delete account"), ("http://x/menu.pdf", ""), ("http://y/", "")):
         assert not worth_opening(url, text, start)
+
+
+def test_a_route_after_the_hash_is_a_page_and_opens_again(tmp_path: Path) -> None:
+    assert normal("http://X/a#top") == "http://x/a" and normal("http://x/#/") == "http://x/"
+    assert normal("http://x/#/orders") == "http://x/#/orders"
+    assert not worth_opening("http://x/#/logout", "", "http://x/")
+    if find_browser() is None:
+        pytest.skip("no browser")
+
+    class App(BaseHTTPRequestHandler):
+        def log_message(self, *_args: object) -> None: ...
+
+        def do_GET(self) -> None:  # noqa: N802
+            body = (b"<!doctype html><title>App</title><a href='#/one'>One</a> <a href='#/two'>Two</a><p id=p></p>"
+                    b"<script>const show = () => p.textContent = 'Page ' + location.hash; onhashchange = show; show()</script>")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), App)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        start = f"http://127.0.0.1:{server.server_address[1]}/"
+        with Browse(start) as browse:
+            assert [p["url"] for p in explore(browse, start)] == [start, start + "#/one", start + "#/two"]
+            began = time.monotonic()
+            browse.goto(start + "#/two")  # the same address again: it was a wait of 20 seconds and a failure
+            browse.goto(start + "#/one")
+            assert time.monotonic() - began < 15 and "Page #/one" in browse.state()["text"]
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_a_hidden_send_button_is_enter_and_a_slow_answer_is_awaited() -> None:
+    if find_browser() is None:
+        pytest.skip("no browser")
+    html = (b"<!doctype html><title>App</title><form onsubmit='event.preventDefault(); m.textContent=&quot;Checking&quot;;"
+            b" setTimeout(() => m.textContent=&quot;Wrong password&quot;, 900)'><input id=u value=a><button id=go BTN>Go</button></form><p id=m></p>")
+
+    class App(BaseHTTPRequestHandler):
+        def log_message(self, *_args: object) -> None: ...
+
+        def do_GET(self) -> None:  # noqa: N802
+            hidden = b"aria-hidden=true style='opacity:0;pointer-events:none'" if self.path == "/hidden" else b""
+            body = html.replace(b"BTN", hidden)
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), App)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        start = f"http://127.0.0.1:{server.server_address[1]}/"
+        with Browse(start) as browse:
+            for path, note in (("hidden", "Enter"), ("shown", "")):
+                browse.goto(start + path)
+                said = browse.click("#go")
+                assert (note in said) if note else said == ""
+                assert "Wrong password" in browse.state()["text"]
+    finally:
+        server.shutdown()
+        server.server_close()
 
 
 def test_an_address_is_checked() -> None:

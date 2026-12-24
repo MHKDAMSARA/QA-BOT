@@ -61,12 +61,12 @@ def elements(page: dict[str, Any]) -> list[dict[str, Any]]:
     found: list[dict[str, Any]] = []
     for form in page.get("forms") or []:
         name = plan.form_name(form, page)
-        login = name == "Login"
+        login, reset = name == "Login", plan.asks_for_a_reset(form, page)
         for f in form.get("fields") or []:
-            found.append({"kind": "field", "form": name, "method": form.get("method"), **f, "login": login})
+            found.append({"kind": "field", "form": name, "method": form.get("method"), **f, "login": login, "reset": reset})
         if form.get("submit"):
             found.append({"kind": "submit", "form": name, "method": form.get("method"), "sel": form["submit"]["sel"],
-                          "label": form["submit"].get("text") or "Send", "login": login})
+                          "label": form["submit"].get("text") or "Send", "login": login, "reset": reset})
     loose = page.get("loose") or []
     login = plan.form_name({"fields": loose}, page) == "Login"  # a login without a form element, as in many script apps
     for f in loose:
@@ -187,6 +187,13 @@ def guesses_a_login(case: AiCase, draft: plan.Draft, items: list[dict[str, Any]]
     return sends and on_login and (case.kind == "positive" or {"check": "rejected"} not in draft.checks)
 
 
+def wants_a_reset_refused(case: AiCase, draft: plan.Draft, items: list[dict[str, Any]]) -> bool:
+    """The case expects that a "forgot your password" form refuses a name. A safe form does not say that."""
+    typed = [step for step in draft.steps if step["do"] == "fill"]
+    return ({"check": "rejected"} in draft.checks and any(items[step.element - 1].get("reset") for step in case.steps)
+            and bool(typed) and all(str(step["value"]).strip() for step in typed))
+
+
 def similar(a: str, b: str) -> bool:
     """Two titles that say nearly the same (the model repeats a case in other words)."""
     stop = {"a", "an", "the", "is", "with", "and", "of", "in", "on", "to", "form"}
@@ -225,6 +232,9 @@ def make_planner(client: LlmClient):  # noqa: ANN201 - a Planner (see qa.studio.
                     continue
                 if guesses_a_login(case, draft, items):
                     studio.say(project.id, "plan", f"A case of the model was dropped: it logs in with an account that the model made up ({draft.title[:60]}).")
+                    continue
+                if wants_a_reset_refused(case, draft, items):
+                    studio.say(project.id, "plan", f"A case of the model was dropped: a safe reset form does not say who has an account ({draft.title[:60]}).")
                     continue
                 case, _new = save_draft(studio, project.id, draft)
                 kept.add(case.id)
