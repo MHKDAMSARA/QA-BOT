@@ -768,6 +768,31 @@ The tool runs on Windows, with these differences:
 - `git` may change line ends to Windows style in the clean copy (the
   `core.autocrlf` setting), the same way as in your working folder.
 
+### The scanners on Windows
+
+The tool only starts the scanners. You install them once, and they work
+offline after that:
+
+- **gitleaks** (secrets): `winget install Gitleaks.Gitleaks`. Then name it
+  in `qa.toml`: `enabled = ["opengrep", "osv-scanner", "gitleaks"]`.
+- **osv-scanner** (known holes in your packages):
+  `winget install Google.OSVScanner`. It needs its database in
+  `scanners\osv-db` of the tool folder. Get it once, and again every few
+  weeks, in PowerShell, in the folder of your project:
+
+  ```powershell
+  $env:OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY = "$HOME\.local\share\qa\scanners\osv-db"
+  osv-scanner scan source --offline-vulnerabilities --download-offline-databases --no-resolve .
+  ```
+
+  It downloads only the lists for the kinds of packages in that project.
+- **opengrep** (unsafe code): the Windows zip from its GitHub releases, in
+  a folder on your PATH. Its rules are the `.yaml` files of
+  `opengrep/opengrep-rules`: put the language folders you need into
+  `scanners\rules` of the tool folder, without the example files.
+
+Open a new terminal after an install, so that it knows the new PATH.
+
 ## Exit codes of `qa run`
 
 | Code | Meaning |
@@ -902,9 +927,11 @@ the clean copy, because the copy is made with `git archive`.
 - The podman runner and the gVisor runtime. They were tested only with a
   fake process starter. The two sandbox self-checks never ran in a real
   container.
-- The real scanners (opengrep, semgrep, osv-scanner, betterleaks,
-  gitleaks). Their default command lines are not checked against the
-  real tools. The tests use small fake scanners.
+- The scanners semgrep and betterleaks. Their default command lines are not
+  checked against the real tools. (gitleaks 8.30.1, osv-scanner 2.8.1 and
+  opengrep 2.2.0 ran for real on Windows 11 on 24 December 2026, on a
+  small project with known faults, and found them.) The tests use small
+  fake scanners.
 
 Do Step 0 of the plan first. The small scripts for it, and how to use
 them, are in [scripts/step0/README.md](../scripts/step0/README.md).

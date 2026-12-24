@@ -9,15 +9,29 @@ scanner's own docs and write the URL and the date into ``source``.
 
 from __future__ import annotations
 
+import os
 from collections.abc import Mapping, Sequence
 
 from qa.models import FindingKind
+from qa.paths import qa_home
 from qa.scanners.base import ScannerSpec
 
 # Opengrep and Semgrep need a local rule folder: the rule registry is an
 # online feature and stays off. The sandbox image (or the fetch step) must
 # put the rules at this path.
 SAST_RULES_DIR = "/opt/qa/rules"
+
+
+def _on_this_machine(spec: ScannerSpec) -> ScannerSpec:
+    """Windows has no container sandbox, so there is no image with the rules and the vulnerability database.
+    There they are in the tool folder: scanners/rules and scanners/osv-db."""
+    if os.name != "nt":
+        return spec
+    folder = qa_home() / "scanners"
+    argv = [str(folder / "rules") if item == SAST_RULES_DIR else item for item in spec.argv]
+    env = {"OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY": str(folder / "osv-db")} if spec.name == "osv-scanner" else {}
+    return spec.model_copy(update={"argv": argv, "env": env})
+
 
 _DEFAULTS: dict[str, ScannerSpec] = {
     "opengrep": ScannerSpec(
@@ -28,15 +42,13 @@ _DEFAULTS: dict[str, ScannerSpec] = {
             "opengrep", "scan",
             "--config", SAST_RULES_DIR,
             "--sarif-output={out}",
-            "--metrics=off",
-            "--disable-version-check",
             "--quiet",
             "{src}",
         ],
         ok_exit_codes=[0, 1],
         source=(
-            "not verified. https://raw.githubusercontent.com/opengrep/opengrep/main/README.md "
-            "(read 2026-11-23) lists no flags. Flags are the Semgrep 1.100 flags that Opengrep was forked from."
+            "Run for real with Opengrep 2.2.0 on Windows, 2026-12-24. Its 'scan --help' has no option for metrics "
+            "or a version check any more, and it refuses the old Semgrep options for them."
         ),
     ),
     "semgrep": ScannerSpec(
@@ -63,15 +75,14 @@ _DEFAULTS: dict[str, ScannerSpec] = {
             "osv-scanner", "scan", "source",
             "--offline",
             "--format", "sarif",
-            "--output", "{out}",
+            "--output-file", "{out}",
             "--recursive",
             "{src}",
         ],
         # 1 = vulnerabilities found. 128 = no package files found (stays "not tested").
         ok_exit_codes=[0, 1],
         source=(
-            "https://raw.githubusercontent.com/google/osv-scanner/main/docs/output.md (read 2026-11-23): "
-            "'scan' and '--format sarif' checked. Not verified: 'source', '--offline', '--output', '--recursive'."
+            "Run for real with osv-scanner 2.8.1 on Windows, 2026-12-24 ('--output' is deprecated there)."
         ),
     ),
     "betterleaks": ScannerSpec(
@@ -102,7 +113,7 @@ _DEFAULTS: dict[str, ScannerSpec] = {
             "--no-banner",
         ],
         ok_exit_codes=[0, 1],
-        source="not verified. Written from memory of the gitleaks README (v8.19+ 'dir' command), 2026-11-23.",
+        source="Run for real with gitleaks 8.30.1 on Windows, 2026-12-24.",
     ),
 }
 
@@ -117,7 +128,7 @@ def get_spec(name: str, overrides: Mapping[str, Sequence[str]] | None = None) ->
     Raises ``KeyError`` for an unknown name and ``ValueError`` for an
     empty replacement command.
     """
-    spec = _DEFAULTS[name].model_copy(deep=True)
+    spec = _on_this_machine(_DEFAULTS[name].model_copy(deep=True))
     if overrides is None or name not in overrides:
         return spec
     argv = [str(item) for item in overrides[name]]

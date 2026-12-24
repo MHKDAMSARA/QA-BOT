@@ -56,6 +56,9 @@ def _exit_reason(spec: ScannerSpec, result: CommandResult, mask: SecretMask) -> 
 
 def _problem(spec: ScannerSpec, result: CommandResult, out_file: Path, timeout_s: int, mask: SecretMask) -> str | None:
     """Why the scan does not count, or None when it ran fine."""
+    if spec.name == "osv-scanner" and "no offline version of the OSV database" in result.stderr:
+        # osv-scanner ends with 127 here, the same number as "program not found".
+        return "osv-scanner has no offline vulnerability database for these packages yet. See \"The scanners on Windows\" in docs/reference.md."
     if result.exit_code == EXIT_NOT_FOUND:
         return f"{spec.name} is not installed in the sandbox."
     if result.timed_out or result.exit_code == EXIT_TIMEOUT:
@@ -65,6 +68,16 @@ def _problem(spec: ScannerSpec, result: CommandResult, out_file: Path, timeout_s
     if out_file.is_symlink() or not out_file.is_file():
         return f"{spec.name} wrote no SARIF file."
     return None
+
+
+def _rules_prefix(spec: ScannerSpec) -> str:
+    """Opengrep and Semgrep put the folder of the rules before every rule name: "opt.qa.rules.python.lang...".
+    That is a path of this machine, so it does not belong in a report or in the ID of a finding.
+    (Their option for short names is no way out: rules with the same short name are then dropped.)"""
+    if "--config" not in spec.argv[:-1]:
+        return ""
+    parts = Path(spec.argv[spec.argv.index("--config") + 1]).parts[1:]
+    return ".".join(parts) + "." if parts else ""
 
 
 def _remove(path: Path) -> None:
@@ -95,13 +108,13 @@ def run_scanner(
     _remove(out_file)  # an old file must never be imported as the new result
 
     argv = fill_placeholders(spec.argv, project_dir, out_file)
-    result = runner.run(argv, cwd=project_dir, writable_dirs=[out_dir], timeout_s=timeout_s)
+    result = runner.run(argv, cwd=project_dir, writable_dirs=[out_dir], timeout_s=timeout_s, env=spec.env)
     output = ScanOutput(scanner=spec.name, command=_kept_command(result, spec.kind, mask))
     try:
         problem = _problem(spec, result, out_file, timeout_s, mask)
         if problem is None:
             try:
-                parsed = parse_sarif(out_file, project_dir, spec.name, spec.kind, known_secrets)
+                parsed = parse_sarif(out_file, project_dir, spec.name, spec.kind, known_secrets, _rules_prefix(spec))
             except ValueError as exc:
                 problem = f"{spec.name} wrote a SARIF file that cannot be used. {exc}"
             else:

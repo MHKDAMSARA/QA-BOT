@@ -15,7 +15,7 @@ import posixpath
 import re
 from collections import Counter
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlsplit
@@ -393,14 +393,18 @@ def parse_sarif(
     tool: str,
     kind: FindingKind,
     known_secrets: Sequence[str] = (),
+    rules_prefix: str = "",
 ) -> ParsedSarif:
     """Read the SARIF file at ``path`` and return its findings.
 
     ``known_secrets`` are secret strings found earlier in the same run.
     They are masked in every message and snippet.
+    ``rules_prefix`` is cut from the start of every rule name.
     Raises ``ValueError`` with a simple message when the file is not usable.
     """
     items = _items(_load(path), project_dir)
+    if rules_prefix:
+        items = [replace(item, rule_id=item.rule_id.removeprefix(rules_prefix) or item.rule_id) for item in items]
     files = _SourceFiles(project_dir)
     if kind is FindingKind.SECRET:
         secrets: list[str] = []

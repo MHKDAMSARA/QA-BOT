@@ -1,14 +1,17 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 from pathlib import Path
 
 import pytest
 
 from qa.models import FindingKind, ScannersConfig
+from qa.paths import qa_home
 from qa.redact import MASK_TEXT
 from qa.scanners import (
+    SAST_RULES_DIR,
     ScannerRunner,
     ScannerSpec,
     collect_secret_strings,
@@ -84,13 +87,46 @@ def test_every_default_writes_sarif_and_scans_src() -> None:
 
 
 def test_defaults_keep_online_features_off() -> None:
+    semgrep = get_spec("semgrep").argv
+    assert "--metrics=off" in semgrep and "--disable-version-check" in semgrep
+    # Opengrep 2 has no such options and ends with an error when it gets them.
+    assert not [item for item in get_spec("opengrep").argv if "metrics" in item or "version" in item]
     for name in ("opengrep", "semgrep"):
-        argv = get_spec(name).argv
-        assert "--metrics=off" in argv and "--disable-version-check" in argv
-        assert "auto" not in argv  # "--config auto" needs the network
+        assert "auto" not in get_spec(name).argv  # "--config auto" needs the network
     assert "--offline" in get_spec("osv-scanner").argv
     for name in ("betterleaks", "gitleaks"):
         assert not {"-v", "--validate", "-a", "--analyze"} & set(get_spec(name).argv)
+
+
+def test_rules_and_database_are_in_the_tool_folder_on_windows() -> None:
+    folder = qa_home() / "scanners"
+    rules = get_spec("opengrep").argv[3]
+    env = get_spec("osv-scanner").env
+    if os.name == "nt":
+        assert rules == str(folder / "rules") and env == {"OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY": str(folder / "osv-db")}
+    else:
+        assert rules == SAST_RULES_DIR and env == {}
+
+
+def test_the_folder_of_the_rules_is_not_in_a_rule_name(project: Path, script: Path, tmp_path: Path) -> None:
+    rules = tmp_path / "rules"
+    prefix = ".".join(rules.parts[1:])
+    sarif = tmp_path / "in.sarif"
+    sarif.write_text(json.dumps({"version": "2.1.0", "runs": [{"tool": {"driver": {"name": "x"}}, "results": [
+        {"ruleId": f"{prefix}.{name}.eval-detected", "level": "error", "message": {"text": "eval"},
+         "locations": [{"physicalLocation": {"artifactLocation": {"uri": "config.py"}, "region": {"startLine": 1}}}]}
+        for name in ("python", "html")]}]}))
+    argv = [sys.executable, str(script), "ok", "{out}", str(sarif), "--config", str(rules)]
+    spec = ScannerSpec(name="opengrep", kind=FindingKind.SAST, binary=sys.executable, argv=argv)
+    output = run_scanner(spec, project, LocalRunner(), tmp_path / "out", 60)
+    assert [f.rule_id for f in output.findings] == ["python.eval-detected", "html.eval-detected"]
+
+
+def test_a_missing_database_is_not_called_not_installed(project: Path, tmp_path: Path) -> None:
+    code = "import sys; print('no offline version of the OSV database is available', file=sys.stderr); sys.exit(127)"
+    spec = ScannerSpec(name="osv-scanner", kind=FindingKind.DEPENDENCY, binary=sys.executable, argv=[sys.executable, "-c", code])
+    reason = run_scanner(spec, project, LocalRunner(), tmp_path / "out", 60).not_tested[0].reason
+    assert "no offline vulnerability database" in reason and "not installed" not in reason
 
 
 def test_override_replaces_the_whole_command() -> None:

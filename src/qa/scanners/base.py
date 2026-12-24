@@ -37,6 +37,8 @@ class ScannerSpec(BaseModel):
     argv: list[str]
     # Exit codes that mean "ran fine" (many scanners exit 1 when they find something).
     ok_exit_codes: list[int] = Field(default_factory=lambda: [0, 1])
+    # Extra environment variables. The scanner gets nothing else from your environment.
+    env: dict[str, str] = Field(default_factory=dict)
     # Where the default command line was checked, for the person who updates it.
     source: str = ""
 
