@@ -856,11 +856,12 @@ def backup_command(
         typer.Option("--to", help="The folder for backups, best on another disk. Default: backups in the tool folder."),
     ] = None,
     keep: Annotated[int, typer.Option("--keep", min=1, help="How many backups to keep in that folder.")] = backups.DEFAULT_KEEP,
+    pictures: Annotated[bool, typer.Option("--pictures", help="Copy the pictures of the hub's test runs too.")] = False,
 ) -> None:
-    """Copy the store, the model log, the test sets and the project list into a new backup folder."""
+    """Copy the store, the hub's projects and bugs, the model log, the test sets and the project list into a new backup folder."""
     paths = default_paths()
     try:
-        info = backups.make_backup(paths, to, keep)
+        info = backups.make_backup(paths, to, keep, pictures=pictures)
     except backups.BackupError as err:
         _stop(str(err))
     typer.echo(backups.render_backup(info), nl=False)

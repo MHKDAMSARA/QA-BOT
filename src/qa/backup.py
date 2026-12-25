@@ -8,6 +8,9 @@ What a backup holds:
 
 * ``qa.sqlite``: the store (runs, findings, your decisions, the audit log),
 * ``llm.sqlite``: the log of the model calls, if there is one,
+* ``studio/studio.sqlite``: the hub's projects, test cases, runs and bugs, with the
+  passwords of the test accounts as they are,
+* ``studio/shots/``: the pictures of the runs, only when you ask for them (they are big),
 * ``evals/``: your private test sets,
 * ``scope/``: your scope files (which systems may get requests),
 * ``projects.json``: the list of projects for queued and nightly runs.
@@ -53,7 +56,9 @@ DEFAULT_KEEP = 7
 OUT_DAYS = 30  # raw tool output: it is not masked, so it is not kept long
 REPORT_DAYS = 365
 LEFTOVER_DAYS = 1  # half-done files of a run or a note that was never finished
-_DATABASES = ("qa.sqlite", "llm.sqlite")
+_STUDIO = "studio/studio.sqlite"
+_SHOTS = "studio/shots"
+_DATABASES = ("qa.sqlite", "llm.sqlite", _STUDIO)
 _FILE_MODE = 0o600
 _STAMP = "%Y%m%dT%H%M%SZ"
 _BACKUP_NAME = re.compile(r"qa-backup-(\d{8}T\d{6}Z)")
@@ -142,10 +147,11 @@ def newest_backup(root: Path) -> Path | None:
 
 
 def make_backup(
-    paths: QaPaths, dest_root: Path | None = None, keep: int = DEFAULT_KEEP, now: datetime | None = None
+    paths: QaPaths, dest_root: Path | None = None, keep: int = DEFAULT_KEEP, now: datetime | None = None,
+    pictures: bool = False,
 ) -> BackupInfo:
     """Write one new backup, check it, and remove the oldest ones over ``keep``."""
-    if not paths.store.is_file():
+    if not paths.store.is_file() and not (paths.home / _STUDIO).is_file():
         raise BackupError('There is no store yet, so there is nothing to back up. Use "qa run" first.')
     root = (dest_root if dest_root is not None else default_backups(paths)).resolve()
     made_at = now if now is not None else datetime.now(UTC)
@@ -163,7 +169,15 @@ def make_backup(
         for name in _DATABASES:
             source = paths.home / name
             if source.is_file():
+                (folder / name).parent.mkdir(mode=0o700, exist_ok=True)
                 _copy_database(source, folder / name)
+        shots = paths.home / _SHOTS
+        if pictures and shots.is_dir():
+            for item in sorted(shots.rglob("*")):
+                if item.is_file() and not item.is_symlink():
+                    target = folder / _SHOTS / item.relative_to(shots)
+                    target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                    shutil.copyfile(item, target)
         registry = paths.home / REGISTRY_NAME
         if registry.is_file():
             shutil.copyfile(registry, folder / REGISTRY_NAME)
@@ -214,7 +228,7 @@ def check_backup(folder: Path) -> BackupInfo:
     try:
         manifest = json.loads((folder / MANIFEST).read_text(encoding="utf-8"))
         listed = manifest["files"]
-        if not isinstance(listed, dict) or "qa.sqlite" not in listed:
+        if not isinstance(listed, dict) or not {"qa.sqlite", _STUDIO} & set(listed):
             raise KeyError("files")
     except FileNotFoundError:
         raise BackupError(f"This folder is not a backup of this tool: {folder}") from None
@@ -265,9 +279,10 @@ def restore_backup(paths: QaPaths, folder: Path, replace: bool = False) -> list[
     """
     info = check_backup(folder)
     folder = Path(info.folder)
-    if paths.store.exists() and not replace:
+    there = next((p for p in (paths.store, paths.home / _STUDIO) if p.exists()), None)
+    if there is not None and not replace:
         raise BackupError(
-            f"There is a store already: {paths.store}. To put the backup in its place, add --replace. "
+            f"There is a store already: {there}. To put the backup in its place, add --replace. "
             "The files that are there now are then moved aside, not deleted."
         )
     paths.ensure()
@@ -388,7 +403,12 @@ def _megabytes(size: int) -> str:
 
 def render_backup(info: BackupInfo) -> str:
     lines = [f"Backup written and checked: {info.folder}"]
-    lines += [f"  {name} ({_megabytes(size)})" for name, size in info.files.items()]
+    shots = [size for name, size in info.files.items() if name.startswith(_SHOTS + "/")]
+    lines += [f"  {name} ({_megabytes(size)})" for name, size in info.files.items() if not name.startswith(_SHOTS + "/")]
+    if shots:
+        lines.append(f"  {_SHOTS}/: {len(shots)} picture(s) ({_megabytes(sum(shots))})")
+    if _STUDIO in info.files:
+        lines.append("It holds the passwords of your test accounts: keep the folder private.")
     if info.removed:
         lines.append(f"{len(info.removed)} old backup(s) were removed: {', '.join(info.removed)}")
     return "\n".join(lines) + "\n"

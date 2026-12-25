@@ -356,7 +356,10 @@ yourself with `qa run` sends no message.
 ## Backup and old files
 
 `qa backup` writes a new folder `qa-backup-<time>` with the store, the
-log of the model calls, your test sets and the project list. The copy is
+hub's projects, test cases, runs and bugs, the log of the model calls,
+your test sets and the project list. `--pictures` adds the pictures of
+the hub's test runs. The passwords of your test accounts are in it as
+plain text. The copy is
 whole also when a run is working. Each backup is checked after it is
 written, and the newest 7 are kept. Without `--to`, the backups are in
 the tool folder itself. That helps after a broken file or a wrong step,
@@ -368,6 +371,8 @@ folder.
 file of the backup is whole. When a store is already there, you must add
 `--replace`, and then the files of now are moved aside
 (`qa.sqlite.before-restore-<time>`). Nothing is deleted.
+
+Stop the hub before a restore.
 
 Test once that a restore works, without touching your data: restore into
 an empty folder and read a report from it.

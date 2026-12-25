@@ -229,3 +229,24 @@ def test_the_days_can_be_changed(paths: QaPaths) -> None:
     week_old = _run_folder(paths.out, 8)
     assert clean_old(paths, now=NOW).out_folders == 0
     assert clean_old(paths, out_days=7, now=NOW).out_folders == 1 and not week_old.exists()
+
+
+def test_the_projects_and_bugs_of_the_hub_are_in_it_and_come_back(tmp_path: Path) -> None:
+    from qa.studio.db import Studio
+
+    home = QaPaths(home=tmp_path / "hub")  # only the hub was used: there is no qa.sqlite
+    project = Studio(home.home / "studio" / "studio.sqlite").add_project(
+        name="Shop", url="http://x/", description="", devices=["phone"], may_change=False)
+    shot = home.home / "studio" / "shots" / "1" / "1-1.jpg"
+    shot.parent.mkdir(parents=True)
+    shot.write_bytes(b"picture")
+    small = make_backup(home, tmp_path / "small")
+    assert list(small.files) == ["studio/studio.sqlite"]
+    full = make_backup(home, tmp_path / "full", pictures=True)
+    assert "studio/shots/1/1-1.jpg" in full.files
+    empty = QaPaths(home=tmp_path / "new")
+    restore_backup(empty, Path(full.folder))
+    assert Studio(empty.home / "studio" / "studio.sqlite").project(project.id).name == "Shop"
+    assert (empty.home / "studio" / "shots" / "1" / "1-1.jpg").read_bytes() == b"picture"
+    with pytest.raises(BackupError, match="already"):
+        restore_backup(empty, Path(full.folder))
