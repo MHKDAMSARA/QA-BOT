@@ -1173,6 +1173,7 @@ form.hold .small { margin: 0; text-align: center; }
   .kv { grid-template-columns: 1fr; gap: 2px; }
   .kv dd { margin-bottom: 8px; }
   .page-head { margin-bottom: 14px; }
+  .panel > form.inline > button { height: auto; min-height: 34px; padding: 6px 12px; white-space: normal; }  /* a long label breaks, the page never gets wider */
   .sheet-tools input[type=text] { width: 100%; }
   .tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); min-width: 0; }
   ul.kinds li { grid-template-columns: 7rem 1fr 2rem; }

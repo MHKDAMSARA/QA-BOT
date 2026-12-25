@@ -352,6 +352,38 @@ def test_the_live_screen_keeps_the_newest_picture_and_the_last_click() -> None:
 
 
 @pytest.mark.skipif(find_browser() is None, reason="needs Edge, Chrome or Chromium")
+def test_a_long_button_does_not_make_a_page_wider_than_a_phone() -> None:
+    from qa import hubpages
+    from qa.hubpages import el
+
+    label = "Get the official platform tools of Google (about 8 MB) and set them up here"
+    body = el("section", hubpages.form("/x", "c", el("button", label, type="submit"), class_="inline"), class_="panel")
+    html = f"<!doctype html><meta name=viewport content='width=device-width, initial-scale=1'><style>{hubpages.CSS}</style><main class=wrap>{body}</main>"
+
+    class Page(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:  # noqa: N802
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.end_headers()
+            self.wfile.write(html.encode())
+
+        def log_message(self, *args: object) -> None:
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Page)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        url = f"http://127.0.0.1:{server.server_address[1]}/"
+        with Browse(url) as browse:
+            browse.use_device("phone")
+            browse.goto(url)
+            assert browse.evaluate("document.documentElement.scrollWidth") == 390
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+@pytest.mark.skipif(find_browser() is None, reason="needs Edge, Chrome or Chromium")
 def test_a_real_run_finds_the_faults_of_the_test_app(tmp_path: Path) -> None:
     server, url = studio_app.start()
     try:
