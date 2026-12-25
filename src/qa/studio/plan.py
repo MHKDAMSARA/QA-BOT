@@ -109,6 +109,16 @@ def asks_for_a_reset(form: dict[str, Any], page: dict[str, Any]) -> bool:
 _PERSON = re.compile(r"\buser ?name\b|\bmember\b|\bcolleague\b", re.I)
 
 
+# A script app has no 404 for "#/no/such/page": the server answers 200, and the app itself says that nothing is there.
+_NOT_FOUND = re.compile(r"(?:error )?404(?: error)?(?:\W+(?:page )?not found)?[.!]?|"
+                        r"(?:sorry, )?(?:the |this )?(?:page )?(?:(?:was |is |could |can)?not )(?:be )?found[.!]?", re.I)
+
+
+def says_not_found(heading: str) -> bool:
+    """The first heading of a page says that the page does not exist, and nothing else."""
+    return bool(_NOT_FOUND.fullmatch(" ".join(heading.split())))
+
+
 def names_a_person(f: dict[str, Any]) -> bool:
     """A field for the user name of somebody who has an account."""
     return f.get("tag") == "input" and f.get("type") in ("text", "search", "") and bool(_PERSON.search(_words(f)))

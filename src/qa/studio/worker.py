@@ -23,7 +23,7 @@ from qa.lab.screen import Machine
 from qa.studio import plan
 from qa.studio.browse import Browse
 from qa.studio.db import Case, Project, Studio
-from qa.studio import android, inside
+from qa.studio import access, android, inside
 from qa.studio.desktop import DesktopRunner, app_file, read_app, template_of
 from qa.studio.explore import MAX_PAGES, explore
 from qa.studio.live import LiveScreen
@@ -154,12 +154,17 @@ class Worker:
 
         studio.set_project_state(project_id, "exploring", "Reading the pages of the app.")
         say(f"Opening {project.url} in a fresh browser.")
+        seen = None
         try:
             with self._factory(project.url) as browse:
                 pages = explore(browse, project.url, max_pages=project.max_pages or MAX_PAGES, say=say)
                 if pages and project.login_user and project.may_change:
-                    pages += inside.explore_inside(browse, project.url, pages, (project.login_user, project.login_secret),
+                    behind = inside.explore_inside(browse, project.url, pages, (project.login_user, project.login_secret),
                                                    max_pages=project.max_pages or inside.MAX_PAGES, say=say)
+                    if behind and project.other_user:
+                        seen = access.compare(browse, project.url, pages, behind, project.login_user,
+                                              (project.other_user, project.other_secret), say)
+                    pages += behind
                 elif pages and project.login_user:
                     say("The pages behind the login were not read: a login sends a form, and sending forms is off for this app.")
         except devtools.BrowserError as err:
@@ -176,6 +181,10 @@ class Worker:
         studio.set_project_state(project_id, "planning", "Writing the test cases.")
         login = (project.login_user, project.login_secret) if project.login_user else None
         self._keep(project_id, plan.rule_cases(pages, login))
+        if seen is not None:
+            studio.save_access(project_id, seen)
+        if written := self.write_access(project_id):
+            studio.say(project_id, "plan", f"Wrote {written} test case{'s' if written != 1 else ''} for what the second user must not see.")
         if self.ai_planner is not None:
             try:
                 added = self.ai_planner(studio, project, pages)
@@ -200,6 +209,9 @@ class Worker:
         studio.say(project_id, "plan", f"Wrote {len(drafts)} test cases from the fixed QA rules"
                    + (f" ({new} new)" if new != len(drafts) else "")
                    + (f"; {retired} are no longer in the app and were retired (their open bugs wait for a retest)." if retired else "."))
+
+    def write_access(self, project_id: int) -> int:
+        return access.write_cases(self.studio, project_id, save_draft)
 
     def _prepare_desktop(self, project: Project) -> None:
         studio = self.studio

@@ -27,6 +27,9 @@ of every step. The AI model runs locally, so the app's data never leaves your ma
    - a form takes valid data and refuses each empty required field and a wrong email;
    - a field keeps its length limit;
    - a login refuses a wrong password and works with the test account.
+   - with a second test account: pages that are refused to that user stay refused. On
+     **Who sees what** you see which pages, and which data behind refused pages, the second
+     user gets too, and mark what they must not see. That gets a test, and a bug while it is open.
 
    The local model reads your description of the app and adds cases for its own
    journeys. The cases are shown in a sheet like Excel: you can edit a cell, turn a case

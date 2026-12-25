@@ -22,7 +22,7 @@ from typing import Any
 SCHEMA_VERSION = 1
 KINDS = ("web", "linux", "windows", "android")  # linux and windows: desktop apps in the test machines of qa.lab
 DEVICES = ("desktop", "tablet", "phone")
-CASE_KINDS = ("positive", "negative", "boundary", "layout", "access", "speed")
+CASE_KINDS = ("positive", "negative", "boundary", "layout", "access", "speed", "permission")
 PRIORITIES = ("high", "medium", "low")
 RESULT_STATES = ("waiting", "running", "passed", "failed", "blocked", "skipped")
 PAGE_LIMITS = (0, 25, 50, 100)  # how many pages of a web app are read; 0: the usual few
@@ -44,7 +44,21 @@ CREATE TABLE IF NOT EXISTS projects (
   state TEXT NOT NULL DEFAULT 'new',
   note TEXT NOT NULL DEFAULT '',
   created_at TEXT NOT NULL,
-  max_pages INTEGER NOT NULL DEFAULT 0
+  max_pages INTEGER NOT NULL DEFAULT 0,
+  other_user TEXT NOT NULL DEFAULT '',
+  other_secret TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS access (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  url TEXT NOT NULL,
+  name TEXT NOT NULL,
+  state TEXT NOT NULL,
+  reason TEXT NOT NULL,
+  marks TEXT NOT NULL,
+  data TEXT NOT NULL,
+  decision TEXT NOT NULL DEFAULT '',
+  UNIQUE (project_id, url)
 );
 CREATE TABLE IF NOT EXISTS pages (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -173,6 +187,8 @@ class Project:
     note: str
     created_at: str
     max_pages: int = 0
+    other_user: str = ""  # the second test account (see qa.studio.access)
+    other_secret: str = ""
 
 
 @dataclass
@@ -270,6 +286,20 @@ class Event:
     text: str
 
 
+@dataclass
+class Seen:
+    """One page of the main user, and what the second user gets there."""
+
+    url: str
+    name: str
+    state: str  # shown, refused, leak (the page is refused, its data is not), own (other content), unknown
+    reason: str
+    marks: list[str] = field(default_factory=list)
+    data: list[dict[str, Any]] = field(default_factory=list)  # {"url", "marks", "got"}
+    decision: str = ""  # "", "private" or "shared"
+    id: int = 0
+
+
 class Studio:
     """All reads and writes of the data. One object per process."""
 
@@ -281,8 +311,11 @@ class Studio:
             columns = {row[1] for row in conn.execute("PRAGMA table_info(cases)")}
             if "retired" not in columns:  # a file from before the column existed
                 conn.execute("ALTER TABLE cases ADD COLUMN retired INTEGER NOT NULL DEFAULT 0")
-            if "max_pages" not in {row[1] for row in conn.execute("PRAGMA table_info(projects)")}:
-                conn.execute("ALTER TABLE projects ADD COLUMN max_pages INTEGER NOT NULL DEFAULT 0")
+            columns = {row[1] for row in conn.execute("PRAGMA table_info(projects)")}
+            for name, kind in (("max_pages", "INTEGER NOT NULL DEFAULT 0"), ("other_user", "TEXT NOT NULL DEFAULT ''"),
+                               ("other_secret", "TEXT NOT NULL DEFAULT ''")):
+                if name not in columns:
+                    conn.execute(f"ALTER TABLE projects ADD COLUMN {name} {kind}")
             if "picks" not in {row[1] for row in conn.execute("PRAGMA table_info(runs)")}:
                 conn.execute("ALTER TABLE runs ADD COLUMN picks TEXT NOT NULL DEFAULT ''")
             conn.execute("INSERT OR IGNORE INTO meta (key, value) VALUES ('schema', ?)", (str(SCHEMA_VERSION),))
@@ -329,7 +362,7 @@ class Studio:
             conn.execute("UPDATE projects SET state = ?, note = ? WHERE id = ?", (state, note, project_id))
 
     def update_project(self, project_id: int, **values: Any) -> None:
-        allowed = {"name", "description", "devices", "may_change", "login_user", "login_secret", "max_pages"}
+        allowed = {"name", "description", "devices", "may_change", "login_user", "login_secret", "max_pages", "other_user", "other_secret"}
         sets, args = [], []
         for key, value in values.items():
             if key not in allowed:
@@ -347,6 +380,27 @@ class Studio:
             conn.execute("DELETE FROM events WHERE project_id = ?", (project_id,))
             conn.execute("DELETE FROM audits WHERE project_id = ?", (project_id,))
             conn.execute("DELETE FROM projects WHERE id = ?", (project_id,))
+
+    # ------------------------------------------------------- who sees what
+
+    def access(self, project_id: int) -> list[Seen]:
+        with self._conn() as conn:
+            rows = conn.execute("SELECT * FROM access WHERE project_id = ? ORDER BY id", (project_id,)).fetchall()
+        return [Seen(r["url"], r["name"], r["state"], r["reason"], json.loads(r["marks"]), json.loads(r["data"]), r["decision"], r["id"]) for r in rows]
+
+    def save_access(self, project_id: int, rows: list[Seen]) -> None:
+        """What was found now. Your decisions stay, also for a page that was not found this time."""
+        with self._conn() as conn:
+            conn.execute("DELETE FROM access WHERE project_id = ? AND decision = ''", (project_id,))
+            conn.executemany("INSERT INTO access (project_id, url, name, state, reason, marks, data) VALUES (?, ?, ?, ?, ?, ?, ?)"
+                             " ON CONFLICT (project_id, url) DO UPDATE SET name = excluded.name, state = excluded.state, reason = excluded.reason,"
+                             " marks = excluded.marks, data = excluded.data",
+                             [(project_id, r.url, r.name, r.state, r.reason, json.dumps(r.marks), json.dumps(r.data)) for r in rows])
+
+    def decide_access(self, project_id: int, decisions: dict[int, str]) -> None:
+        with self._conn() as conn:
+            conn.executemany("UPDATE access SET decision = ? WHERE id = ? AND project_id = ?",
+                             [(decision, row_id, project_id) for row_id, decision in decisions.items() if decision in ("", "private", "shared")])
 
     # -------------------------------------------------------------- audits
 

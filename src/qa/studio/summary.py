@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from qa.studio import plan
-from qa.studio.db import Bug, Case, Project, Result, Run
+from qa.studio.db import Bug, Case, Project, Result, Run, Seen
 from qa.studio.explore import normal, worth_opening
 from qa.studio.inside import login_step
 
@@ -106,7 +106,8 @@ def unread_links(pages: Iterable[dict[str, Any]], start: str) -> list[str]:
     return [url for url in dict.fromkeys(found) if url not in read]
 
 
-def gaps(project: Project, pages: list[dict[str, Any]], cases: list[Case], last: Run | None, results: list[Result]) -> list[Gap]:
+def gaps(project: Project, pages: list[dict[str, Any]], cases: list[Case], last: Run | None, results: list[Result],
+         seen: Iterable[Seen] = ()) -> list[Gap]:
     """What the pass rate says nothing about."""
     found: list[Gap] = []
 
@@ -142,7 +143,16 @@ def gaps(project: Project, pages: list[dict[str, Any]], cases: list[Case], last:
     inside = [p for p in pages if p.get("login")]
     if project.login_user:
         if inside:
-            found.append(Gap("Other roles", f"Only {project.login_user} was used. What an admin or another user sees was not tested."))
+            seen = list(seen)
+            if not project.other_user:
+                found.append(Gap("Other users", f"Only {project.login_user} was used. With a second test account (see “Who sees what”) QA Bot "
+                                                "tests what another user must not see."))
+            elif not seen:
+                found.append(Gap("The second user", f"The pages of {project.login_user} were not compared with {project.other_user} yet. "
+                                                    "Read the app again to do that."))
+            open_ones = [s for s in seen if s.state in ("shown", "leak") and not s.decision]
+            add(len(open_ones) if project.other_user else 0, "1 page needs your decision", "{n} pages need your decision",
+                f"{project.other_user} gets them too. Say on “Who sees what” if that is right.", [s.name for s in open_ones])
         else:
             found.append(Gap("The pages behind the login", "The test account was not used to read them." + (
                 "" if project.may_change else " A login sends a form, and sending forms is off for this app.")))

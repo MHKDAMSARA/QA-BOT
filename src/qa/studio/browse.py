@@ -368,6 +368,9 @@ class Browse:
         except devtools.BrowserError:
             pass
 
+    def clear_cache(self) -> None:
+        self.cdp.call("Network.clearBrowserCache")
+
     def _origin(self) -> str:
         host = f"[{self.guard.host}]" if ":" in self.guard.host else self.guard.host
         return f"{self.guard.scheme}://{host}" + ("" if self.guard.port == (443 if self.guard.scheme == "https" else 80) else f":{self.guard.port}")

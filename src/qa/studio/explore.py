@@ -90,6 +90,9 @@ def explore(browse: Browse, start_url: str, *, max_pages: int = MAX_PAGES,
             continue
         snap["script_errors"] = traffic.script_errors[:10]
         snap["failed"] = traffic.failed[:10]
+        opened = {address for address, _status in traffic.documents}
+        snap["data"] = [address for address in (answer.removeprefix("GET ") for answer, status in traffic.answers
+                                                if answer.startswith("GET ") and status == 200 and len(answer) < 200) if address not in opened][:40]
         wanted = keep is None or keep(snap)
         if wanted:
             pages.append(snap)

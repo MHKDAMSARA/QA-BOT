@@ -46,7 +46,9 @@ STUDIO_CSP = (
     "manifest-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
 )
 KIND_WORDS = {"positive": "Positive", "negative": "Negative", "boundary": "Boundary", "layout": "Layout",
-              "access": "Accessibility", "speed": "Speed"}
+              "access": "Accessibility", "speed": "Speed", "permission": "Permission"}
+SEEN_WORDS = {"leak": ("bad", "Refused, data open"), "shown": ("warn", "Sees the same"), "refused": ("good", "Refused"),
+              "own": ("plain", "Other content"), "unknown": ("unknown", "Not known")}
 STATE_WORDS = {"new": "New", "exploring": "Reading the app", "planning": "Writing test cases", "ready": "Ready", "failed": "Failed",
                "queued": "Waiting", "running": "Running", "done": "Done", "stopped": "Stopped", "passed": "Passed",
                "skipped": "Not run", "waiting": "Waiting", "blocked": "Blocked", "confirmed": "Confirmed", "fixed": "Fixed",
@@ -277,6 +279,7 @@ class StudioWeb:
                 link("App map", f"{base}/map", "network", "map"),
             ]
             if project.kind == "web":
+                parts.append(link("Who sees what", f"{base}/access", "lock", "access"))
                 parts.append(link("Website audit", f"{base}/audit", "audit", "audit"))
         else:
             recent = self.studio.projects()[:6]
@@ -327,6 +330,8 @@ class StudioWeb:
                 return self._project_bugs(int(m[1]), csrf, query.get("show", "open"))
             if m := re.fullmatch(rf"/p/{_ID}/(?:map|pages)", path):
                 return self._map(int(m[1]), csrf)
+            if m := re.fullmatch(rf"/p/{_ID}/access", path):
+                return self._access(int(m[1]), csrf, query.get("done", ""))
             if m := re.fullmatch(rf"/p/{_ID}/audit", path):
                 return self._audit(int(m[1]), csrf)
             if m := re.fullmatch(rf"/p/{_ID}/screen\.jpg", path):
@@ -370,6 +375,10 @@ class StudioWeb:
                     self.studio.update_project(project.id, max_pages=int(form["pages"]))
                 self.worker.prepare(project.id)
                 return redirect(f"/p/{project.id}")
+            if m := re.fullmatch(rf"/p/{_ID}/access", path):
+                return self._decide(int(m[1]), form)
+            if m := re.fullmatch(rf"/p/{_ID}/second-user", path):
+                return self._second_user(int(m[1]), form)
             if m := re.fullmatch(rf"/p/{_ID}/audit", path):
                 return self._start_audit(int(m[1]))
             if m := re.fullmatch(rf"/p/{_ID}/delete", path):
@@ -433,7 +442,7 @@ class StudioWeb:
 
     def _gaps(self, project: Project, last: Run | None, results: list[Result]) -> list[Gap]:
         return gaps(project, [snap for _url, _title, snap in self.studio.pages(project.id)], self.studio.cases(project.id), last,
-                    results)
+                    results, self.studio.access(project.id))
 
     def _change_panel(self, project: Project, found: Change) -> Safe:
         cases = {c.id: c for c in self.studio.cases(project.id, retired=True)}
@@ -461,7 +470,7 @@ class StudioWeb:
             rows.append(el("li", el("b", gap.title), el("span", gap.text), items))
         return el("section", el("div", el("h2", "Not tested"), el("span", "The pass rate says nothing about these.", class_="small"), class_="card-head"),
                   el("ul", *rows, class_="gaps") if rows else Safe(""),
-                  el("p", "QA Bot never checks who may see whose data, attacks, many users at once, or whether a text is true. "
+                  el("p", "QA Bot never decides who may see whose data, and never checks attacks, many users at once, or whether a text is true. "
                           "A person has to look at those.", class_="hint"),
                   class_="panel", id="not-tested")
 
@@ -591,6 +600,11 @@ class StudioWeb:
                      el("div",
                         el("div", el("label", "User name or email", for_="user"), el("input", type="text", name="user", id="user", value=v.get("user", ""), autocomplete="off")),
                         el("div", el("label", "Password", for_="secret"), el("input", type="password", name="secret", id="secret", autocomplete="new-password")),
+                        class_="field-row"),
+                     el("p", "A second, ordinary user (optional): QA Bot opens the pages of the first one with it too, and shows you who sees what.", class_="hint"),
+                     el("div",
+                        el("div", el("label", "Second user name or email", for_="user2"), el("input", type="text", name="user2", id="user2", value=v.get("user2", ""), autocomplete="off")),
+                        el("div", el("label", "Password", for_="secret2"), el("input", type="password", name="secret2", id="secret2", autocomplete="new-password")),
                         class_="field-row")),
                 part("4. Screens and permission",
                      el("div", *[el("label", el("input", type="checkbox", name=f"device_{d}", value="1", checked=d in devices),
@@ -767,17 +781,21 @@ class StudioWeb:
         if form.get("kind") == "desktop" or form.get("_upload"):
             return self._create_desktop(form, csrf)
         values = {"url": form.get("url", "")[:500], "name": form.get("name", "")[:60], "about": form.get("about", "")[:2000],
-                  "user": form.get("user", "")[:200], "may_change": form.get("may_change", ""),
+                  "user": form.get("user", "")[:200], "user2": form.get("user2", "")[:200], "may_change": form.get("may_change", ""),
                   "devices": ",".join(d for d in DEVICES if form.get(f"device_{d}"))}
         try:
             url = check_url(values["url"])
         except StudioError as err:
             return self._new(csrf, str(err), values)
+        if problem := _second_problem(values["user"], values["user2"], form.get("secret2", "")):
+            return self._new(csrf, problem, values)
         devices = [d for d in DEVICES if form.get(f"device_{d}")] or ["desktop"]
         name = values["name"].strip() or (urllib.parse.urlsplit(url).hostname or "My app")
         project = self.studio.add_project(name=name, url=url, description=values["about"].strip(), devices=devices,
                                           may_change=form.get("may_change") == "1", login_user=values["user"].strip(),
                                           login_secret=form.get("secret", "")[:200])
+        if values["user2"].strip():
+            self.studio.update_project(project.id, other_user=values["user2"].strip(), other_secret=form.get("secret2", "")[:200])
         self.worker.prepare(project.id)
         return redirect(f"/p/{project.id}")
 
@@ -856,6 +874,7 @@ class StudioWeb:
                    *([el("dt", "Machine"), el("dd", TEMPLATES[project.kind].title + ", no network")] if project.kind in TEMPLATES else []),
                    *([el("dt", "Phone"), el("dd", self._phone_line(project))] if project.kind == "android" else []),
                    *([el("dt", "Test account"), el("dd", project.login_user)] if project.login_user else []),
+                   *([el("dt", "Second user"), el("dd", el("a", project.other_user, href=f"/p/{project.id}/access"))] if project.other_user else []),
                    el("dt", "Description"), el("dd", project.description or "-"),
                    el("dt", "Created"), el("dd", when(project.created_at)),
                    class_="kv")
@@ -1019,6 +1038,89 @@ class StudioWeb:
                                               el("tbody", *rows)), class_="scroll-x"), class_="panel") if rows \
             else el("section", el("p", "No page was read yet.", class_="faint"), class_="panel empty")
         return self._page("App map", body, csrf, head, project=project, section="map")
+
+    def _access(self, project_id: int, csrf: str, done: str = "") -> Answer:
+        project = self.studio.project(project_id)
+        order = list(SEEN_WORDS)
+        rows = sorted(self.studio.access(project.id), key=lambda s: (bool(s.decision), order.index(s.state)))
+        second = project.other_user or "the second user"
+        path = f"/p/{project.id}/access"
+        head = self._project_head(project, csrf, "Who sees what", sub=f"The pages of {project.login_user or 'the test account'}, opened by {second}.")
+        parts: list[Safe] = [el("p", done[:200], class_="note") if done else Safe("")]
+
+        def choice(value: str, words: str, now: str) -> Safe:
+            return el("button", words, type="submit", name="decision", value=value, class_="small primary" if now == value else "small",
+                      aria_pressed="true" if now == value else "false")
+        if project.kind != "web" or not project.login_user or not project.may_change:
+            parts.append(el("section", el("p", "This needs a web app with a login, a test account, and your permission to send its forms. "
+                                               "Those are given when a project is made.", class_="faint"), class_="panel empty"))
+            return self._page("Who sees what", join(parts), csrf, head, project=project, section="access")
+        if rows:
+            table = [el("tr", el("td", el("b", s.name), el("span", s.url, class_="sub")),
+                        el("td", pill(*SEEN_WORDS[s.state]), el("span", s.reason, class_="sub")),
+                        el("td", hubpages.form(path, csrf, hubpages.hidden("page", str(s.id)), choice("shared", "May see", s.decision),
+                                               Safe(" "), choice("private", "Must not see", s.decision),
+                                               *([Safe(" "), choice("", "Undo", "-")] if s.decision else []), class_="inline")),
+                        id=f"page-{s.id}") for s in rows]
+            open_ones = sum(s.state in ("shown", "leak") and not s.decision for s in rows)
+            rest = hubpages.form(path, csrf, hubpages.hidden("page", "rest"), hubpages.hidden("decision", "shared"),
+                                 el("button", "The rest is all right", type="submit", class_="small"), class_="inline",
+                                 data_confirm=f"Mark the {open_ones} pages that both users see, and that have no decision, as May see?") if open_ones else Safe("")
+            parts.append(el("section", el("div", el("h2", "Pages"), rest, class_="card-head"),
+                            el("p", f"QA Bot does not know what {second} is allowed to see: you decide. A page marked “Must not see” gets a test, and it "
+                                    "fails as long as the page or its data is open. A page that is refused now gets a test that it stays so. "
+                                    "Changes count from the next run.", class_="small"),
+                            el("div", el("table", el("thead", el("tr", el("th", "Page"), el("th", f"What {second} gets"), el("th", "Your decision"))),
+                                         el("tbody", *table), class_="stack"), class_="scroll-x"), class_="panel"))
+        elif project.other_user:
+            parts.append(el("section", el("p", "Nothing was compared yet. On the overview, click “Read the app again”.", class_="faint"), class_="panel empty"))
+        parts.append(el("section", el("div", el("h2", "The second user"), class_="card-head"),
+                        el("p", "An ordinary account of the app, with fewer rights than the first one, or with data of its own. The password is only typed "
+                                "into the login form of the app.", class_="small"),
+                        hubpages.form(f"/p/{project.id}/second-user", csrf,
+                                      el("div",
+                                         el("div", el("label", "User name or email", for_="user2"),
+                                            el("input", type="text", name="user2", id="user2", value=project.other_user, maxlength="200", autocomplete="off")),
+                                         el("div", el("label", "Password", for_="secret2"),
+                                            el("input", type="password", name="secret2", id="secret2", maxlength="200", autocomplete="new-password",
+                                               placeholder="Leave empty to keep it" if project.other_user else "")),
+                                         class_="field-row"),
+                                      el("div", el("button", "Save and read the app again", type="submit", class_="primary"), class_="actions-row")),
+                        el("p", "Without a user name the second user is removed.", class_="hint") if project.other_user else Safe(""), class_="panel"))
+        return self._page("Who sees what", join(parts), csrf, head, project=project, section="access")
+
+    def _decide(self, project_id: int, form: dict[str, str]) -> Answer:
+        project = self.studio.project(project_id)
+        page, decision = form.get("page", ""), form.get("decision", "")
+        if decision not in ("", "private", "shared"):
+            raise StudioError("This decision is not known.")
+        if page == "rest":
+            picked = [s.id for s in self.studio.access(project.id) if s.state in ("shown", "leak") and not s.decision]
+        else:
+            picked = [_number(page)]
+        self.studio.decide_access(project.id, dict.fromkeys(picked, decision))
+        self.worker.write_access(project.id)
+        return redirect(f"/p/{project.id}/access" + ("" if page == "rest" else f"#page-{_number(page)}"))
+
+    def _second_user(self, project_id: int, form: dict[str, str]) -> Answer:
+        project = self.studio.project(project_id)
+        if project.kind != "web" or not project.login_user or not project.may_change:
+            raise StudioError("A second user needs a web app with a test account, and your permission to send its forms.")
+        if project.state in ("exploring", "planning"):
+            raise StudioError("QA Bot is reading this app now. Try again when it is done.")
+        user, secret = form.get("user2", "").strip()[:200], form.get("secret2", "")[:200]
+        if user and user == project.other_user:
+            secret = secret or project.other_secret
+        if problem := _second_problem(project.login_user, user, secret):
+            raise StudioError(problem)
+        self.studio.update_project(project.id, other_user=user, other_secret=secret if user else "")
+        if user != project.other_user:
+            self.studio.save_access(project.id, [])  # what the last one saw says nothing about this one; your decisions stay
+        self.worker.write_access(project.id)
+        if not user:
+            return redirect(f"/p/{project.id}/access?done=" + urllib.parse.quote("The second user was removed, and its tests are not run any more."))
+        self.worker.prepare(project.id)
+        return redirect(f"/p/{project.id}")
 
     def _screen(self, project: Project, csrf: str) -> Answer:
         found = self.studio.pages(project.id)
@@ -1692,6 +1794,17 @@ class StudioWeb:
         if not path.is_file():
             return Answer(404, b"", "text/plain; charset=utf-8")
         return picture_answer(path.read_bytes(), "private, max-age=86400")
+
+
+def _second_problem(first: str, second: str, secret: str) -> str:
+    """Why this second test account cannot be used. Empty: it can, or there is none."""
+    if not second.strip():
+        return ""
+    if not first.strip():
+        return "A second test account needs a first one."
+    if second.strip().lower() == first.strip().lower():
+        return "The second test account must be another user than the first one."
+    return "" if secret else "The second test account needs its password."
 
 
 def _number(text: str) -> int:

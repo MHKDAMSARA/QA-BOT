@@ -1017,6 +1017,7 @@ table.sheet td[data-edit=priority] { text-transform: capitalize; }
 .kind { font-size: 11.5px; font-weight: 600; padding: 2px 7px; border-radius: 4px; background: var(--blue-50); color: var(--blue-700); white-space: nowrap; }
 .kind.negative { background: #f5f3ff; color: #6d28d9; }
 .kind.boundary { background: #ecfeff; color: #0e7490; }
+.kind.permission { background: #fdf2f8; color: #9d174d; }
 .kind.layout, .kind.speed, .kind.access { background: var(--gray-50); color: var(--gray-ink); }
 .src { font-size: 10.5px; font-weight: 700; color: #6d28d9; background: #f5f3ff; border-radius: 4px; padding: 1px 5px; margin-left: 6px; vertical-align: 1px; }
 
@@ -1085,6 +1086,7 @@ img.shot-big { display: block; width: 100%; height: auto; border: 1px solid var(
 ol.repro { margin: 0; padding: 0; list-style: none; counter-reset: r; display: grid; gap: 6px; }
 ol.repro li { counter-increment: r; display: flex; gap: 10px; align-items: center; padding: 6px 8px; border-radius: 6px; font-size: 13.5px; }
 ol.repro li::before { content: counter(r) "."; width: 20px; color: var(--ink-3); font-size: 12.5px; font-weight: 650; text-align: right; flex: none; }
+.field-row + .actions-row { margin-top: 14px; }
 .kv { display: grid; grid-template-columns: 130px 1fr; gap: 8px 14px; margin: 0; font-size: 13.5px; }
 .kv dt { color: var(--ink-3); font-size: 12.5px; }
 .kv dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
@@ -1183,6 +1185,9 @@ form.hold .small { margin: 0; text-align: center; }
   details.mnav[open] > .mnav-panel { position: fixed; top: 52px; left: 0; right: 0; bottom: 0; overflow-y: auto; background: var(--surface); padding: 10px 16px 24px; border-top: 1px solid var(--line); }
   main.wrap { padding: 16px 16px 48px; }
   .hide-sm { display: none; }
+  table.stack thead { display: none; }  /* a row becomes a card, so its buttons are on the screen */
+  table.stack tr { display: block; padding: 10px 0; border-bottom: 1px solid var(--line); }
+  table.stack td { display: block; border: 0; padding: 4px 16px; }
   .kv { grid-template-columns: 1fr; gap: 2px; }
   .kv dd { margin-bottom: 8px; }
   .page-head { margin-bottom: 14px; }

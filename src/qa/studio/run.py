@@ -21,10 +21,11 @@ from pathlib import Path
 from typing import Any
 
 from qa import devtools
-from qa.studio import inside, plan
+from qa.studio import access, inside, plan
 from qa.studio.browse import Browse, NotShown, StepProblem
 from qa.studio.db import Case, Project, Run, Studio
 from qa.studio.live import LiveScreen
+from qa.studio.plan import says_not_found
 
 _ERROR_WORDS = re.compile(
     r"required|invalid|not valid|please (?:enter|fill|provide|select|choose|use)|is wrong|incorrect|error|"
@@ -56,7 +57,7 @@ def describe(step: dict[str, Any]) -> str:
     if action == "open":
         return f"Open {step.get('url')}"
     if action == "login":
-        return "Log in with the test account"
+        return "Log in with the second test account" if step.get("as") == access.OTHER else "Log in with the test account"
     if action == "fill":
         value = str(step.get("value", ""))
         return f"Leave {label} empty" if not value else f"Type “{short(value)}” in {label}"
@@ -95,6 +96,7 @@ def bug_title(case: Case, check: str, actual: str) -> str:
         "rejected": case.title.replace(" is refused", " is accepted"),
         "accepted": f"{case.feature}: valid data is not accepted",
         "opens": f"{case.feature} does not open",
+        "private": f"The second user can see {case.feature}",
         "no_script_errors": f"Script error on {case.feature}",
         "no_broken_files": f"Missing files on {case.feature}",
         "fits_screen": f"{case.feature} is wider than the screen",
@@ -134,22 +136,14 @@ def _crash_title(title: str) -> str:
     return f"{title}: the app crashes"
 
 
-# A script app has no 404 for "#/no/such/page": the server answers 200, and the app itself says that nothing is there.
-_NOT_FOUND = re.compile(r"(?:error )?404(?: error)?(?:\W+(?:page )?not found)?[.!]?|"
-                        r"(?:sorry, )?(?:the |this )?(?:page )?(?:(?:was |is |could |can)?not )(?:be )?found[.!]?", re.I)
 _HEADING_JS = "((e) => e ? e.innerText.trim() : '')([...document.querySelectorAll('h1, h2')].find(e => e.offsetParent !== null))"
-
-
-def says_not_found(heading: str) -> bool:
-    """The first heading of a page says that the page does not exist, and nothing else."""
-    return bool(_NOT_FOUND.fullmatch(" ".join(heading.split())))
 
 
 class Runner:
     # An error of this kind ends the whole run (the browser or the test machine is gone).
     FATAL: tuple[type[Exception], ...] = (devtools.BrowserError,)
     FATAL_WORDS = "The browser stopped"
-    SEVERE = ("opens", "no_script_errors", "not_logged_in", "window_shown", "still_running", "no_error_window", "app_opens", "no_crash")
+    SEVERE = ("opens", "private", "no_script_errors", "not_logged_in", "window_shown", "still_running", "no_error_window", "app_opens", "no_crash")
 
     def __init__(self, studio: Studio, shots: Path, *, should_stop: Callable[[int], bool] = lambda _run: False,
                  executable: str | None = None, browse_factory: Callable[[str], Browse] | None = None,
@@ -164,8 +158,8 @@ class Runner:
 
     def run(self, run_id: int) -> None:
         studio = self.studio
-        self._session: dict[str, Any] | None = None  # the login of this run, for the pages behind it
-        self._no_login = ""
+        self._sessions: dict[str, dict[str, Any]] = {}  # the login of each account in this run, for the pages behind it
+        self._no_login: dict[str, str] = {}
         run = studio.run(run_id)
         project = studio.project(run.project_id)
         cases = studio.cases(project.id, enabled_only=True)
@@ -174,7 +168,7 @@ class Runner:
             cases = [case for case in cases if any((case.id, device) in picks for device in run.devices)]
         shutil.rmtree(self.shots / str(run.id), ignore_errors=True)  # pictures of an older run with the same id
         jobs = [(case, device, studio.add_result(run.id, case.id, device)) for device in run.devices for case in cases
-                if not picks or (case.id, device) in picks]
+                if (not picks or (case.id, device) in picks) and (case.kind != "permission" or device == run.devices[0])]  # the same on every screen
         studio.set_run_state(run.id, "running")
         self.live.begin(run.id)
         studio.say(project.id, "start", f"Run {run.number} started: {len(cases)} {'failed ' if picks else ''}test cases on {', '.join(run.devices)}.", run.id)
@@ -253,7 +247,7 @@ class Runner:
             return "blocked"
         if not outcome.ok:
             studio.say(project.id, "retry", f"{case.code} failed: {short(outcome.actual, 120)} Running it again to be sure.", run.id)
-            self._session = None  # the second try is with a login of its own
+            self._sessions.clear()  # the second try is with a login of its own
             second = self._attempt(browse, project, run, case, device, result_id)
             tries = 2
             if second.blocked:
@@ -296,6 +290,8 @@ class Runner:
         self.live.new_case(run.id)
         browse.use_device(device)
         browse.fresh()
+        if case.kind == "permission":
+            browse.clear_cache()  # a file kept for the main user is no answer to the second one
         browse.mark()
         before: dict[str, Any] | None = None
         sent_before = docs_before = 0
@@ -312,9 +308,10 @@ class Runner:
             try:
                 action = step.get("do")
                 if action == "login":
-                    login, kept = step, self._session is not None
-                    if self._session is not None:
-                        browse.restore(self._session)
+                    session = self._sessions.get(str(step.get("as", "")))
+                    login, kept = step, session is not None
+                    if session is not None:
+                        browse.restore(session)
                         studio.add_step(result_id, n, f"{text} (the login of this run is used again)", "done", "")
                         continue
                     self._log_in(browse, project, step)
@@ -327,7 +324,7 @@ class Runner:
                             self._log_in(browse, project, login)
                             browse.goto(str(step["url"]))
                             browse.wait_until_quiet()
-                        if inside.login_shown(browse, login):
+                        if inside.login_shown(browse, login) and case.kind != "permission":  # there it is a good answer
                             raise inside.LoginProblem("The app shows the login form again when this page is opened, right after a login that worked.")
                 elif action == "fill":
                     browse.fill(str(step["sel"]), str(step.get("value", "")))
@@ -366,7 +363,7 @@ class Runner:
         notes: list[str] = []
         for check in case.checks:
             try:
-                ok, actual = self._check(check, browse, state, before, sent_before, docs_before)
+                ok, actual = self._check(check, browse, state, before, sent_before, docs_before, login)
             except StepProblem as problem:
                 ok, actual = False, f"The check could not be done: {problem}"
             if not ok:
@@ -382,17 +379,19 @@ class Runner:
 
     def _log_in(self, browse: Browse, project: Project, step: dict[str, Any]) -> None:
         """A real login. When it fails twice, no other case of this run tries: too many tries lock an account."""
-        if self._no_login:
-            raise inside.LoginProblem(self._no_login)
-        self._session = None
+        account = str(step.get("as", ""))
+        secret = project.other_secret if account == access.OTHER else project.login_secret
+        if account in self._no_login:
+            raise inside.LoginProblem(self._no_login[account])
+        self._sessions.pop(account, None)
         try:
-            self._session = inside.log_in(browse, step, project.login_secret)
+            self._sessions[account] = inside.log_in(browse, step, secret)
         except inside.LoginProblem:
             browse.fresh()
             try:
-                self._session = inside.log_in(browse, step, project.login_secret)
+                self._sessions[account] = inside.log_in(browse, step, secret)
             except inside.LoginProblem as problem:
-                self._no_login = str(problem)
+                self._no_login[account] = str(problem)
                 raise
         browse.mark()  # what the login page did is not a result of this case
 
@@ -418,7 +417,7 @@ class Runner:
     # ---------------------------------------------------------------- checks
 
     def _check(self, check: dict[str, Any], browse: Browse, state: dict[str, Any], before: dict[str, Any] | None,
-               sent_before: int, docs_before: int = 0) -> tuple[bool, str]:
+               sent_before: int, docs_before: int = 0, login: dict[str, Any] | None = None) -> tuple[bool, str]:
         """(passed, the actual result in words)."""
         name = check.get("check")
         traffic = browse.traffic
@@ -472,6 +471,8 @@ class Runner:
             if len(value) > limit:
                 return False, f"{check.get('field', 'The field')} took {len(value)} characters (the limit is {limit})."
             return True, ""
+        if name == "private" and login is not None:
+            return access.check(browse, login, check, state)
         if name in ("accepted", "rejected"):
             return self._form_check(name, browse, state, before or {}, sent_before, docs_before)
         if name in ("logged_in", "not_logged_in"):
