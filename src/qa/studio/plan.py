@@ -106,6 +106,31 @@ def asks_for_a_reset(form: dict[str, Any], page: dict[str, Any]) -> bool:
     return not any(is_password(f) for f in form.get("fields") or []) and bool(re.search(r"forgot|forgotten|reset|recover", words, re.I))
 
 
+_PERSON = re.compile(r"\buser ?name\b|\bmember\b|\bcolleague\b", re.I)
+
+
+def names_a_person(f: dict[str, Any]) -> bool:
+    """A field for the user name of somebody who has an account."""
+    return f.get("tag") == "input" and f.get("type") in ("text", "search", "") and bool(_PERSON.search(_words(f)))
+
+
+def needs_a_person(form: dict[str, Any], page: dict[str, Any]) -> bool:
+    """A form behind the login that asks for another user ("Add member"). QA Bot knows no other user, so it cannot
+    send valid data."""
+    return bool(page.get("login")) and any(names_a_person(f) for f in form.get("fields") or [])
+
+
+# A thing with a name (a project, a team) often must have a name that is new: each try gets its own number.
+NEW_NAME = "QA test {number}"
+_THING = re.compile(r"\b(?:project|team|group|repo|repository|product|item|company|folder|file|list|channel|board|event|course|category|label|"
+                    r"tag|workspace|department|organi[sz]ation|package|branch|page|document|role)\b.{0,12}\bname\b", re.I)
+
+
+def fresh(value: str, number: int) -> str:
+    """The value to type now, with the number of this try."""
+    return value.replace("{number}", f"{number % 1_000_000:06d}")
+
+
 def form_name(form: dict[str, Any], page: dict[str, Any]) -> str:
     fields = form.get("fields") or []
     submit = str((form.get("submit") or {}).get("text") or "").strip()
@@ -166,6 +191,11 @@ def valid_value(f: dict[str, Any], n: int = 1) -> tuple[str, str]:
         value = "Sri Lanka"
     elif "address" in words or "street" in words:
         value = "12 Test Street"
+    elif _THING.search(words):
+        limit = int(f.get("maxlength") or 0)
+        if not limit or limit >= len(fresh(NEW_NAME, 0)):
+            return "fill", NEW_NAME
+        value = "Test value"
     elif "first" in words:
         value = "Test"
     elif "last" in words or "surname" in words:
@@ -225,7 +255,8 @@ def fill_steps(fields: list[dict[str, Any]], *, empty: str = "", replace: dict[s
         if action != "tick":
             step["value"] = value
         steps.append(step)
-        data.append(f"{label} = {_short(value) if action != 'tick' else 'ticked'}")
+        shown = value.replace("{number}", "and a new number") if value == NEW_NAME else _short(value)
+        data.append(f"{label} = {shown if action != 'tick' else 'ticked'}")
     return steps, data
 
 
@@ -290,9 +321,10 @@ def form_cases(form: dict[str, Any], page: dict[str, Any], login: tuple[str, str
                                "The login is refused with a message, and no one is logged in.", "; ".join(data), changes_data=sends))
     elif click:
         steps, data = fill_steps(fields)
-        found.append(Draft(feature, f"{name} with valid data", "positive", "high", url, open_step + steps + click,
-                           [{"check": "accepted"}], "The form is accepted: no error message and no server error.",
-                           "; ".join(data), changes_data=sends))
+        if not needs_a_person(form, page):
+            found.append(Draft(feature, f"{name} with valid data", "positive", "high", url, open_step + steps + click,
+                               [{"check": "accepted"}], "The form is accepted: no error message and no server error.",
+                               "; ".join(data), changes_data=sends))
         required = [f for f in fields if f.get("required") and f.get("type") not in ("checkbox", "radio", "hidden")]
         for f in required[:MAX_REQUIRED_CASES]:
             steps, data = fill_steps(fields, empty=str(f["sel"]))

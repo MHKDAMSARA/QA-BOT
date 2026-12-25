@@ -25,6 +25,7 @@ DEVICES = ("desktop", "tablet", "phone")
 CASE_KINDS = ("positive", "negative", "boundary", "layout", "access", "speed")
 PRIORITIES = ("high", "medium", "low")
 RESULT_STATES = ("waiting", "running", "passed", "failed", "blocked", "skipped")
+PAGE_LIMITS = (0, 25, 50, 100)  # how many pages of a web app are read; 0: the usual few
 BUG_STATES = ("new", "confirmed", "fixed", "retest", "closed")
 SEVERITY_OF = {"high": "high", "medium": "medium", "low": "low"}
 
@@ -42,7 +43,8 @@ CREATE TABLE IF NOT EXISTS projects (
   devices TEXT NOT NULL,
   state TEXT NOT NULL DEFAULT 'new',
   note TEXT NOT NULL DEFAULT '',
-  created_at TEXT NOT NULL
+  created_at TEXT NOT NULL,
+  max_pages INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS pages (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -83,6 +85,7 @@ CREATE TABLE IF NOT EXISTS runs (
   started_at TEXT NOT NULL DEFAULT '',
   ended_at TEXT NOT NULL DEFAULT '',
   note TEXT NOT NULL DEFAULT '',
+  picks TEXT NOT NULL DEFAULT '',
   UNIQUE (project_id, number)
 );
 CREATE TABLE IF NOT EXISTS results (
@@ -169,6 +172,7 @@ class Project:
     state: str
     note: str
     created_at: str
+    max_pages: int = 0
 
 
 @dataclass
@@ -205,6 +209,7 @@ class Run:
     started_at: str
     ended_at: str
     note: str
+    picks: list[tuple[int, str]] = field(default_factory=list)  # (case id, screen): only these; empty: all tests
 
 
 @dataclass
@@ -276,6 +281,10 @@ class Studio:
             columns = {row[1] for row in conn.execute("PRAGMA table_info(cases)")}
             if "retired" not in columns:  # a file from before the column existed
                 conn.execute("ALTER TABLE cases ADD COLUMN retired INTEGER NOT NULL DEFAULT 0")
+            if "max_pages" not in {row[1] for row in conn.execute("PRAGMA table_info(projects)")}:
+                conn.execute("ALTER TABLE projects ADD COLUMN max_pages INTEGER NOT NULL DEFAULT 0")
+            if "picks" not in {row[1] for row in conn.execute("PRAGMA table_info(runs)")}:
+                conn.execute("ALTER TABLE runs ADD COLUMN picks TEXT NOT NULL DEFAULT ''")
             conn.execute("INSERT OR IGNORE INTO meta (key, value) VALUES ('schema', ?)", (str(SCHEMA_VERSION),))
 
     @contextmanager
@@ -320,11 +329,13 @@ class Studio:
             conn.execute("UPDATE projects SET state = ?, note = ? WHERE id = ?", (state, note, project_id))
 
     def update_project(self, project_id: int, **values: Any) -> None:
-        allowed = {"name", "description", "devices", "may_change", "login_user", "login_secret"}
+        allowed = {"name", "description", "devices", "may_change", "login_user", "login_secret", "max_pages"}
         sets, args = [], []
         for key, value in values.items():
             if key not in allowed:
                 raise StudioError(f"{key} cannot be changed.")
+            if key == "max_pages" and value not in PAGE_LIMITS:
+                raise StudioError("This number of pages is not one of the choices.")
             sets.append(f"{key} = ?")
             args.append(json.dumps(value) if key == "devices" else int(value) if key == "may_change" else value)
         if sets:
@@ -448,6 +459,9 @@ class Studio:
             ids = [row["id"] for row in conn.execute("SELECT id FROM cases WHERE project_id = ? AND source = ? AND retired = 0",
                                                      (project_id, source)) if row["id"] not in keep]
             conn.executemany("UPDATE cases SET retired = 1 WHERE id = ?", [(i,) for i in ids])
+            # No run can close the bugs of such a case any more: a person looks if they are gone.
+            conn.executemany("UPDATE bugs SET state = 'retest', updated_at = ? WHERE case_id = ? AND state IN ('new', 'confirmed', 'fixed')",
+                             [(now(), i) for i in ids])
         return len(ids)
 
     def last_picture(self, run_id: int) -> str:
@@ -466,12 +480,13 @@ class Studio:
 
     # ---------------------------------------------------------------- runs
 
-    def add_run(self, project_id: int, devices: list[str]) -> Run:
+    def add_run(self, project_id: int, devices: list[str], picks: list[tuple[int, str]] | None = None) -> Run:
+        """A new run in the queue. ``picks``: only these tests, as (case id, screen)."""
         with self._conn() as conn:
             number = conn.execute("SELECT COALESCE(MAX(number), 0) + 1 FROM runs WHERE project_id = ?", (project_id,)).fetchone()[0]
             cur = conn.execute(
-                "INSERT INTO runs (project_id, number, state, devices, created_at) VALUES (?, ?, 'queued', ?, ?)",
-                (project_id, number, json.dumps(devices), now()),
+                "INSERT INTO runs (project_id, number, state, devices, created_at, picks) VALUES (?, ?, 'queued', ?, ?, ?)",
+                (project_id, number, json.dumps(devices), now(), json.dumps(picks) if picks else ""),
             )
             run_id = int(cur.lastrowid or 0)
         return self.run(run_id)
@@ -490,6 +505,20 @@ class Studio:
             else:
                 rows = conn.execute("SELECT * FROM runs WHERE project_id = ? ORDER BY id DESC LIMIT ?", (project_id, limit)).fetchall()
         return [_run(row) for row in rows]
+
+    def latest(self, project_id: int) -> tuple[Run | None, list[Run], list[Result]]:
+        """Where the app stands: the newest run of all tests, the runs of only some tests after it, and the results of
+        both together (the newest result of each test and screen)."""
+        with self._conn() as conn:
+            row = conn.execute("SELECT * FROM runs WHERE project_id = ? AND picks = '' ORDER BY id DESC LIMIT 1", (project_id,)).fetchone()
+            if row is None:
+                return None, [], []
+            full = _run(row)
+            again = [_run(r) for r in conn.execute("SELECT * FROM runs WHERE project_id = ? AND id > ? ORDER BY id", (project_id, full.id))]
+        found = {(r.case_id, r.device): r for r in self.results(full.id)}
+        for run in again:
+            found.update({(r.case_id, r.device): r for r in self.results(run.id) if r.state in ("passed", "failed", "blocked")})
+        return full, again, list(found.values())
 
     def set_run_state(self, run_id: int, state: str, note: str = "") -> None:
         column = {"running": "started_at", "done": "ended_at", "stopped": "ended_at", "failed": "ended_at"}.get(state)
@@ -541,6 +570,14 @@ class Studio:
     def set_result_state(self, result_id: int, state: str) -> None:
         with self._conn() as conn:
             conn.execute("UPDATE results SET state = ? WHERE id = ?", (state, result_id))
+
+    @staticmethod
+    def count(results: list[Result]) -> dict[str, int]:
+        found = dict.fromkeys(RESULT_STATES, 0)
+        for result in results:
+            found[result.state] += 1
+        found["total"] = len(results)
+        return found
 
     def counts(self, run_id: int) -> dict[str, int]:
         found = dict.fromkeys(RESULT_STATES, 0)
@@ -678,6 +715,7 @@ def _case(row: sqlite3.Row) -> Case:
 def _run(row: sqlite3.Row) -> Run:
     data = dict(row)
     data["devices"] = json.loads(data["devices"])
+    data["picks"] = [(int(case_id), str(device)) for case_id, device in json.loads(data["picks"] or "[]")]
     return Run(**data)
 
 

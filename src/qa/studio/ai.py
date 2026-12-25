@@ -182,6 +182,8 @@ def to_draft(case: AiCase, page: dict[str, Any], items: list[dict[str, Any]], fe
             checks.append(wanted)
     if not checks or len(steps) <= before:
         return None
+    if page.get("login") and {"check": "accepted"} in checks and any(plan.names_a_person(items[s.element - 1]) for s in case.steps if s.do == "fill"):
+        return None  # the model knows no other user of the app
     title = re.sub(r"\s+", " ", case.title).strip()
     return plan.Draft(feature, title, case.kind, case.priority, str(page["url"]), steps, checks, case.expected.strip(),
                       "; ".join(data), changes_data=sends, source="ai")

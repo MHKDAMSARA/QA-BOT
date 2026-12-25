@@ -9,6 +9,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
+from qa.studio import plan
 from qa.studio.db import Bug, Case, Project, Result, Run
 from qa.studio.explore import normal, worth_opening
 from qa.studio.inside import login_step
@@ -41,6 +42,12 @@ def verdict(counts: Mapping[str, int]) -> tuple[str, str]:
 def outcome(run: Run, counts: Mapping[str, int]) -> tuple[str, str | None]:
     """The colour and the words of a run. "Done" says only that it ended, so a run that ended says how."""
     return verdict(counts) if run.state == "done" else (run.state, None)
+
+
+def failed_tests(cases: Iterable[Case], results: Iterable[Result]) -> list[tuple[int, str]]:
+    """What "Run failed tests" runs: (case id, screen) of each failure whose case still can run."""
+    can_run = {c.id for c in cases if c.enabled}
+    return [(r.case_id, r.device) for r in results if r.state == "failed" and r.case_id in can_run]
 
 
 def fix_first(bugs: Iterable[Bug], limit: int = 5) -> list[Bug]:
@@ -131,7 +138,7 @@ def gaps(project: Project, pages: list[dict[str, Any]], cases: list[Case], last:
     told = " ".join(r.actual for r in results if r.state == "failed")
     unread = [url for url in unread_links(pages, project.url) if f"{url} answers " not in told]  # a broken link is a bug already
     add(len(unread), "1 page was found but not read", "{n} pages were found but not read",
-        "QA Bot reads a limited number of pages. These have no test cases.", unread)
+        "These have no test cases. “Read the app again” can read more pages.", unread)
     inside = [p for p in pages if p.get("login")]
     if project.login_user:
         if inside:
@@ -141,6 +148,9 @@ def gaps(project: Project, pages: list[dict[str, Any]], cases: list[Case], last:
                 "" if project.may_change else " A login sends a form, and sending forms is off for this app.")))
     elif login_step(pages, ("user", "secret")) is not None:
         found.append(Gap("The pages behind the login", "The app has a login, but this project has no test account."))
+    people = {plan.form_name(form, p) for p in pages for form in p.get("forms") or [] if plan.needs_a_person(form, p)}
+    add(len(people), "1 form needs another user", "{n} forms need another user",
+        "QA Bot knows no other user of the app, so it tests only what these forms refuse.", sorted(people))
     if not project.may_change:
         forms = sum(len(p.get("forms") or []) for p in pages)
         add(forms, "1 form was not sent", "{n} forms were not sent", "Sending forms is off for this app, so saving was not tested.")

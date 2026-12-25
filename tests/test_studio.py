@@ -15,13 +15,13 @@ import pytest
 
 from qa.browsercheck import find_browser
 from qa.studio import ai, plan, xlsx
-from qa.studio.browse import Browse, Guard
+from qa.studio.browse import Browse, Guard, Traffic
 from qa.studio.db import Studio, StudioError
 from qa.studio.explore import explore, normal, worth_opening
 from qa.lab.android import Adb
 from qa.studio.android import AndroidLab
 from qa.studio.live import LiveScreen
-from qa.studio.run import Runner, bug_title, describe
+from qa.studio.run import Runner, bug_title, describe, says_not_found
 from qa.studio.web import check_url
 from qa.studio.worker import Worker, add_draft
 from tests import studio_app
@@ -129,6 +129,68 @@ def test_a_reset_form_may_answer_every_name_the_same_way() -> None:
     assert plan.is_email({"label": "Email address"}) and not plan.is_email({"label": "Username or email"})
 
 
+def _field(label: str, **more: object) -> dict:
+    return {"sel": "#f", "tag": "input", "type": "text", "name": "", "label": label, "required": True, **more}
+
+
+def test_a_thing_gets_a_new_name_at_each_try_and_a_person_keeps_theirs() -> None:
+    assert plan.valid_value(_field("Project name")) == ("fill", plan.NEW_NAME)
+    assert plan.fresh(plan.NEW_NAME, 1_234_567) == "QA test 234567" and plan.fresh("as it is", 5) == "as it is"
+    assert plan.valid_value(_field("Project name", maxlength=8)) == ("fill", "Test val")
+    assert plan.valid_value(_field("Your name")) == ("fill", "Test User") and plan.valid_value(_field("Last name")) == ("fill", "User")
+    _steps, data = plan.fill_steps([_field("Team name")])
+    assert data == ["Team name = QA test and a new number"]
+
+
+def test_a_form_that_needs_another_user_gets_no_valid_data_case() -> None:
+    form = {"sel": "form", "method": "script", "submit": {"sel": "#go", "text": "Add Member"}, "fields": [_field("Person’s username")]}
+    page = {"url": "http://x/#/departments/4", "title": "Departments", "forms": [form], "links": []}
+    inside_app = {**page, "login": {"do": "login"}}
+    assert [d.title for d in plan.form_cases(form, inside_app, None)] == ["Add Member with Person’s username empty is refused"]
+    assert "Add Member with valid data" in [d.title for d in plan.form_cases(form, page, None)]  # a visitor may choose a name
+
+
+def test_a_form_that_is_cleared_after_saving_was_accepted() -> None:
+    class Page:
+        def __init__(self, status: int) -> None:
+            self.traffic = Traffic()
+            self.traffic.sent = ["POST /old", "POST /api/tickets"]
+            self.traffic.answers = [("POST http://x/old", 500 if status == 1 else 200), ("POST http://x/api/tickets?a=1", 201 if status == 1 else status)]
+
+    def answer(status: int, before: list[str], after: list[str]) -> bool:
+        page = Page(status)
+        page.traffic.answers = page.traffic.answers[1:]
+        return Runner._form_check("accepted", page, {"invalid": after, "text": "a"}, {"invalid": before, "text": "b"}, 1, 0)[0]  # type: ignore[arg-type]
+
+    empty = ["title: Please fill out this field."]
+    assert answer(201, [], empty)  # saved, then cleared
+    assert not answer(400, [], empty)  # the server refused it
+    assert not answer(201, empty, empty)  # it was missing before the click already
+
+
+def test_the_bugs_of_a_case_that_is_gone_wait_for_a_retest(tmp_path: Path) -> None:
+    studio = _studio(tmp_path)
+    project = studio.add_project(name="Shop", url="http://x/", description="", devices=["desktop"], may_change=False)
+    run = studio.add_run(project.id, ["desktop"])
+    ids = []
+    for n in range(2):
+        case = studio.add_case(project.id, feature="F", title=f"T{n}", kind="positive", priority="low", page_url="", steps=[], checks=[], expected="E")
+        studio.file_bug(project.id, title="B", severity="low", case_id=case.id, run_id=run.id, device="desktop", expected="", actual="", fingerprint=f"{n}")
+        ids.append(case.id)
+    assert studio.retire_cases(project.id, "rule", {ids[0]}) == 1
+    assert {b.case_id: b.state for b in studio.bugs(project.id)} == {ids[0]: "new", ids[1]: "retest"}
+
+
+@pytest.mark.skipif(find_browser() is None, reason="needs Edge, Chrome or Chromium")
+def test_a_helper_that_screen_readers_skip_needs_no_label(tmp_path: Path) -> None:
+    page = tmp_path / "p.html"
+    page.write_text("<!doctype html><textarea id=helper aria-hidden=true tabindex=-1></textarea><textarea id=reached aria-hidden=true></textarea>"
+                    "<input id=plain>", encoding="utf-8")
+    with Browse("http://127.0.0.1:9/") as browse:
+        browse.cdp.call("Page.setDocumentContent", {"frameId": browse._frame, "html": page.read_text(encoding="utf-8")})
+        assert browse.snapshot()["unlabelled"] == ["#reached", "#plain"]
+
+
 def test_page_cases_and_names() -> None:
     page = {**CONTACT_PAGE, "links": [{"href": "http://127.0.0.1:9/", "text": "Home"}], "noAlt": []}
     titles = [d.title for d in plan.page_cases(page, first=True)]
@@ -195,6 +257,48 @@ def test_a_route_after_the_hash_is_a_page_and_opens_again(tmp_path: Path) -> Non
     finally:
         server.shutdown()
         server.server_close()
+
+
+@pytest.mark.parametrize("heading", ["Not Found", "404", "Page not found", "404 - Page Not Found", "Error 404", "This page could not be found.",
+                                     "The page cannot be found", "404 | Not found"])
+def test_a_page_that_says_it_does_not_exist(heading: str) -> None:
+    assert says_not_found(heading)
+
+
+@pytest.mark.parametrize("heading", ["", "Lost and found", "404 Main Street", "Orders", "Bugs not found by tests", "Not found? Ask us", "Founders"])
+def test_other_headings_are_pages(heading: str) -> None:
+    assert not says_not_found(heading)
+
+
+@pytest.mark.skipif(find_browser() is None, reason="needs Edge, Chrome or Chromium")
+def test_a_link_to_a_route_that_a_script_app_does_not_know_is_a_bug(tmp_path: Path) -> None:
+    class App(BaseHTTPRequestHandler):
+        def log_message(self, *_args: object) -> None: ...
+
+        def do_GET(self) -> None:  # noqa: N802
+            body = (b"<!doctype html><html lang=en><title>App</title><a href='#/one'>One</a> <a href='#/oneview=two'>Two</a><h1 id=t></h1>"
+                    b"<script>const show = () => t.textContent = ['', '#/one'].includes(location.hash) ? 'Page' : 'Not Found';"
+                    b"onhashchange = show; show()</script>")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), App)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        studio = _studio(tmp_path)
+        project = studio.add_project(name="App", url=f"http://127.0.0.1:{server.server_address[1]}/", description="", devices=["desktop"],
+                                     may_change=False)
+        worker = Worker(studio, tmp_path)
+        worker._prepare(project.id)
+        Runner(studio, worker.shots).run(studio.add_run(project.id, ["desktop"]).id)
+    finally:
+        server.shutdown()
+        server.server_close()
+    bugs = [b for b in studio.bugs(project.id) if "does not open" in b.title]
+    assert len(bugs) == 1 and "the page says “Not Found”" in bugs[0].actual
 
 
 def test_a_hidden_send_button_is_enter_and_a_slow_answer_is_awaited() -> None:

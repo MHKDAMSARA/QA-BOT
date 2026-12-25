@@ -14,13 +14,14 @@ from __future__ import annotations
 import re
 import shutil
 import time
+import urllib.parse
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from qa import devtools
-from qa.studio import inside
+from qa.studio import inside, plan
 from qa.studio.browse import Browse, NotShown, StepProblem
 from qa.studio.db import Case, Project, Run, Studio
 from qa.studio.live import LiveScreen
@@ -133,6 +134,17 @@ def _crash_title(title: str) -> str:
     return f"{title}: the app crashes"
 
 
+# A script app has no 404 for "#/no/such/page": the server answers 200, and the app itself says that nothing is there.
+_NOT_FOUND = re.compile(r"(?:error )?404(?: error)?(?:\W+(?:page )?not found)?[.!]?|"
+                        r"(?:sorry, )?(?:the |this )?(?:page )?(?:(?:was |is |could |can)?not )(?:be )?found[.!]?", re.I)
+_HEADING_JS = "((e) => e ? e.innerText.trim() : '')([...document.querySelectorAll('h1, h2')].find(e => e.offsetParent !== null))"
+
+
+def says_not_found(heading: str) -> bool:
+    """The first heading of a page says that the page does not exist, and nothing else."""
+    return bool(_NOT_FOUND.fullmatch(" ".join(heading.split())))
+
+
 class Runner:
     # An error of this kind ends the whole run (the browser or the test machine is gone).
     FATAL: tuple[type[Exception], ...] = (devtools.BrowserError,)
@@ -157,11 +169,15 @@ class Runner:
         run = studio.run(run_id)
         project = studio.project(run.project_id)
         cases = studio.cases(project.id, enabled_only=True)
+        picks = set(run.picks)
+        if picks:
+            cases = [case for case in cases if any((case.id, device) in picks for device in run.devices)]
         shutil.rmtree(self.shots / str(run.id), ignore_errors=True)  # pictures of an older run with the same id
-        jobs = [(case, device, studio.add_result(run.id, case.id, device)) for device in run.devices for case in cases]
+        jobs = [(case, device, studio.add_result(run.id, case.id, device)) for device in run.devices for case in cases
+                if not picks or (case.id, device) in picks]
         studio.set_run_state(run.id, "running")
         self.live.begin(run.id)
-        studio.say(project.id, "start", f"Run {run.number} started: {len(cases)} test cases on {', '.join(run.devices)}.", run.id)
+        studio.say(project.id, "start", f"Run {run.number} started: {len(cases)} {'failed ' if picks else ''}test cases on {', '.join(run.devices)}.", run.id)
         passed_everywhere: dict[int, bool] = {case.id: True for case in cases}
         try:
             with self._open(project) as browse:
@@ -286,7 +302,10 @@ class Runner:
         last = 0
         login: dict[str, Any] | None = None
         kept = False  # logged in with the session of an earlier case, which the app may have ended
+        number = int(time.time())
         for n, step in enumerate(case.steps, start=1):
+            if step.get("do") == "fill":
+                step = {**step, "value": plan.fresh(str(step.get("value", "")), number)}
             last = n
             text = describe(step)
             self.live.doing(run.id, text if step.get("do") != "secret" else "Type the test password")
@@ -407,6 +426,9 @@ class Runner:
             status = traffic.documents[-1][1] if traffic.documents else 200
             if str(state.get("url", "")).startswith("chrome-error://") or status >= 400:
                 return False, f"The page answered with status {status}." if status >= 400 else "The page could not be opened."
+            heading = str(browse.evaluate(_HEADING_JS) or "")
+            if says_not_found(heading):
+                return False, f"The app links to this address, but the page says “{heading[:60]}”."
             return True, ""
         if name == "no_script_errors":
             if traffic.script_errors:
@@ -485,6 +507,9 @@ class Runner:
         new_page = len(traffic.documents) > docs_before
         # On a new page, empty fields of a fresh form are not a sign of anything.
         invalid = [] if new_page else state.get("invalid") or []
+        if name == "accepted" and _saved(sent, traffic.answers):
+            # The server took the data, and the page cleared the form for the next one: its empty fields are no refusal.
+            invalid = [field for field in invalid if field in (before.get("invalid") or [])]
         signs = bool(invalid or alerts or new_words or int(state.get("ariaInvalid", 0)) > int(before.get("ariaInvalid", 0)))
         moved = bool(before) and state.get("url") != before.get("url")
         if name == "rejected":
@@ -508,6 +533,16 @@ class Runner:
         if not sent and not moved and new_text == old_text:
             return False, "Nothing happened after sending: no request, no new page and no message."
         return True, ""
+
+
+def _saved(sent: list[str], answers: list[tuple[str, int]]) -> bool:
+    """Everything that was sent since the click was answered with a success. ``sent``: "POST /path"; ``answers``: "POST full address"."""
+    got = []
+    for answer, status in answers:
+        verb, _, url = answer.partition(" ")
+        if f"{verb} {urllib.parse.urlsplit(url).path or '/'}" in sent:
+            got.append(status)
+    return bool(got) and all(200 <= status < 300 for status in got)
 
 
 def _ms(started: float) -> int:

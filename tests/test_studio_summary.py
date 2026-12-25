@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import sqlite3
+from contextlib import nullcontext
 from pathlib import Path
 
 import pytest
@@ -170,3 +172,129 @@ def test_the_first_run_has_nothing_to_compare_with(tmp_path: Path) -> None:
     home, overview = _page(web, "/"), _page(web, f"/p/{project.id}")
     assert "All passed" in home and "Fix these first" not in home and "since run" not in home
     assert "What changed" not in overview and 'id="not-tested"' in overview
+
+
+# ---- how many pages are read --------------------------------------------------------
+
+
+def test_the_number_of_pages_to_read_is_chosen_for_a_project(tmp_path: Path) -> None:
+    studio, web, project = _app(tmp_path)
+    asked: list[int] = []
+    web.worker.prepare = asked.append  # type: ignore[method-assign]
+    assert project.max_pages == 0 and "The usual few pages" in _page(web, f"/p/{project.id}")
+    answer = web.post(f"/p/{project.id}/prepare", {"pages": "50"}, "c")
+    assert answer is not None and answer.status == 303 and asked == [project.id]
+    assert studio.project(project.id).max_pages == 50 and '<option value="50" selected>' in _page(web, f"/p/{project.id}")
+    web.post(f"/p/{project.id}/prepare", {}, "c")  # the choice stays
+    assert studio.project(project.id).max_pages == 50
+    web.post(f"/p/{project.id}/prepare", {"pages": "99999"}, "c")
+    assert studio.project(project.id).max_pages == 50 and len(asked) == 2
+
+
+def test_a_file_from_before_the_page_limit_still_opens(tmp_path: Path) -> None:
+    studio, _web, project = _app(tmp_path)
+    with sqlite3.connect(studio.path) as conn:
+        conn.execute("ALTER TABLE projects DROP COLUMN max_pages")
+    conn.close()
+    assert Studio(studio.path).project(project.id).max_pages == 0
+
+
+def test_the_worker_reads_as_many_pages_as_chosen(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from qa.studio import worker as module
+
+    studio, web, project = _app(tmp_path)
+    asked: list[int] = []
+
+    def reader(_browse: object, _url: str, *, max_pages: int, say: object) -> list[dict]:
+        asked.append(max_pages)
+        return []
+
+    monkeypatch.setattr(module, "explore", reader)
+    web.worker._factory = lambda _url: nullcontext()  # type: ignore[method-assign, assignment]
+    web.worker._prepare(project.id)
+    studio.update_project(project.id, max_pages=25)
+    web.worker._prepare(project.id)
+    assert asked == [module.MAX_PAGES, 25]
+
+
+# ---- run only the failed tests --------------------------------------------------------
+
+
+def _bug(studio: Studio, project: Project, case: Case, run: Run) -> int:
+    return studio.file_bug(project.id, title="It breaks", severity="high", case_id=case.id, run_id=run.id, device="desktop", expected="",
+                           actual="", fingerprint=f"case:{case.id}:opens")[0].id
+
+
+def test_the_failed_tests_are_run_again_and_nothing_else(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from qa.studio.run import Runner
+
+    studio, web, project = _app(tmp_path, devices=("desktop", "phone"))
+    a, b, off = (studio.add_case(project.id, feature="Pages", title=t, kind="positive", priority="high", page_url="http://x/", steps=[],
+                                 checks=[{"check": "opens"}], expected="E") for t in ("A", "B", "Off"))
+    full = studio.add_run(project.id, ["desktop", "phone"])
+    for case, device, state in ((a, "desktop", "passed"), (a, "phone", "failed"), (b, "desktop", "failed"), (b, "phone", "passed"),
+                                (off, "desktop", "failed"), (off, "phone", "passed")):
+        studio.finish_result(studio.add_result(full.id, case.id, device).id, state, "", 1, 1)
+    studio.set_run_state(full.id, "done")
+    studio.update_case(off.id, enabled=False)
+    bug_a, bug_b = _bug(studio, project, a, full), _bug(studio, project, b, full)
+    web.worker._jobs.put = lambda _job: None  # type: ignore[method-assign]
+    web.worker.start = lambda: None  # type: ignore[method-assign]
+    for path in (f"/p/{project.id}", f"/run/{full.id}"):
+        assert "Run 2 failed tests" in _page(web, path)
+    answer = web.post(f"/p/{project.id}/run-failed", {}, "c")
+    again = studio.runs(project.id, limit=1)[0]
+    assert answer is not None and answer.status == 303 and again.picks == [(a.id, "phone"), (b.id, "desktop")]
+    assert "failed tests</button>" not in _page(web, f"/p/{project.id}")  # a run waits already
+    second = web.post(f"/p/{project.id}/run-failed", {}, "c")
+    assert second is not None and b"A run is not finished yet" in second.body and len(studio.runs(project.id)) == 2
+
+    def one(self: Runner, _browse: object, _project: object, _run: object, case: Case, _device: str, result_id: int) -> str:
+        state = "passed" if case.id == a.id else "failed"
+        self.studio.finish_result(result_id, state, "", 1, 1)
+        return state
+
+    monkeypatch.setattr(Runner, "_one", one)
+    Runner(studio, tmp_path / "shots", browse_factory=lambda _url: nullcontext()).run(again.id)  # type: ignore[arg-type, return-value]
+    assert [(r.case_id, r.device, r.state) for r in studio.results(again.id)] == [(b.id, "desktop", "failed"), (a.id, "phone", "passed")]
+    assert studio.bug(bug_a).state == "closed" and studio.bug(bug_b).state == "new"
+
+
+def test_the_dashboard_counts_all_tests_after_a_run_of_the_failed_ones(tmp_path: Path) -> None:
+    studio, web, project = _app(tmp_path)
+    cases = [_case(studio, project, t) for t in "ABCD"]
+    _run(studio, project, {c.id: "passed" for c in cases})
+    full = _run(studio, project, {cases[0].id: "passed", cases[1].id: "passed", cases[2].id: "failed", cases[3].id: "failed"})
+    again = studio.add_run(project.id, ["desktop"], [(cases[2].id, "desktop"), (cases[3].id, "desktop")])
+    studio.finish_result(studio.add_result(again.id, cases[2].id, "desktop").id, "passed", "", 1, 1)
+    waiting = studio.add_result(again.id, cases[3].id, "desktop")
+    assert studio.count(studio.latest(project.id)[2])["failed"] == 1  # a test that waits keeps its last result
+    studio.finish_result(waiting.id, "failed", "", 1, 1)
+    studio.set_run_state(again.id, "done")
+    last, later, results = studio.latest(project.id)
+    assert last is not None and last.id == full.id and [r.id for r in later] == [again.id]
+    assert studio.count(results) == {**studio.count([]), "passed": 3, "failed": 1, "total": 4}
+    home, overview = _page(web, "/"), _page(web, f"/p/{project.id}")
+    assert "Run 2 and 3" in home and "failed tests only" in home and "1 now fail since run 1" in home and "75%" in home
+    assert "75%" in overview and "which ran only failed tests" in overview and "Run 1 failed test<" in overview
+    assert "is not in the newest run" not in overview  # the two tests that did not run again are not missing
+    assert "Run 3 · failed tests only" in _page(web, f"/run/{again.id}") and "failed tests only" in _page(web, f"/p/{project.id}/runs")
+
+
+def test_without_a_failure_there_is_no_button(tmp_path: Path) -> None:
+    studio, web, project = _app(tmp_path)
+    case = _case(studio, project, "One")
+    refused = web.post(f"/p/{project.id}/run-failed", {}, "c")
+    assert refused is not None and b"nothing to run again" in refused.body  # no run at all yet
+    _run(studio, project, {case.id: "passed"})
+    assert "/run-failed" not in _page(web, f"/p/{project.id}")
+
+
+def test_a_file_from_before_the_picks_still_opens(tmp_path: Path) -> None:
+    studio, _web, project = _app(tmp_path)
+    run = _run(studio, project, {_case(studio, project, "One").id: "passed"})
+    with sqlite3.connect(studio.path) as conn:
+        conn.execute("ALTER TABLE runs DROP COLUMN picks")
+    conn.close()
+    opened = Studio(studio.path)
+    assert opened.run(run.id).picks == [] and opened.latest(project.id)[0] is not None

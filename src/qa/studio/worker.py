@@ -25,7 +25,7 @@ from qa.studio.browse import Browse
 from qa.studio.db import Case, Project, Studio
 from qa.studio import android, inside
 from qa.studio.desktop import DesktopRunner, app_file, read_app, template_of
-from qa.studio.explore import explore
+from qa.studio.explore import MAX_PAGES, explore
 from qa.studio.live import LiveScreen
 from qa.studio.run import Runner
 
@@ -67,8 +67,8 @@ class Worker:
         self._jobs.put(("prepare", project_id))
         self.start()
 
-    def run(self, project_id: int, devices: list[str]) -> int:
-        run = self.studio.add_run(project_id, devices)
+    def run(self, project_id: int, devices: list[str], picks: list[tuple[int, str]] | None = None) -> int:
+        run = self.studio.add_run(project_id, devices, picks)
         self._jobs.put(("run", run.id))
         self.start()
         return run.id
@@ -156,9 +156,10 @@ class Worker:
         say(f"Opening {project.url} in a fresh browser.")
         try:
             with self._factory(project.url) as browse:
-                pages = explore(browse, project.url, say=say)
+                pages = explore(browse, project.url, max_pages=project.max_pages or MAX_PAGES, say=say)
                 if pages and project.login_user and project.may_change:
-                    pages += inside.explore_inside(browse, project.url, pages, (project.login_user, project.login_secret), say=say)
+                    pages += inside.explore_inside(browse, project.url, pages, (project.login_user, project.login_secret),
+                                                   max_pages=project.max_pages or inside.MAX_PAGES, say=say)
                 elif pages and project.login_user:
                     say("The pages behind the login were not read: a login sends a form, and sending forms is off for this app.")
         except devtools.BrowserError as err:
@@ -198,7 +199,7 @@ class Worker:
         retired = studio.retire_cases(project_id, "rule", kept)
         studio.say(project_id, "plan", f"Wrote {len(drafts)} test cases from the fixed QA rules"
                    + (f" ({new} new)" if new != len(drafts) else "")
-                   + (f"; {retired} are no longer in the app and were retired." if retired else "."))
+                   + (f"; {retired} are no longer in the app and were retired (their open bugs wait for a retest)." if retired else "."))
 
     def _prepare_desktop(self, project: Project) -> None:
         studio = self.studio

@@ -170,7 +170,9 @@ SNAPSHOT_JS = r"""
     .filter(b => vis(b) && !b.form).slice(0, 30).map(b => ({ sel: path(b), text: text(b) })).filter(b => b.text);
   const links = [...document.querySelectorAll('a[href]')].filter(vis).slice(0, 300)
     .map(a => ({ href: a.href, text: text(a), sel: path(a) }));
-  const unlabelled = [...document.querySelectorAll('input, select, textarea')].filter(f => vis(f)
+  // Hidden from screen readers and not reached with the Tab key: a helper of the page, not a field for a person.
+  const helper = (f) => f.tabIndex < 0 && !!f.closest('[aria-hidden=true]');
+  const unlabelled = [...document.querySelectorAll('input, select, textarea')].filter(f => vis(f) && !helper(f)
     && !skip.includes((f.type || '').toLowerCase()) && !(f.labels && f.labels.length)
     && !f.getAttribute('aria-label') && !f.getAttribute('aria-labelledby') && !f.title).map(path).slice(0, 20);
   const noAlt = [...document.images].filter(i => vis(i) && !i.hasAttribute('alt')).map(i => i.currentSrc || i.src).slice(0, 20);

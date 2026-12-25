@@ -33,11 +33,11 @@ from qa.lab.emulator import LICENSE_URL
 from qa.lab.docker import LabError
 from qa.lab.machines import APP_FILES, TEMPLATES, Lab, template_for
 from qa.studio import android, xlsx
-from qa.studio.db import BUG_STATES, DEVICES, Bug, Case, Project, Result, Run, Studio, StudioError
+from qa.studio.db import BUG_STATES, DEVICES, PAGE_LIMITS, Bug, Case, Project, Result, Run, Studio, StudioError
 from qa.studio.desktop import app_file
 from qa.studio.icons import icon
 from qa.studio.run import describe
-from qa.studio.summary import Change, Gap, change, fix_first, gaps, not_run, outcome, percent, verdict
+from qa.studio.summary import Change, Gap, change, failed_tests, fix_first, gaps, not_run, outcome, percent, verdict
 from qa.studio.worker import Worker
 from qa.upload import safe_name
 
@@ -155,6 +155,10 @@ def type_badge(project: Project) -> Safe:
 
 def run_pill(run: Run, counts: dict[str, int]) -> Safe:
     return pill(*outcome(run, counts))
+
+
+def run_name(run: Run) -> str:
+    return f"Run {run.number}" + (" · failed tests only" if run.picks else "")
 
 
 def tally(counts: dict[str, int]) -> str:
@@ -295,8 +299,9 @@ class StudioWeb:
         cases = self.studio.cases(project.id, enabled_only=True)
         run = hubpages.form(f"/p/{project.id}/run", csrf, el("button", icon("play"), "Run all tests", type="submit", class_="primary",
                                                              disabled=busy or not cases), class_="inline")
+        again = self._again_button(project, csrf)
         crumbs = [("Projects", "/"), (project.name, f"/p/{project.id}")] if title != project.name else [("Projects", "/")]
-        return heading(title, sub=sub, crumbs=crumbs, actions=[*(extra or []), run])
+        return heading(title, sub=sub, crumbs=crumbs, actions=[*(extra or []), again, run])
 
     # -------------------------------------------------------------- routing
 
@@ -357,8 +362,12 @@ class StudioWeb:
                 return self._create(form, csrf)
             if m := re.fullmatch(rf"/p/{_ID}/run", path):
                 return self._start(int(m[1]), form)
+            if m := re.fullmatch(rf"/p/{_ID}/run-failed", path):
+                return self._start_failed(int(m[1]))
             if m := re.fullmatch(rf"/p/{_ID}/prepare", path):
                 project = self.studio.project(int(m[1]))
+                if project.kind == "web" and form.get("pages", "").isdecimal():
+                    self.studio.update_project(project.id, max_pages=int(form["pages"]))
                 self.worker.prepare(project.id)
                 return redirect(f"/p/{project.id}")
             if m := re.fullmatch(rf"/p/{_ID}/audit", path):
@@ -398,22 +407,33 @@ class StudioWeb:
 
     # ------------------------------------------------------------- projects
 
+    def _again_button(self, project: Project, csrf: str) -> Safe:
+        """Run only what fails now. Not while something runs: the list of failures would still change."""
+        if project.state in ("exploring", "planning") or self._running(project.id):
+            return Safe("")
+        failed = failed_tests(self.studio.cases(project.id), self.studio.latest(project.id)[2])
+        return hubpages.form(f"/p/{project.id}/run-failed", csrf, el("button", icon("refresh"), f"Run {len(failed)} failed test{'s' if len(failed) != 1 else ''}",
+                                                                     type="submit"), class_="inline") if failed else Safe("")
+
+    def _running(self, project_id: int) -> bool:
+        return any(r.state in ("queued", "running") for r in self.studio.runs(project_id, limit=100))
+
     def _project_numbers(self, project: Project) -> dict[str, Any]:
-        last = (self.studio.runs(project.id, limit=1) or [None])[0]
-        counts = self.studio.counts(last.id) if last else {}
-        return {"last": last, "counts": counts, "passed": counts.get("passed", 0), "ran": counts.get("passed", 0) + counts.get("failed", 0),
+        last, again, results = self.studio.latest(project.id)
+        counts = self.studio.count(results) if last else {}
+        return {"last": last, "again": again, "results": results, "counts": counts, "passed": counts.get("passed", 0), "ran": counts.get("passed", 0) + counts.get("failed", 0),
                 "bugs": self.studio.bugs(project.id, open_only=True), "cases": len(self.studio.cases(project.id))}
 
-    def _change(self, project: Project, last: Run | None) -> Change | None:
+    def _change(self, project: Project, last: Run | None, results: list[Result]) -> Change | None:
         """What is different from the run before. None when there are no two runs that ended."""
         if last is None or last.state != "done":
             return None
-        before = next((r for r in self.studio.runs(project.id, limit=50) if r.number < last.number and r.state == "done"), None)
-        return None if before is None else change(before, self.studio.results(before.id), self.studio.results(last.id))
+        before = next((r for r in self.studio.runs(project.id, limit=50) if r.number < last.number and r.state == "done" and not r.picks), None)
+        return None if before is None else change(before, self.studio.results(before.id), results)
 
-    def _gaps(self, project: Project, last: Run | None) -> list[Gap]:
+    def _gaps(self, project: Project, last: Run | None, results: list[Result]) -> list[Gap]:
         return gaps(project, [snap for _url, _title, snap in self.studio.pages(project.id)], self.studio.cases(project.id), last,
-                    self.studio.results(last.id) if last else [])
+                    results)
 
     def _change_panel(self, project: Project, found: Change) -> Safe:
         cases = {c.id: c for c in self.studio.cases(project.id, retired=True)}
@@ -483,14 +503,14 @@ class StudioWeb:
         for project in projects:
             n = self._project_numbers(project)
             last = n["last"]
-            moved, left = self._change(project, last), self._gaps(project, last)
+            moved, left = self._change(project, last, n["results"]), self._gaps(project, last, n["results"])
             where = project.url if project.kind == "web" else project.url.removeprefix("app:")
             rows.append(el("tr",
                            el("td", el("a", el("b", project.name), href=f"/p/{project.id}"), el("span", where, class_="sub")),
                            el("td", type_badge(project), class_="hide-sm"),
                            el("td", str(n["cases"]), class_="num hide-sm"),
                            el("td", run_pill(last, n["counts"]) if last else pill(project.state),
-                              el("span", f"Run {last.number} · {when(last.started_at or last.created_at)}" if last else "No run yet", class_="sub")),
+                              el("span", f"Run {last.number}{' and ' + str(n['again'][-1].number) if n['again'] else ''} · {when(last.started_at or last.created_at)}" if last else "No run yet", class_="sub")),
                            el("td", rate(n["passed"], n["ran"]), el("span", f"{moved.words()} since run {moved.before.number}", class_="sub") if moved else Safe(""),
                               class_="hide-sm"),
                            el("td", el("a", f"{len(left)} thing{'s' if len(left) != 1 else ''}", href=f"/p/{project.id}#not-tested") if left
@@ -504,7 +524,8 @@ class StudioWeb:
                                            el("tbody", *rows)), class_="scroll-x"), class_="panel")
         names = {p.id: p.name for p in projects}
         counts = {r.id: self.studio.counts(r.id) for r in runs[:8]}
-        recent = [el("tr", el("td", el("a", f"{names.get(r.project_id, '?')} · run {r.number}", href=f"/run/{r.id}")), el("td", run_pill(r, counts[r.id])),
+        recent = [el("tr", el("td", el("a", f"{names.get(r.project_id, '?')} · run {r.number}", href=f"/run/{r.id}"),
+                                       el("span", "failed tests only", class_="sub") if r.picks else Safe("")), el("td", run_pill(r, counts[r.id])),
                      el("td", tally(counts[r.id])),
                      el("td", ", ".join(r.devices), class_="hide-sm"), el("td", when(r.started_at or r.created_at), class_="faint hide-sm"))
                   for r in runs[:8]]
@@ -792,10 +813,10 @@ class StudioWeb:
                         class_="stats"))
         left: list[Safe] = []
         if last is not None:
-            counts = self.studio.counts(last.id)
+            counts = n["counts"]
             by_feature: dict[str, Counter[str]] = {}
             case_of = {c.id: c for c in self.studio.cases(project.id, retired=True)}
-            for result in self.studio.results(last.id):
+            for result in n["results"]:
                 case = case_of.get(result.case_id)
                 if case is not None:
                     by_feature.setdefault(case.feature, Counter())[result.state] += 1
@@ -808,6 +829,7 @@ class StudioWeb:
                                  el("a", icon("download"), "Excel", href=f"/run/{last.id}/export.xlsx", class_="btn small"), class_="actions-row"),
                               class_="card-head"),
                            el("p", run_pill(last, counts), f"  {tally(counts)}", class_="small"),
+                           el("p", "With the newer results of ", *self._run_links(n["again"]), ", which ran only failed tests.", class_="small") if n["again"] else Safe(""),
                            el("div", el("table", el("thead", el("tr", el("th", "Feature"), el("th", "Passed"), el("th", "Result"))),
                                         el("tbody", *rows)), class_="scroll-x") if rows else Safe(""),
                            class_="panel"))
@@ -818,11 +840,11 @@ class StudioWeb:
                        el("div", el("h2", "Open bugs"), el("a", "All bugs of this project", href=f"/p/{project.id}/bugs", class_="small"), class_="card-head"),
                        self._bug_table(bugs[:8], {}, with_project=False, short=True) if bugs else el("p", "No open bug.", class_="faint"),
                        class_="panel"))
-        moved = self._change(project, last)
+        moved = self._change(project, last, n["results"])
         if moved is not None:
             left.insert(1, self._change_panel(project, moved))
         if cases and not busy:
-            left.append(self._gaps_panel(self._gaps(project, last)))
+            left.append(self._gaps_panel(self._gaps(project, last, n["results"])))
         where = el("a", project.url, href=project.url, rel="noreferrer noopener", target="_blank") if project.kind == "web" \
             else el("span", project.url.removeprefix("app:"), class_="code")
         facts = el("dl",
@@ -837,8 +859,10 @@ class StudioWeb:
                    el("dt", "Description"), el("dd", project.description or "-"),
                    el("dt", "Created"), el("dd", when(project.created_at)),
                    class_="kv")
+        how_many = el("select", *[el("option", f"Up to {n} pages" if n else "The usual few pages", value=str(n), selected=n == project.max_pages)
+                                  for n in PAGE_LIMITS], name="pages", aria_label="How many pages to read") if project.kind == "web" else Safe("")
         manage = el("div",
-                    hubpages.form(f"/p/{project.id}/prepare", csrf, el("button", icon("refresh"), "Read the app again", type="submit", disabled=busy),
+                    hubpages.form(f"/p/{project.id}/prepare", csrf, how_many, el("button", icon("refresh"), "Read the app again", type="submit", disabled=busy),
                                   class_="inline", data_confirm="Read the app again? The cases are written again; their numbers, your changes and "
                                                                 "the old results stay."),
                     hubpages.form(f"/p/{project.id}/delete", csrf, el("button", icon("trash"), "Delete project", type="submit", class_="danger"),
@@ -919,6 +943,14 @@ class StudioWeb:
         case = self.studio.update_case(case_id, **{name: value})
         return as_json({"ok": True, "value": getattr(case, name)})
 
+    @staticmethod
+    def _run_links(runs: list[Run]) -> list[Safe]:
+        found: list[Safe] = []
+        for run in runs[-5:]:
+            found += [Safe(", ")] if found else []
+            found.append(el("a", f"run {run.number}", href=f"/run/{run.id}"))
+        return found
+
     def _runs(self, project_id: int, csrf: str) -> Answer:
         project = self.studio.project(project_id)
         runs = self.studio.runs(project.id, limit=200)
@@ -931,7 +963,8 @@ class StudioWeb:
             counts = self.studio.counts(run.id)
             ran = counts["passed"] + counts["failed"]
             took = seconds_between(run.started_at, run.ended_at)
-            rows.append(el("tr", el("td", el("a", el("b", f"Run {run.number}"), href=f"/run/{run.id}")), el("td", run_pill(run, counts)),
+            rows.append(el("tr", el("td", el("a", el("b", f"Run {run.number}"), href=f"/run/{run.id}"),
+                                          el("span", "failed tests only", class_="sub") if run.picks else Safe("")), el("td", run_pill(run, counts)),
                            el("td", tally(counts)),
                            el("td", rate(counts["passed"], ran), class_="hide-sm"),
                            el("td", ", ".join(run.devices), class_="hide-sm"),
@@ -1056,6 +1089,19 @@ class StudioWeb:
         run_id = self.worker.run(project.id, project.devices)
         return redirect(f"/run/{run_id}")
 
+    def _start_failed(self, project_id: int) -> Answer:
+        project = self.studio.project(project_id)
+        if project.state in ("exploring", "planning"):
+            raise StudioError("The app is still being read. Wait until the test plan is ready.")
+        if self._running(project.id):
+            raise StudioError("A run is not finished yet. Wait for it, or stop it, then run the failed tests.")
+        picks = failed_tests(self.studio.cases(project.id), self.studio.latest(project.id)[2])
+        if not picks:
+            raise StudioError("No test fails now, so there is nothing to run again.")
+        screens = {device for _case, device in picks}
+        run_id = self.worker.run(project.id, [d for d in project.devices if d in screens] + sorted(screens - set(project.devices)), picks)
+        return redirect(f"/run/{run_id}")
+
     # ------------------------------------------------------------------ run
 
     def _run_crumbs(self, project: Project, run: Run) -> list[tuple[str, str]]:
@@ -1065,7 +1111,7 @@ class StudioWeb:
         run = self.studio.run(run_id)
         project = self.studio.project(run.project_id)
         counts = self.studio.counts(run.id)
-        title = f"Run {run.number}"
+        title = run_name(run)
         if run.state not in ("queued", "running"):
             return self._summary(run, project, counts, csrf)
         stop = hubpages.form(f"/run/{run.id}/stop", csrf, el("button", icon("stop"), "Stop", type="submit", class_="danger"), class_="inline",
@@ -1120,7 +1166,8 @@ class StudioWeb:
             ready = (STATE_WORDS.get(run.state, run.state), "warn", run.note or "The run did not finish.")
         actions = [el("a", icon("download"), "Excel", href=f"/run/{run.id}/export.xlsx", class_="btn"),
                    el("a", icon("report"), "Report", href=f"/run/{run.id}/report", class_="btn"),
-                   hubpages.form(f"/p/{project.id}/run", csrf, el("button", icon("refresh"), "Run again", type="submit", class_="primary"), class_="inline")]
+                   self._again_button(project, csrf),
+                   hubpages.form(f"/p/{project.id}/run", csrf, el("button", icon("play"), "Run all tests", type="submit", class_="primary"), class_="inline")]
         took = seconds_between(run.started_at, run.ended_at)
         stats = el("div",
                    el("div", el("span", "Pass rate"), el("b", f"{share}%"), el("small", f"{counts['passed']} of {ran} passed"),
@@ -1167,7 +1214,7 @@ class StudioWeb:
                   class_="scroll-x"), class_="panel"),
         ])
         sub = f"{', '.join(run.devices)} · {when(run.started_at)} · {duration(took)}" if took else ", ".join(run.devices)
-        head = heading(f"Run {run.number}", crumbs=self._run_crumbs(project, run)[:-1], sub=join([run_pill(run, counts), f"  {sub}"]), actions=actions)
+        head = heading(run_name(run), crumbs=self._run_crumbs(project, run)[:-1], sub=join([run_pill(run, counts), f"  {sub}"]), actions=actions)
         return self._page(f"Run {run.number} · {project.name}", body, csrf, head, project=project, section="runs")
 
     def _bug_link(self, bug_id: int | None) -> Safe:

@@ -849,6 +849,7 @@ input[type=file] { width: 100%; padding: 12px; border: 1px dashed var(--line-2);
 input[type=file]::file-selector-button { margin-right: 12px; height: 30px; padding: 0 12px; border: 1px solid var(--line-2); border-radius: 6px; background: var(--surface); color: var(--ink); font: inherit; font-weight: 600; cursor: pointer; }
 form { margin: .5rem 0; }
 form.run, form.inline { margin: 0; display: inline; }
+form.inline > select { margin-bottom: 8px; }
 form.row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 10px 0 0; }
 form.row select { width: auto; }
 .field-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 0 16px; }

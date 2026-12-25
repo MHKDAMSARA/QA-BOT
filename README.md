@@ -49,6 +49,7 @@ App map** and, for a web app, **Website audit**.
 
 The first page says which bugs to **fix first**. The overview of a project says **what changed** since the
 run before, and what was **not tested**: a pass rate of 100% counts only the tests that ran.
+After you fix a bug, **Run failed tests** runs only what fails now, and the numbers of the project count all tests again.
 
 | A project: its newest run, open bugs and facts | Watching a run live |
 | --- | --- |
