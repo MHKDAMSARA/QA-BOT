@@ -53,12 +53,16 @@ def explore(browse: Browse, start_url: str, *, max_pages: int = MAX_PAGES,
 
     ``first``: pages to open before the start page. ``keep``: says no to a page that is not wanted (its links are
     still followed). ``inside``: with a login (see qa.studio.inside).
+
+    The first page carries ``not_read``: the pages that were found but not read, because there were too many or they
+    did not open.
     """
     browse.use_device("desktop")
     queue = [normal(url) for url in (*first, start_url)]
     visits = 0
     seen: set[str] = set()
     pages: list[dict[str, Any]] = []
+    unopened: list[str] = []
     while queue and len(pages) < max_pages and visits < max_pages * 3:
         url = queue.pop(0)
         if url in seen:
@@ -73,6 +77,7 @@ def explore(browse: Browse, start_url: str, *, max_pages: int = MAX_PAGES,
             snap = browse.snapshot()
         except StepProblem as problem:
             say(f"Could not read {url}: {problem}")
+            unopened.append(url)
             continue
         traffic = browse.mark()
         landed = normal(str(snap.get("url") or url))
@@ -97,4 +102,6 @@ def explore(browse: Browse, start_url: str, *, max_pages: int = MAX_PAGES,
             href = normal(str(link.get("href", "")))
             if href not in seen and href not in queue and worth_opening(href, str(link.get("text", "")), start_url, inside=inside):
                 queue.append(href)
+    if pages:
+        pages[0]["not_read"] = [*unopened, *(url for url in queue if url not in seen)][:200]
     return pages

@@ -37,6 +37,7 @@ from qa.studio.db import BUG_STATES, DEVICES, Bug, Case, Project, Result, Run, S
 from qa.studio.desktop import app_file
 from qa.studio.icons import icon
 from qa.studio.run import describe
+from qa.studio.summary import Change, Gap, change, fix_first, gaps, not_run, outcome, percent, verdict
 from qa.studio.worker import Worker
 from qa.upload import safe_name
 
@@ -152,10 +153,19 @@ def type_badge(project: Project) -> Safe:
     return el("span", icon(ic), label, class_="type-badge")
 
 
+def run_pill(run: Run, counts: dict[str, int]) -> Safe:
+    return pill(*outcome(run, counts))
+
+
+def tally(counts: dict[str, int]) -> str:
+    left = not_run(counts)
+    return f"{counts['passed']} passed · {counts['failed']} failed" + (f" · {left} not run" if left else "")
+
+
 def rate(passed: int, ran: int) -> Safe:
     if not ran:
         return el("span", "-", class_="faint")
-    share = round(100 * passed / ran)
+    share = percent(passed, ran)
     return el("div", el("progress", value=str(passed), max=str(ran), class_="good" if share == 100 else ""), el("b", f"{share}%"), class_="rate")
 
 
@@ -391,8 +401,57 @@ class StudioWeb:
     def _project_numbers(self, project: Project) -> dict[str, Any]:
         last = (self.studio.runs(project.id, limit=1) or [None])[0]
         counts = self.studio.counts(last.id) if last else {}
-        return {"last": last, "passed": counts.get("passed", 0), "ran": counts.get("passed", 0) + counts.get("failed", 0),
+        return {"last": last, "counts": counts, "passed": counts.get("passed", 0), "ran": counts.get("passed", 0) + counts.get("failed", 0),
                 "bugs": self.studio.bugs(project.id, open_only=True), "cases": len(self.studio.cases(project.id))}
+
+    def _change(self, project: Project, last: Run | None) -> Change | None:
+        """What is different from the run before. None when there are no two runs that ended."""
+        if last is None or last.state != "done":
+            return None
+        before = next((r for r in self.studio.runs(project.id, limit=50) if r.number < last.number and r.state == "done"), None)
+        return None if before is None else change(before, self.studio.results(before.id), self.studio.results(last.id))
+
+    def _gaps(self, project: Project, last: Run | None) -> list[Gap]:
+        return gaps(project, [snap for _url, _title, snap in self.studio.pages(project.id)], self.studio.cases(project.id), last,
+                    self.studio.results(last.id) if last else [])
+
+    def _change_panel(self, project: Project, found: Change) -> Safe:
+        cases = {c.id: c for c in self.studio.cases(project.id, retired=True)}
+        parts = []
+        for state, label, entries in (("failed", "Now fail", found.broken), ("failed", "New, and fail", found.new_failed),
+                                      ("passed", "Now pass", found.fixed), ("warn", "Still fail", found.still)):
+            screens: dict[int, list[str]] = {}
+            for case_id, device in entries:
+                screens.setdefault(case_id, []).append(device)
+            if not entries:
+                continue
+            rows = [el("li", cases[i].title if i in cases else "?", el("span", ", ".join(devices), class_="faint")) for i, devices in screens.items()]
+            more = [el("li", f"and {len(rows) - 5} more", class_="faint")] if len(rows) > 5 else []
+            parts.append(el("div", pill(state, f"{len(entries)} {label[0].lower()}{label[1:]}"), el("ul", *rows[:5], *more), class_="change"))
+        return el("section", el("div", el("h2", "What changed"), el("a", f"against run {found.before.number}", href=f"/run/{found.before.id}", class_="small"),
+                                class_="card-head"),
+                  *(parts or [el("p", "Every test that ran in both runs has the same result, and none of them fails.", class_="faint")]), class_="panel")
+
+    def _gaps_panel(self, found: list[Gap]) -> Safe:
+        rows = []
+        for gap in found:
+            items = el("details", el("summary", "Show them"), el("ul", *[el("li", item) for item in gap.items[:30]],
+                                                                  *([el("li", f"and {len(gap.items) - 30} more")] if len(gap.items) > 30 else []))) \
+                if gap.items else Safe("")
+            rows.append(el("li", el("b", gap.title), el("span", gap.text), items))
+        return el("section", el("div", el("h2", "Not tested"), el("span", "The pass rate says nothing about these.", class_="small"), class_="card-head"),
+                  el("ul", *rows, class_="gaps") if rows else Safe(""),
+                  el("p", "QA Bot never checks who may see whose data, attacks, many users at once, or whether a text is true. "
+                          "A person has to look at those.", class_="hint"),
+                  class_="panel", id="not-tested")
+
+    def _fix_first(self, bugs: list[Bug], names: dict[int, str]) -> Safe:
+        first = fix_first(bugs)
+        if not first:
+            return Safe("")
+        return el("section", el("div", el("h2", "Fix these first"), el("a", f"All {len(bugs)} open bugs" if len(bugs) > 1 else "All bugs", href="/bugs",
+                                                                       class_="small"), class_="card-head"),
+                  self._bug_table(first, names, short=True), class_="panel")
 
     def _home(self, csrf: str, done: str) -> Answer:
         projects = self.studio.projects()
@@ -424,29 +483,36 @@ class StudioWeb:
         for project in projects:
             n = self._project_numbers(project)
             last = n["last"]
+            moved, left = self._change(project, last), self._gaps(project, last)
             where = project.url if project.kind == "web" else project.url.removeprefix("app:")
             rows.append(el("tr",
                            el("td", el("a", el("b", project.name), href=f"/p/{project.id}"), el("span", where, class_="sub")),
                            el("td", type_badge(project), class_="hide-sm"),
                            el("td", str(n["cases"]), class_="num hide-sm"),
-                           el("td", pill(last.state) if last else pill(project.state),
+                           el("td", run_pill(last, n["counts"]) if last else pill(project.state),
                               el("span", f"Run {last.number} · {when(last.started_at or last.created_at)}" if last else "No run yet", class_="sub")),
-                           el("td", rate(n["passed"], n["ran"]), class_="hide-sm"),
+                           el("td", rate(n["passed"], n["ran"]), el("span", f"{moved.words()} since run {moved.before.number}", class_="sub") if moved else Safe(""),
+                              class_="hide-sm"),
+                           el("td", el("a", f"{len(left)} thing{'s' if len(left) != 1 else ''}", href=f"/p/{project.id}#not-tested") if left
+                              else el("span", "-", class_="faint"), class_="hide-sm"),
                            el("td", el("a", str(len(n["bugs"])), href=f"/p/{project.id}/bugs", class_="code") if n["bugs"] else el("span", "0", class_="faint"),
                               class_="num")))
         table = el("section", el("div", el("table",
                                            el("thead", el("tr", el("th", "Project"), el("th", "Type", class_="hide-sm"), el("th", "Cases", class_="num hide-sm"),
-                                                          el("th", "Newest run"), el("th", "Pass rate", class_="hide-sm"), el("th", "Open bugs", class_="num"))),
+                                                          el("th", "Newest run"), el("th", "Pass rate", class_="hide-sm"),
+                                                          el("th", "Not tested", class_="hide-sm"), el("th", "Open bugs", class_="num"))),
                                            el("tbody", *rows)), class_="scroll-x"), class_="panel")
         names = {p.id: p.name for p in projects}
-        recent = [el("tr", el("td", el("a", f"{names.get(r.project_id, '?')} · run {r.number}", href=f"/run/{r.id}")), el("td", pill(r.state)),
+        counts = {r.id: self.studio.counts(r.id) for r in runs[:8]}
+        recent = [el("tr", el("td", el("a", f"{names.get(r.project_id, '?')} · run {r.number}", href=f"/run/{r.id}")), el("td", run_pill(r, counts[r.id])),
+                     el("td", tally(counts[r.id])),
                      el("td", ", ".join(r.devices), class_="hide-sm"), el("td", when(r.started_at or r.created_at), class_="faint hide-sm"))
                   for r in runs[:8]]
         recent_panel = el("section", el("div", el("h2", "Recent runs"), class_="card-head"),
-                          el("div", el("table", el("thead", el("tr", el("th", "Run"), el("th", "State"), el("th", "Screens", class_="hide-sm"),
+                          el("div", el("table", el("thead", el("tr", el("th", "Run"), el("th", "Result"), el("th", "Tests"), el("th", "Screens", class_="hide-sm"),
                                                                     el("th", "Started", class_="hide-sm"))), el("tbody", *recent)), class_="scroll-x"),
                           class_="panel") if recent else Safe("")
-        return self._page("Projects", join([message, stats, table, recent_panel]), csrf, head, section="projects")
+        return self._page("Projects", join([message, stats, self._fix_first(bugs, names), table, recent_panel]), csrf, head, section="projects")
 
     # -------------------------------------------------------------- new project
 
@@ -716,7 +782,7 @@ class StudioWeb:
                         el("div", el("span", "Test cases"), el("b", str(len(cases))),
                            el("small", f"{sum(c.source == 'rule' for c in cases)} from the QA rules · {sum(c.source == 'ai' for c in cases)} from the AI"),
                            class_="stat"),
-                        el("div", el("span", "Newest run"), el("b", f"{round(100 * n['passed'] / n['ran'])}%" if n["ran"] else "-"),
+                        el("div", el("span", "Newest run"), el("b", f"{percent(n['passed'], n['ran'])}%" if n["ran"] else "-"),
                            el("small", f"passed · run {last.number}, {when(last.started_at or last.created_at)}" if last else "no run yet"),
                            class_="stat good" if n["ran"] and n["passed"] == n["ran"] else "stat"),
                         el("div", el("span", "Open bugs"), el("b", str(len(bugs))),
@@ -734,15 +800,14 @@ class StudioWeb:
                 if case is not None:
                     by_feature.setdefault(case.feature, Counter())[result.state] += 1
             rows = [el("tr", el("td", feature), el("td", rate(c["passed"], c["passed"] + c["failed"])),
-                       el("td", el("span", f"{c['failed']} failed", class_="pill failed") if c["failed"] else el("span", "passed", class_="pill passed")))
+                       el("td", pill(*verdict(c))))
                     for feature, c in by_feature.items()]
             left.append(el("section",
                            el("div", el("h2", f"Newest run · run {last.number}"),
                               el("div", el("a", "Open", href=f"/run/{last.id}", class_="btn small"),
                                  el("a", icon("download"), "Excel", href=f"/run/{last.id}/export.xlsx", class_="btn small"), class_="actions-row"),
                               class_="card-head"),
-                           el("p", pill(last.state), f"  {counts['passed']} passed · {counts['failed']} failed · "
-                                                      f"{counts['skipped'] + counts['blocked']} not run", class_="small"),
+                           el("p", run_pill(last, counts), f"  {tally(counts)}", class_="small"),
                            el("div", el("table", el("thead", el("tr", el("th", "Feature"), el("th", "Passed"), el("th", "Result"))),
                                         el("tbody", *rows)), class_="scroll-x") if rows else Safe(""),
                            class_="panel"))
@@ -753,6 +818,11 @@ class StudioWeb:
                        el("div", el("h2", "Open bugs"), el("a", "All bugs of this project", href=f"/p/{project.id}/bugs", class_="small"), class_="card-head"),
                        self._bug_table(bugs[:8], {}, with_project=False, short=True) if bugs else el("p", "No open bug.", class_="faint"),
                        class_="panel"))
+        moved = self._change(project, last)
+        if moved is not None:
+            left.insert(1, self._change_panel(project, moved))
+        if cases and not busy:
+            left.append(self._gaps_panel(self._gaps(project, last)))
         where = el("a", project.url, href=project.url, rel="noreferrer noopener", target="_blank") if project.kind == "web" \
             else el("span", project.url.removeprefix("app:"), class_="code")
         facts = el("dl",
@@ -861,14 +931,13 @@ class StudioWeb:
             counts = self.studio.counts(run.id)
             ran = counts["passed"] + counts["failed"]
             took = seconds_between(run.started_at, run.ended_at)
-            rows.append(el("tr", el("td", el("a", el("b", f"Run {run.number}"), href=f"/run/{run.id}")), el("td", pill(run.state)),
-                           el("td", f"{counts['passed']} passed · {counts['failed']} failed" + (f" · {counts['skipped'] + counts['blocked']} not run"
-                                                                                                if counts["skipped"] + counts["blocked"] else "")),
+            rows.append(el("tr", el("td", el("a", el("b", f"Run {run.number}"), href=f"/run/{run.id}")), el("td", run_pill(run, counts)),
+                           el("td", tally(counts)),
                            el("td", rate(counts["passed"], ran), class_="hide-sm"),
                            el("td", ", ".join(run.devices), class_="hide-sm"),
                            el("td", when(run.started_at or run.created_at), el("span", duration(took) if took else "", class_="sub"), class_="hide-sm"),
                            el("td", el("a", icon("download"), "Excel", href=f"/run/{run.id}/export.xlsx", class_="btn small"), class_="hide-sm")))
-        table = el("section", el("div", el("table", el("thead", el("tr", el("th", "Run"), el("th", "State"), el("th", "Results"),
+        table = el("section", el("div", el("table", el("thead", el("tr", el("th", "Run"), el("th", "Result"), el("th", "Tests"),
                                                                        el("th", "Pass rate", class_="hide-sm"), el("th", "Screens", class_="hide-sm"),
                                                                        el("th", "Started", class_="hide-sm"), el("th", "", class_="hide-sm"))),
                                                el("tbody", *rows)), class_="scroll-x"), class_="panel")
@@ -1040,15 +1109,15 @@ class StudioWeb:
         cases = {c.id: c for c in self.studio.cases(project.id, retired=True)}
         results = self.studio.results(run.id)
         ran = counts["passed"] + counts["failed"]
-        share = round(100 * counts["passed"] / ran) if ran else 0
+        share = percent(counts["passed"], ran)
         new_bugs = [b for b in self.studio.bugs(project.id) if b.first_run_id == run.id]
         open_bugs = self.studio.bugs(project.id, open_only=True)
         high = [b for b in open_bugs if b.severity == "high"]
-        verdict = ("Not ready", "bad", f"{len(high)} high bug{'s are' if len(high) > 1 else ' is'} open.") if high else \
+        ready = ("Not ready", "bad", f"{len(high)} high bug{'s are' if len(high) > 1 else ' is'} open.") if high else \
             ("Ready, with bugs", "warn", f"{len(open_bugs)} open bug{'s' if len(open_bugs) != 1 else ''}, none of them high.") if open_bugs else \
             ("Ready", "good", "No open bugs.")
         if run.state != "done":
-            verdict = (STATE_WORDS.get(run.state, run.state), "warn", run.note or "The run did not finish.")
+            ready = (STATE_WORDS.get(run.state, run.state), "warn", run.note or "The run did not finish.")
         actions = [el("a", icon("download"), "Excel", href=f"/run/{run.id}/export.xlsx", class_="btn"),
                    el("a", icon("report"), "Report", href=f"/run/{run.id}/report", class_="btn"),
                    hubpages.form(f"/p/{project.id}/run", csrf, el("button", icon("refresh"), "Run again", type="submit", class_="primary"), class_="inline")]
@@ -1059,7 +1128,7 @@ class StudioWeb:
                    el("div", el("span", "Failed"), el("b", str(counts["failed"])), class_="stat bad" if counts["failed"] else "stat"),
                    el("div", el("span", "Not run"), el("b", str(counts["skipped"] + counts["blocked"])), class_="stat"),
                    el("div", el("span", "New bugs"), el("b", str(len(new_bugs))), class_="stat bad" if new_bugs else "stat"),
-                   el("div", el("span", "Verdict"), el("b", verdict[0]), el("small", verdict[2]), class_=f"stat verdict {verdict[1]}"),
+                   el("div", el("span", "Verdict"), el("b", ready[0]), el("small", ready[2]), class_=f"stat verdict {ready[1]}"),
                    class_="stats")
         by_feature: dict[str, Counter[str]] = {}
         by_device: dict[str, Counter[str]] = {}
@@ -1072,7 +1141,7 @@ class StudioWeb:
 
         def breakdown(name: str, data: dict[str, Counter[str]]) -> Safe:
             rows = [el("tr", el("td", key.capitalize() if name == "Device" else key), el("td", rate(c["passed"], c["passed"] + c["failed"])),
-                       el("td", el("span", f"{c['failed']} failed", class_="pill failed") if c["failed"] else el("span", "all passed", class_="pill passed")))
+                       el("td", pill(*verdict(c))))
                     for key, c in data.items()]
             return el("section", el("div", el("h2", f"By {name.lower()}"), class_="card-head"),
                       el("div", el("table", el("thead", el("tr", el("th", name), el("th", "Passed"), el("th", ""))), el("tbody", *rows)), class_="scroll-x"),
@@ -1098,7 +1167,7 @@ class StudioWeb:
                   class_="scroll-x"), class_="panel"),
         ])
         sub = f"{', '.join(run.devices)} · {when(run.started_at)} · {duration(took)}" if took else ", ".join(run.devices)
-        head = heading(f"Run {run.number}", crumbs=self._run_crumbs(project, run)[:-1], sub=join([pill(run.state), f"  {sub}"]), actions=actions)
+        head = heading(f"Run {run.number}", crumbs=self._run_crumbs(project, run)[:-1], sub=join([run_pill(run, counts), f"  {sub}"]), actions=actions)
         return self._page(f"Run {run.number} · {project.name}", body, csrf, head, project=project, section="runs")
 
     def _bug_link(self, bug_id: int | None) -> Safe:
@@ -1181,7 +1250,7 @@ class StudioWeb:
                el("dl", el("dt", "App"), el("dd", f"{project.name} ({project.url})"), el("dt", "Run"), el("dd", f"{run.number}, {when(run.started_at)}"),
                   el("dt", "Screens"), el("dd", ", ".join(run.devices)), el("dt", "Test cases"), el("dd", str(len({r.case_id for r in self.studio.results(run.id)}))),
                   el("dt", "Results"), el("dd", f"{counts['passed']} passed, {counts['failed']} failed, {counts['skipped']} not run"),
-                  el("dt", "Pass rate"), el("dd", f"{round(100 * counts['passed'] / ran) if ran else 0}%"),
+                  el("dt", "Pass rate"), el("dd", f"{percent(counts['passed'], ran)}%"),
                   el("dt", "Bugs"), el("dd", str(len(bugs))), class_="kv"),
                class_="panel"),
             el("section", el("div", el("h2", "Bugs"), class_="card-head"),
@@ -1213,7 +1282,7 @@ class StudioWeb:
         for name, value in (("Project", project.name), ("App address", project.url), ("Run", run.number), ("Started", when(run.started_at)),
                             ("Ended", when(run.ended_at)), ("Screens", ", ".join(run.devices)), ("Passed", counts["passed"]),
                             ("Failed", counts["failed"]), ("Not run", counts["skipped"]),
-                            ("Pass rate", f"{round(100 * counts['passed'] / ran) if ran else 0}%"),
+                            ("Pass rate", f"{percent(counts['passed'], ran)}%"),
                             ("Open bugs", len(self.studio.bugs(project.id, open_only=True)))):
             summary.add(name, value)
         sheet_cases = xlsx.Sheet("Test cases", ["ID", "Feature", "Test case", "Type", "Priority", "Steps", "Test data", "Expected result", "Sends a form", "On"],

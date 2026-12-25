@@ -47,6 +47,9 @@ of every step. The AI model runs locally, so the app's data never leaves your ma
 Everything about one app is in its project: **Overview, Test cases, Runs, Live, Bugs,
 App map** and, for a web app, **Website audit**.
 
+The first page says which bugs to **fix first**. The overview of a project says **what changed** since the
+run before, and what was **not tested**: a pass rate of 100% counts only the tests that ran.
+
 | A project: its newest run, open bugs and facts | Watching a run live |
 | --- | --- |
 | ![The overview of a project](docs/images/project.jpg) | ![A run, live](docs/images/run-live.jpg) |

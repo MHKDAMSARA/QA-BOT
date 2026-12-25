@@ -911,6 +911,18 @@ progress::-moz-progress-bar { background: var(--blue); border-radius: 99px; }
 progress.good::-webkit-progress-value { background: var(--good); }
 progress.good::-moz-progress-bar { background: var(--good); }
 .rate { display: grid; grid-template-columns: minmax(60px, 1fr) 40px; gap: 8px; align-items: center; }
+.change + .change { margin-top: 12px; }
+.change ul { margin: 6px 0 0; padding-left: 18px; font-size: 13.5px; }
+.change li .faint { margin-left: 6px; font-size: 12.5px; }
+ul.gaps { list-style: none; margin: 0 0 12px; padding: 0; display: grid; gap: 10px; }
+ul.gaps li { border-left: 3px solid var(--warn-line); padding-left: 10px; }
+ul.gaps b, ul.gaps li > span { display: block; font-size: 13.5px; }
+ul.gaps li > span { color: var(--ink-2); }
+ul.gaps summary { cursor: pointer; color: var(--blue-700); font-size: 12.5px; margin-top: 2px; }
+ul.gaps ul { margin: 4px 0 0; padding-left: 18px; font-size: 12.5px; overflow-wrap: anywhere; }
+ul.gaps ul li { border: 0; padding: 0; }
+.panel > p + .scroll-x { margin-top: 12px; }
+.panel > .scroll-x:first-child { margin-top: -16px; border-radius: var(--r-lg) var(--r-lg) 0 0; }
 .rate b { font-size: 12.5px; font-weight: 600; text-align: right; font-variant-numeric: tabular-nums; }
 .overview { display: flex; gap: 2rem; align-items: center; flex-wrap: wrap; margin: 1rem 0; }
 .rings { display: flex; gap: 1.4rem; }
