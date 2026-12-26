@@ -122,7 +122,9 @@ def page(
     page_head = el("head", *parts)
     if csrf:
         links = nav if nav is not None else default_nav(active)
-        logout = form("/logout", csrf, el("button", "Log out", type="submit", class_="quiet"), class_="logout")
+        from qa.icons import icon  # here: the icons are made of Safe, which is in this file
+
+        logout = form("/logout", csrf, el("button", icon("leave"), "Log out", type="submit", class_="quiet"), class_="logout")
         side = el("aside", el("a", logo(), el("span", TITLE), href="/", class_="brand"), links, el("div", logout, class_="side-foot"),
                   class_="side")
         mobile = el("header", el("a", logo(), el("span", TITLE), href="/", class_="brand"),
@@ -773,17 +775,22 @@ aside.side { position: sticky; top: 0; height: 100vh; overflow-y: auto;
 svg.logo { width: 26px; height: 26px; flex: none; }
 .logo-box { fill: #1b6e47; }
 .logo-mark { fill: none; stroke: #fff; stroke-width: 3.4; stroke-linecap: round; stroke-linejoin: round; }
+svg.icon { width: 19px; height: 19px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
 nav.side-nav { display: grid; gap: 2px; }
 .group-title { font-size: 13px; color: #6a6a63; padding: 24px 12px 6px; }
-a.nav { display: flex; align-items: center; gap: 8px; min-height: 36px; padding: 6px 12px; border-radius: var(--r); color: #44443f; font-size: 14.5px; }
+a.nav { display: flex; align-items: center; gap: 11px; min-height: 36px; padding: 6px 12px; border-radius: var(--r); color: #44443f; font-size: 14.5px; }
 a.nav:hover { background: #e4e4df; color: var(--ink); text-decoration: none; }
 a.nav.on { background: #fff; color: var(--ink); font-weight: 600; box-shadow: 0 1px 2px rgba(29, 29, 27, .1); }
-a.nav span:first-child { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+a.nav svg.icon { color: #7b7b73; }
+a.nav:hover svg.icon { color: var(--ink-2); }
+a.nav.on svg.icon { color: var(--brand); }
+a.nav .name { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 a.nav .count { margin-left: auto; font-size: 13px; font-weight: 400; color: #6a6a63; font-variant-numeric: tabular-nums; }
 .side-foot { margin-top: auto; padding-top: 12px; }
 form.logout { margin: 0; }
-form.logout button { width: 100%; justify-content: flex-start; padding: 0 12px; font-weight: 400; }
+form.logout button { width: 100%; justify-content: flex-start; gap: 11px; padding: 0 12px; font-weight: 400; }
 form.logout button:hover { background: #e4e4df; }
+form.logout button svg.icon { width: 19px; height: 19px; margin: 0; color: #7b7b73; }
 nav.tabs { display: flex; gap: 26px; margin: 0 0 36px; border-bottom: 1px solid var(--line); overflow-x: auto; scrollbar-width: none; }
 nav.tabs a { padding: 0 0 13px; color: var(--ink-2); font-size: 14.5px; white-space: nowrap; border-bottom: 2px solid transparent; }
 nav.tabs a:hover { color: var(--ink); text-decoration: none; }
@@ -825,6 +832,7 @@ button.quiet, .btn.quiet { background: transparent; border-color: transparent; c
 button.quiet:hover, .btn.quiet:hover { background: var(--gray-50); }
 button.danger, .btn.danger { color: var(--bad-ink); }
 button.danger:hover, .btn.danger:hover { background: var(--bad-50); border-color: var(--bad-line); }
+button svg.icon, .btn svg.icon { width: 18px; height: 18px; margin-left: -3px; }
 .btn.small, button.small { height: 32px; padding: 0 12px; font-size: 13.5px; }
 button[disabled] { opacity: .5; pointer-events: none; }
 main.solo button { width: 100%; height: 42px; margin-top: 16px; }
@@ -852,6 +860,8 @@ form.row select { width: auto; }
 label.check.consent { color: var(--ink); max-width: 46rem; }
 .kind-picker { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 10px; margin: 0 0 32px; }
 .kind-opt { display: grid; align-content: start; gap: 4px; padding: 16px 18px; border: 1px solid var(--line-2); border-radius: var(--r); color: var(--ink); }
+.kind-opt svg.icon { width: 26px; height: 26px; stroke-width: 1.5; margin-bottom: 6px; color: var(--ink-2); }
+.kind-opt.on svg.icon { color: var(--brand); }
 .kind-opt b { font-size: 14.5px; font-weight: 600; }
 .kind-opt span { font-size: 12.5px; color: var(--ink-2); }
 a.kind-opt:hover { border-color: var(--ink-3); text-decoration: none; }
@@ -914,6 +924,10 @@ ul.apps li:hover { background: #fafaf8; }
 ul.apps li:first-child { border-radius: 11px 11px 0 0; }
 ul.apps li:last-child { border-radius: 0 0 11px 11px; }
 ul.apps li:only-child { border-radius: 11px; }
+ul.apps .app-title { display: flex; align-items: center; gap: 16px; min-width: 0; }
+ul.apps .app-title > div { min-width: 0; }
+.app-sign { display: grid; place-items: center; width: 46px; height: 46px; flex: none; border-radius: 11px; background: #edf4ef; color: var(--brand); }
+.app-sign svg.icon { width: 24px; height: 24px; stroke-width: 1.6; }
 ul.apps .app-name { font: 600 18px/1.3 var(--display); letter-spacing: -.01em; color: var(--ink); }
 ul.apps .app-name:hover { text-decoration: none; }
 ul.apps .app-name::after { content: ""; position: absolute; inset: 0; }
@@ -964,6 +978,7 @@ ul.checks small { color: var(--ink-3); }
 p.actions { display: flex; gap: 1.2rem; flex-wrap: wrap; margin: 1.2rem 0 0; font-weight: 600; }
 
 /* ---- states ---- */
+.pill svg.icon { width: 1.15em; height: 1.15em; margin-right: 5px; vertical-align: -.2em; stroke-width: 2; }
 .pill { font-weight: 600; color: var(--gray-ink); white-space: nowrap; }
 .pill.good, .pill.passed, .pill.closed, .pill.ready, .pill.done { color: var(--good-ink); }
 .pill.bad, .pill.failed, .pill.critical, .pill.high { color: var(--bad-ink); }

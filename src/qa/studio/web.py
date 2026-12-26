@@ -28,6 +28,7 @@ from typing import Any, Protocol
 from qa import hubpages
 from qa.browsercheck import find_browser
 from qa.hubpages import Safe, el, join
+from qa.icons import icon
 from qa.lab.android import wireless
 from qa.lab.emulator import LICENSE_URL
 from qa.lab.docker import LabError
@@ -91,7 +92,8 @@ def as_json(data: Any, status: int = 200) -> Answer:
 
 
 def pill(state: str, label: str | None = None) -> Safe:
-    return el("span", label or STATE_WORDS.get(state, state.capitalize()), class_=f"pill {state}")
+    mark = icon(state) if state in ("passed", "failed") else Safe("")  # never by colour alone
+    return el("span", mark, label or STATE_WORDS.get(state, state.capitalize()), class_=f"pill {state}")
 
 
 def when(iso: str) -> str:
@@ -270,21 +272,21 @@ class StudioWeb:
         if section in code_paths:
             section = "code"
 
-        def link(name: str, href: str, on: bool, count: int = 0) -> Safe:
-            return el("a", el("span", name), el("span", str(count), class_="count") if count else Safe(""), href=href, class_="nav on" if on else "nav")
-        parts: list[Safe] = [link("Projects", "/", section == "projects"),
-                             link("All bugs", "/bugs", section == "bugs", len(self.studio.bugs(open_only=True)))]
+        def link(name: str, sign: str, href: str, on: bool, count: int = 0) -> Safe:
+            return el("a", icon(sign), el("span", name, class_="name"), el("span", str(count), class_="count") if count else Safe(""), href=href, class_="nav on" if on else "nav")
+        parts: list[Safe] = [link("Projects", "projects", "/", section == "projects"),
+                             link("All bugs", "bug", "/bugs", section == "bugs", len(self.studio.bugs(open_only=True)))]
         apps = self.studio.projects()[:8]
         if project is not None and all(p.id != project.id for p in apps):
             apps = [project, *apps[:7]]
         if apps:
             parts.append(el("div", "Your apps", class_="group-title"))
-            parts += [link(p.name, f"/p/{p.id}", project is not None and p.id == project.id) for p in apps]
+            parts += [link(p.name, p.kind, f"/p/{p.id}", project is not None and p.id == project.id) for p in apps]
         parts += [el("div", "Tools", class_="group-title"),
-                  link("Audit any website", "/new", section == "/new"),
-                  link("Code checks", "/dashboard", section == "code"),
-                  link("Test lab", "/machines", section == "lab"),
-                  link("Messages", "/messages", section == "messages")]
+                  link("Audit any website", "search", "/new", section == "/new"),
+                  link("Code checks", "code", "/dashboard", section == "code"),
+                  link("Test lab", "lab", "/machines", section == "lab"),
+                  link("Messages", "mail", "/messages", section == "messages")]
         return el("nav", *parts, class_="side-nav", aria_label="Main")
 
     def tabs(self, project: Project, section: str) -> Safe:
@@ -313,7 +315,7 @@ class StudioWeb:
     def _project_head(self, project: Project, csrf: str, title: str, *, sub: object = "", extra: list[Safe] | None = None) -> Safe:
         busy = project.state in ("exploring", "planning")
         cases = self.studio.cases(project.id, enabled_only=True)
-        run = hubpages.form(f"/p/{project.id}/run", csrf, el("button", "Run all tests", type="submit", class_="primary",
+        run = hubpages.form(f"/p/{project.id}/run", csrf, el("button", icon("play"), "Run all tests", type="submit", class_="primary",
                                                              disabled=busy or not cases), class_="inline")
         again = self._again_button(project, csrf)
         return heading(title, sub=sub, actions=[*(extra or []), again, run])
@@ -445,7 +447,7 @@ class StudioWeb:
         if project.state in ("exploring", "planning") or self._running(project.id):
             return Safe("")
         failed = failed_tests(self.studio.cases(project.id), self.studio.latest(project.id)[2])
-        return hubpages.form(f"/p/{project.id}/run-failed", csrf, el("button", f"Run {len(failed)} failed test{'s' if len(failed) != 1 else ''}",
+        return hubpages.form(f"/p/{project.id}/run-failed", csrf, el("button", icon("again"), f"Run {len(failed)} failed test{'s' if len(failed) != 1 else ''}",
                                                                      type="submit"), class_="inline") if failed else Safe("")
 
     def _running(self, project_id: int) -> bool:
@@ -509,12 +511,12 @@ class StudioWeb:
     def _home(self, csrf: str, done: str) -> Answer:
         projects = self.studio.projects()
         message = el("p", done[:200], class_="note") if done else Safe("")
-        head = heading("Projects", actions=[el("a", "New project", href="/test/new", class_="btn primary")])
+        head = heading("Projects", actions=[el("a", icon("plus"), "New project", href="/test/new", class_="btn primary")])
         if not projects:
             empty = el("section", el("h2", "Test your first app"),
                        el("p", "Give QA Bot a web app, or the file of a desktop app. It reads the app, writes the test cases a QA "
                                "engineer would write, runs them and reports every bug with its steps and pictures."),
-                       el("div", el("a", "New project", href="/test/new", class_="btn primary"),
+                       el("div", el("a", icon("plus"), "New project", href="/test/new", class_="btn primary"),
                           el("a", "Website audit (read-only)", href="/new", class_="btn"), class_="actions-row"),
                        class_="panel empty")
             return self._page("Projects", join([message, empty]), csrf, head, section="projects")
@@ -535,7 +537,8 @@ class StudioWeb:
             started = f"Run {last.number}{' and ' + str(n['again'][-1].number) if n['again'] else ''}" if last else "No run yet"
             found = len(n["bugs"])
             rows.append(el("li",
-                           el("div", el("a", project.name, href=f"/p/{project.id}", class_="app-name"), el("span", where, class_="sub")),
+                           el("div", el("span", icon(project.kind), class_="app-sign"),
+                              el("div", el("a", project.name, href=f"/p/{project.id}", class_="app-name"), el("span", where, class_="sub")), class_="app-title"),
                            el("div", *score, class_="app-score"),
                            el("div", started, el("span", when(last.started_at or last.created_at), class_="sub") if last else Safe(""), class_="hide-sm"),
                            el("a", f"{found} bug{'s' if found != 1 else ''}", href=f"/p/{project.id}/bugs", class_="app-bugs") if found
@@ -563,7 +566,7 @@ class StudioWeb:
         phone_ok = android_check["virtual"]["installed"] or any(d["state"] == "device" for d in android_check["devices"])
 
         def option(key: str, title: str, text: str, ready: bool, href: str) -> Safe:
-            inner = [el("b", title), el("span", text)]
+            inner = [icon({"desktop": "windows", "mobile": "android"}.get(key, key)), el("b", title), el("span", text)]
             if not ready:
                 return el("div", *inner, class_="kind-opt off")
             return el("a", *inner, href=href, class_="kind-opt on" if key == kind else "kind-opt")
@@ -1424,7 +1427,7 @@ class StudioWeb:
         title = run_name(run)
         if run.state not in ("queued", "running"):
             return self._summary(run, project, counts, csrf)
-        stop = hubpages.form(f"/run/{run.id}/stop", csrf, el("button", "Stop", type="submit", class_="danger"), class_="inline",
+        stop = hubpages.form(f"/run/{run.id}/stop", csrf, el("button", icon("stop"), "Stop", type="submit", class_="danger"), class_="inline",
                              data_confirm="Stop this run? The results so far are kept.")
         done = counts["passed"] + counts["failed"] + counts["skipped"] + counts["blocked"]
         device = "android" if project.kind == "android" else run.devices[0] if run.devices else "desktop"
@@ -1474,10 +1477,10 @@ class StudioWeb:
             ("Ready", "good", "No open bugs.")
         if run.state != "done":
             ready = (STATE_WORDS.get(run.state, run.state), "warn", run.note or "The run did not finish.")
-        actions = [el("a", "Excel", href=f"/run/{run.id}/export.xlsx", class_="btn"),
-                   el("a", "Report", href=f"/run/{run.id}/report", class_="btn"),
+        actions = [el("a", icon("download"), "Excel", href=f"/run/{run.id}/export.xlsx", class_="btn"),
+                   el("a", icon("report"), "Report", href=f"/run/{run.id}/report", class_="btn"),
                    self._again_button(project, csrf),
-                   hubpages.form(f"/p/{project.id}/run", csrf, el("button", "Run all tests", type="submit", class_="primary"), class_="inline")]
+                   hubpages.form(f"/p/{project.id}/run", csrf, el("button", icon("play"), "Run all tests", type="submit", class_="primary"), class_="inline")]
         took = seconds_between(run.started_at, run.ended_at)
         stats = el("div",
                    el("div", el("span", "Pass rate"), el("b", f"{share}%"), el("small", f"{counts['passed']} of {ran} passed"),

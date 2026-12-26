@@ -180,3 +180,11 @@ def test_setup_never_names_the_data_folder() -> None:
     source = (Path(__file__).parents[1] / "packaging" / "windows" / "setup.cs").read_text(encoding="utf-8")
     assert '"Programs", AppName' in source
     assert ".local" not in source and "QA_HOME" not in source
+
+
+def test_every_kind_of_app_has_an_icon_and_a_result_is_never_colour_alone() -> None:
+    from qa.icons import PATHS, icon
+    from qa.studio.web import APP_KINDS, pill
+
+    assert set(APP_KINDS) <= set(PATHS) and 'aria-hidden="true"' in icon("web")
+    assert "<svg" in pill("failed", "2 failed") and "<svg" in pill("passed") and "<svg" not in pill("high")
