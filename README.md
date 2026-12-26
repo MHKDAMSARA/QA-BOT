@@ -94,6 +94,22 @@ Open <http://127.0.0.1:8765>. A 5-second intro video plays; hold **Space** (on a
 to come in, then click **New test**. The hub
 listens on this machine only. To put it on a server, see [deploy/README.md](deploy/README.md).
 
+### As a Windows program
+
+QA Bot can also be a normal Windows program with its own window, a Setup file and an entry
+under **Settings → Apps** to remove it. It needs no administrator, and your projects stay when
+you update or remove it. Make the Setup file yourself:
+
+```powershell
+py -m venv C:\qa-build\venv
+C:\qa-build\venv\Scripts\python -m pip install -r packaging\windows\requirements.txt
+C:\qa-build\venv\Scripts\python packaging\windows\build.py C:\qa-build\out
+```
+
+`QA-Bot-Setup-<version>.exe` is then in the `out` folder. The file is not signed, so Windows may
+warn when you open it on another computer. The program needs Edge or Chrome for its tests, and
+Ollama only for the AI part.
+
 ## How it works
 
 ```text

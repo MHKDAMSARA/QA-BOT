@@ -226,6 +226,28 @@ def model_server(base_url: str, timeout: float = 2.0) -> list[str] | None:
 # --------------------------------------------------------------------------
 
 
+def meter(counts: dict[str, int]) -> Safe:
+    """How a run went, as one line: green passed, red failed, the rest did not run. One failure of thousands can still be seen."""
+    total = sum(counts[state] for state in ("passed", "failed")) + not_run(counts)
+    if not total:
+        return Safe("")
+    failed = max(10, round(1000 * counts["failed"] / total)) if counts["failed"] else 0
+    passed = min(round(1000 * counts["passed"] / total), 1000 - failed)
+    return el("svg", el("rect", width=str(passed), height="10", class_="meter-passed"),
+              el("rect", x=str(passed), width=str(failed), height="10", class_="meter-failed"),
+              viewBox="0 0 1000 10", preserveAspectRatio="none", class_="meter", role="img", aria_label=tally(counts))
+
+
+def outcome_line(counts: dict[str, int]) -> Safe:
+    """The meter with its numbers in words."""
+    line, left = meter(counts), not_run(counts)
+    if not line:
+        return line
+    return el("div", line, el("p", el("span", el("b", str(counts["passed"])), " passed", class_="passed"),
+                              el("span", el("b", str(counts["failed"])), " failed", class_="failed" if counts["failed"] else None),
+                              el("span", el("b", str(left)), " not run") if left else Safe("")), class_="outcome")
+
+
 class StudioWeb:
     def __init__(self, studio: Studio, worker: Worker, folder: Path, *, model: str = "",
                  model_url: str = "http://127.0.0.1:11434", machine: Callable[[], dict[str, Any]] | None = None,
@@ -504,20 +526,21 @@ class StudioWeb:
             last = n["last"]
             moved = self._change(project, last, n["results"])
             where = project.url if project.kind == "web" else project.url.removeprefix("app:")
-            rows.append(el("tr",
-                           el("td", el("a", el("b", project.name), href=f"/p/{project.id}"), el("span", where, class_="sub")),
-                           el("td", run_pill(last, n["counts"]) if last else pill(project.state),
-                              el("span", f"{percent(n['passed'], n['ran'])}% passed" + (f", {moved.words()} since run {moved.before.number}" if moved else ""),
-                                 class_="sub") if n["ran"] else Safe("")),
-                           el("td", f"Run {last.number}{' and ' + str(n['again'][-1].number) if n['again'] else ''}",
-                              el("span", when(last.started_at or last.created_at), class_="sub"), class_="hide-sm") if last
-                           else el("td", "No run yet", class_="faint hide-sm"),
-                           el("td", el("a", str(len(n["bugs"])), href=f"/p/{project.id}/bugs") if n["bugs"] else el("span", "0", class_="faint"),
-                              class_="num")))
-        table = el("section", el("div", el("table",
-                                           el("thead", el("tr", el("th", "App"), el("th", "Newest run"), el("th", "Started", class_="hide-sm"),
-                                                          el("th", "Open bugs", class_="num"))),
-                                           el("tbody", *rows)), class_="scroll-x"), class_="panel")
+            score = [el("div", run_pill(last, n["counts"]) if last else pill(project.state),
+                        el("span", f"{percent(n['passed'], n['ran'])}% passed", class_="muted") if n["ran"] else Safe(""), class_="app-result")]
+            if n["ran"]:
+                score.append(meter(n["counts"]))
+            if moved:
+                score.append(el("span", f"{moved.words()} since run {moved.before.number}".capitalize(), class_="sub"))
+            started = f"Run {last.number}{' and ' + str(n['again'][-1].number) if n['again'] else ''}" if last else "No run yet"
+            found = len(n["bugs"])
+            rows.append(el("li",
+                           el("div", el("a", project.name, href=f"/p/{project.id}", class_="app-name"), el("span", where, class_="sub")),
+                           el("div", *score, class_="app-score"),
+                           el("div", started, el("span", when(last.started_at or last.created_at), class_="sub") if last else Safe(""), class_="hide-sm"),
+                           el("a", f"{found} bug{'s' if found != 1 else ''}", href=f"/p/{project.id}/bugs", class_="app-bugs") if found
+                           else el("span", "No bugs", class_="app-bugs faint")))
+        table = el("ul", *rows, class_="apps")
         names = {p.id: p.name for p in projects}
         counts = {r.id: self.studio.counts(r.id) for r in runs}
         recent = [el("tr", el("td", el("a", f"{names.get(r.project_id, '?')} · run {r.number}", href=f"/run/{r.id}"),
@@ -808,6 +831,8 @@ class StudioWeb:
         if project.login_user and not project.login_secret:
             parts.append(el("p", "No password is kept for the test account, so QA Bot cannot log in. ",
                             el("a", "Type it in Settings", href=f"/p/{project.id}/settings#account"), ".", class_="warn"))
+        if last is not None and last.state == "done":
+            parts.append(outcome_line(counts))
         if bugs:
             parts.append(el("section",
                             el("div", el("h2", "To fix"), el("a", f"All {len(bugs)} open bugs", href=f"/p/{project.id}/bugs", class_="small")

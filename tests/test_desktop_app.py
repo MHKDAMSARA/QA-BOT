@@ -156,3 +156,27 @@ def test_an_app_has_its_parts_as_tabs_and_its_settings_on_one_page(place: Place)
     assert "Delete project" in settings and "Read the app again" in settings and "Runs by itself" in settings
     studio.set_project_state(project.id, "exploring")
     assert "<h1>Reading the app</h1>" in (web.get(f"/p/{project.id}", {}, "c") or pytest.fail()).body.decode()
+
+
+# ---- the look of a result, and the Setup file ------------------------------
+
+
+def test_meter_shows_one_failure_of_thousands() -> None:
+    from qa.studio.web import meter
+
+    text = str(meter({"passed": 1999, "failed": 1, "skipped": 0, "blocked": 0}))
+    assert 'width="990"' in text and 'width="10"' in text and "1999 passed" in text
+
+
+def test_meter_of_no_results_is_empty() -> None:
+    from qa.studio.web import meter, outcome_line
+
+    none = {"passed": 0, "failed": 0, "skipped": 0, "blocked": 0}
+    assert str(meter(none)) == "" and str(outcome_line(none)) == ""
+
+
+def test_setup_never_names_the_data_folder() -> None:
+    """The program and the projects of the user are in different folders; the Setup only knows the first."""
+    source = (Path(__file__).parents[1] / "packaging" / "windows" / "setup.cs").read_text(encoding="utf-8")
+    assert '"Programs", AppName' in source
+    assert ".local" not in source and "QA_HOME" not in source
