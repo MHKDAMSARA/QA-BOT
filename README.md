@@ -1,16 +1,18 @@
 # QA Bot
 
-**An AI QA engineer for web apps that runs on your own machine.**
+**An AI QA engineer for web, Android and desktop apps that runs on your own machine.**
 
 ![Python 3.12+](https://img.shields.io/badge/python-3.12%2B-2f80ed)
 ![Local AI with Ollama](https://img.shields.io/badge/AI-local%20(Ollama)-56ccf2)
-![Dependencies: pydantic and typer](https://img.shields.io/badge/dependencies-2-16a34a)
+![Dependencies: pydantic and typer](https://img.shields.io/badge/dependencies-2-1a56b0)
 ![License: MIT](https://img.shields.io/badge/license-MIT-0f2a47)
 
 Give QA Bot the address of a web app. It reads every page, writes the test cases a QA
 engineer would write, runs them in a real browser at desktop, tablet and phone size,
 and reports every bug with its steps, the expected and the actual result, and a picture
 of every step. The AI model runs locally, so the app's data never leaves your machine.
+
+**New here? Read the [user guide](docs/guide.md):** install, test your first app, read the results.
 
 ![The projects: every app under test, with its newest run](docs/images/home.jpg)
 
@@ -91,14 +93,16 @@ python -m qa hub serve --model qwen2.5:3b
 ```
 
 Open <http://127.0.0.1:8765>. A 5-second intro video plays; hold **Space** (on a phone: touch and hold)
-to come in, then click **New test**. The hub
+to come in, then click **New project**. The hub
 listens on this machine only. To put it on a server, see [deploy/README.md](deploy/README.md).
 
 ### As a Windows program
 
 QA Bot can also be a normal Windows program with its own window, a Setup file and an entry
 under **Settings → Apps** to remove it. It needs no administrator, and your projects stay when
-you update or remove it. Make the Setup file yourself:
+you update or remove it. The [user guide](docs/guide.md) shows how to install and use it.
+
+To make the Setup file yourself:
 
 ```powershell
 py -m venv C:\qa-build\venv
@@ -154,7 +158,7 @@ is not there is dropped.
 ## Desktop apps (Docker)
 
 QA Bot also tests desktop programs: Linux programs (`.AppImage`, `.deb`, `.py` and
-others) and Windows programs (`.exe`, `.msi`) in Wine. Upload the file on **New test →
+others) and Windows programs (`.exe`, `.msi`) in Wine. Upload the file on **New project →
 Desktop app**. Every test case gets a fresh Docker container (`qa/lab`) with:
 
 - a virtual 1280 × 800 screen (Xvfb) and a small window manager,
