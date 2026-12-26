@@ -157,6 +157,7 @@ class Finding(BaseModel):
     message: str = ""
     snippet: str | None = None  # ALWAYS None for kind SECRET
     proof_level: ProofLevel = ProofLevel.TOOL_REPORTED
+    former: str = Field(default="", exclude=True)  # the fingerprint of an older version: what is stored under it is taken over
 
 
 class NotTested(BaseModel):

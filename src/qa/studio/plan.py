@@ -21,7 +21,10 @@ from dataclasses import dataclass, field
 from datetime import date, timedelta
 from typing import Any
 
+from qa.studio.browse import ACTS
+
 MAX_REQUIRED_CASES = 4
+MAX_BUTTONS = 6  # of one page
 LONG_TEXT = "A" * 300
 
 
@@ -48,14 +51,19 @@ def opening(page: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 # With the test account, these would log it out, change or delete it, or spend money.
-_RISKY = re.compile(r"\b(?:delete|remove|destroy|erase|wipe|clear|deactivate|disable|close account|log ?-?out|sign ?-?out|logoff|reset|revoke|"
-                    r"unsubscribe|leave|block|ban|suspend|transfer|pay|purchase|buy|checkout|restart|shut ?down|restore|import|publish)\b", re.I)
+_RISKY = re.compile(rf"\b(?:{ACTS}|delete|remove|destroy|erase|wipe|clear|deactivate|disable|close account|log ?-?out|sign ?-?out|logoff|reset|revoke|"
+                    r"subscribe|unsubscribe|leave|block|ban|suspend|transfer|pay|purchase|buy|checkout|check out|(?:place|submit|complete|confirm)(?: \w+)? order|order now|"
+                    r"book now|upgrade|downgrade|withdraw|refund|donate|accept|decline|terminate|cancel (?:order|subscription|booking|plan)|restart|shut ?down|restore|import|publish)\b", re.I)
+# Buttons that do their work at once, without a question first, or that a headless browser cannot follow.
+_DIRECT = re.compile(r"\b(?:send|submit|save|post|approve|reject|accept|decline|confirm|invite|generate|run|deploy|execute|start|stop|merge|cancel|archive|"
+                     r"subscribe|follow|print|download|export|upload|install|uninstall|connect|disconnect|sync|call|record|like|vote|order|book|upgrade|"
+                     r"rotate|mark|log ?in|sign ?in|continue with|rebuild|retry|apply|update|turn (?:on|off)|enable|undo|empty|kick|mute|lock|unlock|join|request|close|trash|attach|pin|star)\b", re.I)
 _ACCOUNT = re.compile(r"\b(?:profile|account|settings?|preferences|security|password)\b", re.I)
 
 
 def risky(page: dict[str, Any], text: str) -> bool:
     """A button that QA Bot does not press while the test account is logged in."""
-    return bool(page.get("login")) and bool(_RISKY.search(re.sub(r"[-_/]+", " ", text)) or _is_account_page(page))
+    return bool(page.get("login")) and bool(_RISKY.search(re.sub(r"[\W_]+", " ", text)) or _is_account_page(page))
 
 
 def _is_account_page(page: dict[str, Any]) -> bool:
@@ -66,7 +74,8 @@ def _is_account_page(page: dict[str, Any]) -> bool:
 def risky_form(form: dict[str, Any], page: dict[str, Any]) -> bool:
     if not page.get("login"):
         return False
-    action = urllib.parse.urlsplit(str(form.get("action") or "")).path
+    parts = urllib.parse.urlsplit(str(form.get("action") or ""))
+    action = urllib.parse.unquote_plus(f"{parts.path} {parts.query} {parts.fragment}")
     return any(is_password(f) for f in form.get("fields") or []) or risky(page, f"{(form.get('submit') or {}).get('text') or ''} {action}")
 
 
@@ -133,7 +142,8 @@ def needs_a_person(form: dict[str, Any], page: dict[str, Any]) -> bool:
 # A thing with a name (a project, a team) often must have a name that is new: each try gets its own number.
 NEW_NAME = "QA test {number}"
 _THING = re.compile(r"\b(?:project|team|group|repo|repository|product|item|company|folder|file|list|channel|board|event|course|category|label|"
-                    r"tag|workspace|department|organi[sz]ation|package|branch|page|document|role)\b.{0,12}\bname\b", re.I)
+                    r"tag|workspace|department|organi[sz]ation|package|branch|page|document|role)\b.{0,12}\bname\b|^\W*(?:title|subject)\b|\b(?:title|subject)\W*$", re.I)
+_DATE = re.compile(r"\b(?:date|day|birthday|deadline|due|from|until)\b", re.I)
 
 
 def fresh(value: str, number: int) -> str:
@@ -166,6 +176,12 @@ def valid_value(f: dict[str, Any], n: int = 1) -> tuple[str, str]:
     if f.get("tag") == "select":
         options = [o for o in f.get("options") or [] if o]
         return ("choose", options[1] if len(options) > 1 else options[0]) if options else ("skip", "")
+    if kind == "combobox" or f.get("popup"):
+        return "pick", ""
+    if kind == "slider":
+        return "skip", ""  # it has a value already; its own case moves it
+    if f.get("readonly"):
+        return ("pick_date", "") if _DATE.search(words) else ("skip", "")
     if kind in ("checkbox", "radio"):
         return ("tick", "") if f.get("required") or re.search(r"agree|terms|accept|consent", words) or kind == "radio" else ("skip", "")
     if is_email(f):
@@ -176,11 +192,16 @@ def valid_value(f: dict[str, Any], n: int = 1) -> tuple[str, str]:
         value = "0712345678"
     elif kind == "url" or "website" in words:
         value = "https://example.com"
-    elif kind in ("number", "range"):
+    elif kind == "range":  # not the value that it has already
+        low, high, step = _number(f.get("min")) or 0, _number(f.get("max")), _number(f.get("step")) or 1
+        value = f"{min(low + step, 100 if high is None else high):g}"
+    elif kind == "week":
+        value = (date.today() + timedelta(days=30)).strftime("%G-W%V")
+    elif kind == "number":
         low, high = _number(f.get("min")), _number(f.get("max"))
         value = str(int(low) if low is not None else 2 if high is None or high >= 2 else int(high))
     elif kind == "date":
-        value = (date.today() + timedelta(days=30)).isoformat()
+        value = _in_range(date.today() + timedelta(days=30), f)
     elif kind == "datetime-local":
         value = (date.today() + timedelta(days=30)).isoformat() + "T10:30"
     elif kind == "time":
@@ -223,6 +244,19 @@ def valid_value(f: dict[str, Any], n: int = 1) -> tuple[str, str]:
     return ("fill", value)
 
 
+def _day(text: object) -> date | None:
+    try:
+        return date.fromisoformat(str(text)[:10])
+    except ValueError:
+        return None
+
+
+def _in_range(day: date, f: dict[str, Any]) -> str:
+    low, high = _day(f.get("min")), _day(f.get("max"))
+    day = min(day, high) if high else day
+    return (max(day, low) if low else day).isoformat()
+
+
 def _number(text: object) -> float | None:
     try:
         return float(str(text))
@@ -242,6 +276,9 @@ def fill_steps(fields: list[dict[str, Any]], *, empty: str = "", replace: dict[s
             if f.get("name") in radios:
                 continue
             radios.add(str(f.get("name")))
+        if sel == empty and valid_value(f, n)[0] in ("pick", "pick_date"):
+            data.append(f"{label} = (nothing chosen)")
+            continue
         if sel == empty:
             steps.append({"do": "fill", "sel": sel, "value": "", "field": label})
             data.append(f"{label} = (empty)")
@@ -262,6 +299,10 @@ def fill_steps(fields: list[dict[str, Any]], *, empty: str = "", replace: dict[s
         if action == "skip":
             continue
         step: dict[str, Any] = {"do": action, "sel": sel, "field": label}
+        if action in ("pick", "pick_date"):
+            steps.append(step)
+            data.append(f"{label} = {'the first choice' if action == 'pick' else 'a day of this month'}")
+            continue
         if action != "tick":
             step["value"] = value
         steps.append(step)
@@ -288,7 +329,7 @@ def page_cases(page: dict[str, Any], *, first: bool) -> list[Draft]:
     if links:
         found.append(Draft(name, f"Links on {name} work", "positive", "medium", url, open_step, [{"check": "links_ok"}],
                            "Every link of this page to the app opens a page (no 404 or error page)."))
-    if (page.get("forms") or page.get("loose")) and True:
+    if page.get("forms") or page.get("loose"):
         found.append(Draft(name, f"Fields on {name} have names for screen readers", "access", "low", url, open_step,
                            [{"check": "fields_labelled"}], "Every field has a label that a screen reader can read."))
     found.append(Draft(name, f"Pictures on {name} have alt text", "access", "low", url, open_step, [{"check": "images_alt"}],
@@ -333,7 +374,8 @@ def form_cases(form: dict[str, Any], page: dict[str, Any], login: tuple[str, str
         steps, data = fill_steps(fields)
         if not needs_a_person(form, page):
             found.append(Draft(feature, f"{name} with valid data", "positive", "high", url, open_step + steps + click,
-                               [{"check": "accepted"}], "The form is accepted: no error message and no server error.",
+                               [{"check": "accepted"}] + ([{"check": "saved"}] if sends and any(s.get("value") == NEW_NAME for s in steps) else []),
+                               "The form is accepted: no error message and no server error.",
                                "; ".join(data), changes_data=sends))
         required = [f for f in fields if f.get("required") and f.get("type") not in ("checkbox", "radio", "hidden")]
         for f in required[:MAX_REQUIRED_CASES]:
@@ -343,7 +385,8 @@ def form_cases(form: dict[str, Any], page: dict[str, Any], login: tuple[str, str
                                f"The form is not sent, and it says that {field_label(f)} is needed.", "; ".join(data), changes_data=sends))
         if not required and sends and len(fields) >= 2:
             steps = [{"do": "fill", "sel": str(f["sel"]), "value": "", "field": field_label(f)} for f in fields
-                     if f.get("tag") != "select" and f.get("type") not in ("checkbox", "radio")]
+                     if f.get("tag") not in ("select", "custom") and f.get("type") not in ("checkbox", "radio", "range", "color")
+                     and not f.get("readonly")]
             found.append(Draft(feature, f"{name} sent empty is refused", "negative", "medium", url, open_step + steps + click,
                                [{"check": "rejected"}], "An empty form is not sent; the form says what is missing.",
                                "every field empty", changes_data=True))
@@ -360,7 +403,17 @@ def form_cases(form: dict[str, Any], page: dict[str, Any], login: tuple[str, str
                 found.append(Draft(feature, f"{name} with {field_label(f)} below {int(low)} is refused", "boundary", "medium", url,
                                    open_step + steps + click, [{"check": "rejected"}],
                                    f"{field_label(f)} below its lowest value ({int(low)}) is refused.", "; ".join(data), changes_data=sends))
+            for word, edge, days in (("before", _day(f.get("min")), -1), ("after", _day(f.get("max")), 1)):
+                # A limit that moves with the calendar (today) is not in the title: it would be a new case every day.
+                if f.get("type") == "date" and edge and not f.get("readonly"):
+                    steps, data = fill_steps(fields, replace={str(f["sel"]): (edge + timedelta(days=days)).isoformat()})
+                    end = "first" if days < 0 else "last"
+                    found.append(Draft(feature, f"{name} with {field_label(f)} {word} its {end} day is refused", "boundary", "medium", url,
+                                       open_step + steps + click, [{"check": "rejected"}],
+                                       f"{field_label(f)} {word} its {end} day ({edge}) is refused.", "; ".join(data), changes_data=sends))
     for f in fields:
+        if f.get("type") == "slider":
+            found.append(slider_case(f, page))
         limit = f.get("maxlength")
         if limit and f.get("tag") in ("input", "textarea") and f.get("type") not in ("checkbox", "radio", "number", "date"):
             text = "A" * (int(limit) + 20)
@@ -371,12 +424,84 @@ def form_cases(form: dict[str, Any], page: dict[str, Any], login: tuple[str, str
     return found
 
 
-def rule_cases(pages: list[dict[str, Any]], login: tuple[str, str] | None = None) -> list[Draft]:
+def slider_case(f: dict[str, Any], page: dict[str, Any]) -> Draft:
+    label = field_label(f)
+    return Draft(page_name(page), f"{label} moves with the arrow keys", "access", "low", str(page["url"]),
+                 opening(page) + [{"do": "slide", "sel": str(f["sel"]), "field": label}], [], f"The arrow keys change the value of {label}.")
+
+
+def button_cases(page: dict[str, Any], seen: set[str]) -> list[Draft]:
+    """One case for each safe button of the page. ``seen``: the buttons that an earlier page had (a menu is on every page)."""
+    found: list[Draft] = []
+    for button in page.get("buttons") or []:
+        text = str(button.get("text") or "")
+        if text.lower() in seen or not re.search(r"[^\W\d_]", text) or len(text) > 40 or re.search(r"\d", text):
+            continue  # a text with a number or a name of a thing changes by itself
+        seen.add(text.lower())
+        plain = re.sub(r"[-_/]+", " ", text)
+        if len(found) >= MAX_BUTTONS or _RISKY.search(plain) or _DIRECT.search(plain) or risky(page, text):
+            continue
+        found.append(Draft(page_name(page), f"The button “{text}” on {page_name(page)} works", "positive", "medium", str(page["url"]),
+                           opening(page) + [{"do": "press", "sel": str(button["sel"]), "what": text}], [{"check": "button_works"}],
+                           "The button does its work without a script error or an error of the server.", changes_data=True))
+    return found
+
+
+_ID = re.compile(r"\d+|(?=[^/]*\d)[0-9a-f-]{8,}|[A-Za-z]{1,8}[-_]?\d+")
+
+
+def _route(url: str) -> tuple[list[str], tuple[Any, ...]]:
+    """The parts of an address, and the rest of it with every number taken out."""
+    parts = urllib.parse.urlsplit(url)
+    path, _, asked = (parts.fragment if parts.fragment.startswith(("/", "!/")) else parts.path).partition("?")
+    query = tuple((k, ":id" if _ID.fullmatch(v) else v) for k, v in sorted(urllib.parse.parse_qsl(asked or parts.query)))
+    return [":id" if _ID.fullmatch(s) else s for s in path.strip("/").split("/")], (parts.netloc, parts.path if parts.fragment else "", query)
+
+
+def _alike(a: dict[str, Any], b: dict[str, Any], least: float) -> bool:
+    x, y = set(a.get("shape") or []), set(b.get("shape") or [])
+
+    def asks(page: dict[str, Any]) -> list[Any]:
+        return [[(_words(f), f.get("type")) for f in form.get("fields") or []] for form in page.get("forms") or []]
+    return bool(x and y) and len(x & y) / len(x | y) >= least and asks(a) == asks(b) and bool(a.get("login")) == bool(b.get("login"))
+
+
+def mark_twins(pages: list[dict[str, Any]]) -> int:
+    """Pages that are the same page with other data (/orders/1, /orders/2): each gets ``like``, the name of the first one.
+
+    They differ in a number of the address, or there are four or more of them next to each other (/people/ann, /people/bob …) and
+    they are built the same way. Every one of them is still opened in a test; the other checks are done on the first one."""
+    routes = [_route(str(page["url"])) for page in pages]
+    count = 0
+    for i, page in enumerate(pages):
+        page.pop("like", None)
+        segments, rest = routes[i]
+        for j in range(i):
+            if pages[j].get("like") or routes[j][1] != rest:
+                continue
+            others = routes[j][0]
+            by_number = others == segments and (":id" in segments or ":id" in [v for _k, v in rest[2]])
+            near = sum(r[0][:-1] == segments[:-1] and len(r[0]) == len(segments) and r[1] == rest for r in routes) if len(segments) > 1 else 0
+            if (by_number and _alike(page, pages[j], 0.6)) or (near >= 4 and others[:-1] == segments[:-1] and len(others) == len(segments) and _alike(page, pages[j], 0.9)):
+                page["like"] = page_name(pages[j])
+                count += 1
+                break
+    return count
+
+
+def rule_cases(pages: list[dict[str, Any]], login: tuple[str, str] | None = None, *, buttons: bool = False) -> list[Draft]:
     """Every case that the fixed rules give, in the order of the pages."""
     drafts: list[Draft] = []
     seen_forms: set[tuple[str, ...]] = set()
+    seen_buttons: set[str] = set()
     for index, page in enumerate(pages):
+        if page.get("like"):
+            drafts += page_cases(page, first=False)[:1]
+            continue
         drafts += page_cases(page, first=index == 0)
+        drafts += [slider_case(f, page) for f in page.get("loose") or [] if f.get("type") == "slider"]
+        if buttons:
+            drafts += button_cases(page, seen_buttons)
         for form in page.get("forms") or []:
             key = tuple(sorted(str(f.get("name") or f.get("sel")) for f in form.get("fields") or [])) + (str(form.get("action")),)
             if key in seen_forms:

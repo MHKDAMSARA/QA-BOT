@@ -19,16 +19,24 @@ of every step. The AI model runs locally, so the app's data never leaves your ma
 1. **Reads the app.** It opens the pages like a visitor and writes down every form,
    field, button and link. Reading never sends a form, except the login: with a test
    account, and your permission to send forms, it logs in and reads the pages behind the
-   login too (up to 10). There it never presses buttons such as Delete, Pay or Log out,
+   login too (up to 10). It never presses buttons such as Delete, Pay, Send or Log out there,
    and never sends the forms of the account settings. Use a test copy of your app.
 2. **Writes the test plan.** Fixed QA rules write the cases that every app needs:
    - each page opens without script errors or missing files, fits the screen, has
      working links, alt texts and labels, and loads fast;
    - a form takes valid data and refuses each empty required field and a wrong email;
    - a field keeps its length limit;
+   - what a form saves under a new name is still there when the page is opened again. It is a bug when the
+     page showed it and lost it, or when an earlier run found it; otherwise the result says to look by hand;
+   - date fields keep to their first and last day, and sliders move with the arrow keys. Lists, calendars and
+     switches that a script draws are used like a person does. One that QA Bot cannot use blocks the test, it is no bug;
+   - safe buttons outside forms (up to 6 on a page, only when you allow sending forms) work without a script error or a
+     server error. Buttons that do something at once (Delete, Send, Approve, Run …) are never pressed;
+   - pages that are the same page with other data (`/orders/1`, `/orders/2`) are all opened, and the first one gets
+     every check. The overview lists the others under what was not tested;
    - a login refuses a wrong password and works with the test account.
-   - with a second test account: pages that are refused to that user stay refused. On
-     **Who sees what** you see which pages, and which data behind refused pages, the second
+   - with more users (a second test account, up to five others, a visitor who is not logged in): pages that are refused to a user stay refused. On
+     **Who sees what** you see which pages, and which data behind refused pages, each
      user gets too, and mark what they must not see. That gets a test, and a bug while it is open.
 
    The local model reads your description of the app and adds cases for its own
@@ -49,6 +57,11 @@ of every step. The AI model runs locally, so the app's data never leaves your ma
 
 Everything about one app is in its project: **Overview, Test cases, Runs, Live, Bugs,
 App map** and, for a web app, **Website audit**.
+
+**Runs by itself.** On the overview of a project, choose the days and a time, for example every night at 02:00. The hub must be
+running and the computer on; a missed run starts later on the same day. On **Messages** you set up Telegram or email: the
+message says how many tests passed and failed, and the titles of the failed ones. The bot token and the mail password are kept
+in the data file of the hub on this computer and are never shown again. It is off until you set it up.
 
 The first page says which bugs to **fix first**. The overview of a project says **what changed** since the
 run before, and what was **not tested**: a pass rate of 100% counts only the tests that ran.
@@ -113,6 +126,8 @@ is not there is dropped.
 - **A local model only.** The model server must be on `127.0.0.1`; any other address is
   refused. The test password goes only into the login field. It never goes to the model,
   a picture or a report.
+- **Messages are the only thing that leaves by itself,** and only when you set them up: numbers and test titles, to Telegram or
+  your mail server, over TLS.
 - **A hardened hub.** It needs a login token (stored as a scrypt hash), and every change
   needs a session secret (CSRF) and an Origin check. The policy is strict: the pages of
   the AI QA engineer load only the tool's own script, with no inline script or style.
@@ -136,7 +151,8 @@ Desktop app**. Every test case gets a fresh Docker container (`qa/lab`) with:
 
 QA Bot reads the first screen of the app and writes the cases of every desktop app (it
 starts, fits the screen, keeps running, has a title, closes with its close button), one
-case for every safe button on the screen, and an empty-form case when there are fields.
+case for every safe button on the screen. When there are fields, it types in each of them and reads the text back from the screen,
+sends the form with good data, with every field empty and with a wrong email, and types a very long text.
 A crash, an error window or a form that takes empty fields becomes a bug, with a picture
 of every step and the last lines the app wrote.
 
@@ -155,8 +171,8 @@ On Windows this needs Docker Desktop with WSL 2 (and the Virtual Machine Platfor
 feature). Two test apps have the same two known faults, a crash on Help and a form that
 takes empty fields: `tests/desktop_app.py` (Python with Tk) and `tests/windows_app.c`
 (a Win32 program, compiled with mingw-w64 in a container). `tests/test_lab.py` runs each
-in its real machine and checks that exactly those two faults are found: on the Windows
-11 PC with Docker Desktop, 9 cases ran in about 90 seconds on Linux and in Wine.
+in its real machine and checks that exactly those faults are found. (The cases that type into fields
+were tested so far only with a simulated machine, not yet in the real ones.)
 
 ## Mobile apps (Android)
 
@@ -205,12 +221,12 @@ the memory, the model server, and whether Android or Docker are there.
   has the binder module (`qa lab check` tells). iPhone, iPad and Mac apps need a Mac, so
   they are not planned.
 - **Desktop apps, more of them.** The model does not write desktop cases yet; the cases
-  come from the fixed rules. Typing into fields is not planned by the rules yet. Wine is not
+  come from the fixed rules. A field is found by its label, next to the box or above it. Wine is not
   Windows: big .NET (WPF) programs and games may not run. A `.deb` package gets no extra
   packages (the machine has no network); the common libraries of desktop apps (GTK 3, NSS)
   are in the machine.
-- **Complex widgets.** The rules read standard HTML forms. For custom widgets (date
-  pickers, sliders), the cases come from the model as far as it can see them on the page.
+- **Every custom widget.** Lists, calendars, sliders and switches are found by their ARIA roles. A widget without them
+  (drag and drop, a drawing area) is not tested.
 
 ## Also in this repository
 

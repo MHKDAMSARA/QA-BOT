@@ -8,8 +8,8 @@ What a backup holds:
 
 * ``qa.sqlite``: the store (runs, findings, your decisions, the audit log),
 * ``llm.sqlite``: the log of the model calls, if there is one,
-* ``studio/studio.sqlite``: the hub's projects, test cases, runs and bugs, with the
-  passwords of the test accounts as they are,
+* ``studio/studio.sqlite``: the hub's projects, test cases, runs and bugs. The passwords of
+  the test accounts and of the messages are taken out, unless you ask for them,
 * ``studio/shots/``: the pictures of the runs, only when you ask for them (they are big),
 * ``evals/``: your private test sets,
 * ``scope/``: your scope files (which systems may get requests),
@@ -76,6 +76,7 @@ class BackupInfo(BaseModel):
     tool_version: str = ""
     files: dict[str, int] = Field(default_factory=dict)  # name -> size in bytes
     removed: list[str] = Field(default_factory=list)  # old backups that were removed
+    passwords: bool = False  # the passwords of the test accounts are in it
 
 
 class CleanReport(BaseModel):
@@ -127,6 +128,49 @@ def _copy_database(source: Path, target: Path) -> None:
     _check_database(target)
 
 
+_SECRETS = (("projects", "id", ("login_secret", "other_secret")), ("accounts", "id", ("secret",)))
+_MESSAGES = "set:messages"  # the bot token and the mail password, see qa.studio.message
+
+
+def _columns(conn: sqlite3.Connection, table: str) -> set[str]:
+    return {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
+
+
+def _take_secrets_out(path: Path) -> None:
+    """Only in the copy. The file is written again, so that no old page still holds them."""
+    try:
+        with closing(sqlite3.connect(path)) as conn:
+            for table, _key, names in _SECRETS:
+                for name in _columns(conn, table) & set(names):
+                    conn.execute(f"UPDATE {table} SET {name} = ''")  # noqa: S608 - fixed names
+            if _columns(conn, "meta"):
+                conn.execute("DELETE FROM meta WHERE key = ?", (_MESSAGES,))
+            conn.commit()
+            conn.execute("VACUUM")
+    except sqlite3.Error:
+        raise BackupError("The passwords could not be taken out of the backup, so no backup was made.") from None
+
+
+def _keep_secrets(old: Path, new: Path) -> None:
+    """After a restore in the same tool folder: a password that the backup does not hold comes from the file of before."""
+    try:
+        with closing(sqlite3.connect(new)) as conn:
+            conn.execute("ATTACH DATABASE ? AS old", (str(old),))
+            for table, same, names in (("projects", ("id", "url", "login_user"), ("login_secret",)), ("projects", ("id", "url", "other_user"), ("other_secret",)),
+                                       ("accounts", ("project_id", "who"), ("secret",))):
+                there = {row[1] for row in conn.execute(f"PRAGMA old.table_info({table})")}
+                if not {*same, *names} <= there & _columns(conn, table):
+                    continue
+                match = " AND ".join(f"o.{key} = {table}.{key}" for key in same)
+                for name in names:
+                    conn.execute(f"UPDATE {table} SET {name} = COALESCE((SELECT o.{name} FROM old.{table} AS o WHERE {match}), '') WHERE {name} = ''")  # noqa: S608
+            if conn.execute("SELECT 1 FROM old.sqlite_master WHERE name = 'meta'").fetchone():
+                conn.execute("INSERT OR IGNORE INTO meta SELECT key, value FROM old.meta WHERE key = ?", (_MESSAGES,))
+            conn.commit()
+    except sqlite3.Error:
+        pass  # the file of before was broken: the passwords are typed in again
+
+
 def _backup_folders(root: Path) -> list[Path]:
     """The backups in this folder, oldest first. Only folders that this tool made."""
     try:
@@ -148,7 +192,7 @@ def newest_backup(root: Path) -> Path | None:
 
 def make_backup(
     paths: QaPaths, dest_root: Path | None = None, keep: int = DEFAULT_KEEP, now: datetime | None = None,
-    pictures: bool = False,
+    pictures: bool = False, passwords: bool = False,
 ) -> BackupInfo:
     """Write one new backup, check it, and remove the oldest ones over ``keep``."""
     if not paths.store.is_file() and not (paths.home / _STUDIO).is_file():
@@ -171,6 +215,8 @@ def make_backup(
             if source.is_file():
                 (folder / name).parent.mkdir(mode=0o700, exist_ok=True)
                 _copy_database(source, folder / name)
+                if name == _STUDIO and not passwords:
+                    _take_secrets_out(folder / name)
         shots = paths.home / _SHOTS
         if pictures and shots.is_dir():
             for item in sorted(shots.rglob("*")):
@@ -219,6 +265,7 @@ def make_backup(
         tool_version=__version__,
         files=files,
         removed=removed,
+        passwords=passwords,
     )
 
 
@@ -294,16 +341,20 @@ def restore_backup(paths: QaPaths, folder: Path, replace: bool = False) -> list[
         try:
             for name in info.files:
                 target = paths.home / name
+                before: Path | None = None
                 if target.exists():
                     if name in _DATABASES:
                         _settle(target)
-                    moved.append(_move_aside(target, stamp))
+                    before = _move_aside(target, stamp)
+                    moved.append(before)
                     for suffix in ("-wal", "-shm"):
                         side = Path(str(target) + suffix)
                         if side.exists():
                             moved.append(_move_aside(side, stamp))
                 target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
                 shutil.copyfile(folder / name, target)
+                if name == _STUDIO and before is not None:
+                    _keep_secrets(before, target)
                 if os.name != "nt":
                     target.chmod(_FILE_MODE)
         except OSError:
@@ -408,7 +459,8 @@ def render_backup(info: BackupInfo) -> str:
     if shots:
         lines.append(f"  {_SHOTS}/: {len(shots)} picture(s) ({_megabytes(sum(shots))})")
     if _STUDIO in info.files:
-        lines.append("It holds the passwords of your test accounts: keep the folder private.")
+        lines.append("It holds the passwords of your test accounts: keep the folder private." if info.passwords else
+                     "The passwords of the test accounts and of the messages are not in it. (--with-passwords copies them too.)")
     if info.removed:
         lines.append(f"{len(info.removed)} old backup(s) were removed: {', '.join(info.removed)}")
     return "\n".join(lines) + "\n"

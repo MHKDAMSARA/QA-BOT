@@ -140,19 +140,23 @@ def gaps(project: Project, pages: list[dict[str, Any]], cases: list[Case], last:
     unread = [url for url in unread_links(pages, project.url) if f"{url} answers " not in told]  # a broken link is a bug already
     add(len(unread), "1 page was found but not read", "{n} pages were found but not read",
         "These have no test cases. “Read the app again” can read more pages.", unread)
+    twins = [p for p in pages if p.get("like")]
+    add(len(twins), "1 page is only opened", "{n} pages are only opened",
+        "They are built like another page with other data. All checks are done on the first page of each kind.",
+        [f"{plan.page_name(p)} (like {p['like']})" for p in twins])
     inside = [p for p in pages if p.get("login")]
     if project.login_user:
         if inside:
             seen = list(seen)
-            if not project.other_user:
-                found.append(Gap("Other users", f"Only {project.login_user} was used. With a second test account (see “Who sees what”) QA Bot "
-                                                "tests what another user must not see."))
+            if not project.other_user and not any(s.who for s in seen):
+                found.append(Gap("Other users", f"Only {project.login_user} was used. With another test account (see “Who sees what”) QA Bot "
+                                                "tests what other users must not see."))
             elif not seen:
                 found.append(Gap("The second user", f"The pages of {project.login_user} were not compared with {project.other_user} yet. "
                                                     "Read the app again to do that."))
             open_ones = [s for s in seen if s.state in ("shown", "leak") and not s.decision]
-            add(len(open_ones) if project.other_user else 0, "1 page needs your decision", "{n} pages need your decision",
-                f"{project.other_user} gets them too. Say on “Who sees what” if that is right.", [s.name for s in open_ones])
+            add(len([s for s in open_ones if s.who or project.other_user]), "1 page needs your decision", "{n} pages need your decision",
+                "Another user gets them too. Say on “Who sees what” if that is right.", [s.name for s in open_ones])
         else:
             found.append(Gap("The pages behind the login", "The test account was not used to read them." + (
                 "" if project.may_change else " A login sends a form, and sending forms is off for this app.")))

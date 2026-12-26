@@ -618,6 +618,8 @@ class Store:
         # others would be lost without an error.
         if not finding.fingerprint:
             raise ValueError("A finding has an empty fingerprint.")
+        if finding.former and finding.former != finding.fingerprint:
+            self._take_over(project, finding)
         known = self._conn.execute(
             "SELECT proof_level FROM findings WHERE project = ? AND fingerprint = ?",
             (project, finding.fingerprint),
@@ -626,6 +628,22 @@ class Store:
             self._insert_finding(run_id, project, finding)
         else:
             self._update_finding(run_id, project, finding, ProofLevel(known["proof_level"]))
+
+    def _take_over(self, project: str, finding: Finding) -> None:
+        """The same finding is stored under the name of an older version: it keeps its history and your decisions."""
+        def there(fingerprint: str) -> bool:
+            return self._conn.execute("SELECT 1 FROM findings WHERE project = ? AND fingerprint = ?", (project, fingerprint)).fetchone() is not None
+        if not there(finding.former):
+            return
+        if not there(finding.fingerprint):
+            self._conn.execute("UPDATE findings SET fingerprint = ?, rule_id = ? WHERE project = ? AND fingerprint = ?",
+                               (finding.fingerprint, finding.rule_id, project, finding.former))
+            self._conn.execute("UPDATE run_findings SET fingerprint = ? WHERE fingerprint = ? AND run_id IN (SELECT id FROM runs WHERE project = ?)",
+                               (finding.fingerprint, finding.former, project))
+        # Both are there when a scan ran between the two versions: a decision made since then counts more than the old ones.
+        self._conn.execute("UPDATE review_decisions SET fingerprint = ? WHERE project = ? AND fingerprint = ? AND NOT EXISTS"
+                           " (SELECT 1 FROM review_decisions WHERE project = ? AND fingerprint = ?)",
+                           (finding.fingerprint, project, finding.former, project, finding.fingerprint))
 
     def _insert_finding(self, run_id: int, project: str, finding: Finding) -> None:
         # Safety rule: a secret is never stored.

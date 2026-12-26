@@ -841,7 +841,7 @@ main.solo button { width: 100%; height: 38px; margin-top: 16px; }
 label { display: block; margin: 14px 0 6px; color: var(--ink); font-size: 13px; font-weight: 600; }
 label.check { display: flex; gap: 9px; align-items: flex-start; font-weight: 400; color: var(--ink-2); font-size: 13.5px; cursor: pointer; }
 label.check input { margin-top: 2px; width: 16px; height: 16px; accent-color: var(--blue); flex: none; }
-input[type=text], input[type=password], input[type=url], input[type=email], select, textarea { font: inherit; height: 36px; padding: 0 10px; width: 100%;
+input[type=text], input[type=password], input[type=url], input[type=email], input[type=time], select, textarea { font: inherit; height: 36px; padding: 0 10px; width: 100%;
   border: 1px solid var(--line-2); border-radius: 6px; background: var(--surface); color: var(--ink); box-shadow: var(--sh-1); }
 textarea { height: auto; min-height: 96px; padding: 8px 10px; resize: vertical; line-height: 1.5; }
 input:focus, select:focus, textarea:focus { outline: none; border-color: var(--blue); box-shadow: 0 0 0 3px rgba(37, 99, 235, .15); }
@@ -1086,7 +1086,7 @@ img.shot-big { display: block; width: 100%; height: auto; border: 1px solid var(
 ol.repro { margin: 0; padding: 0; list-style: none; counter-reset: r; display: grid; gap: 6px; }
 ol.repro li { counter-increment: r; display: flex; gap: 10px; align-items: center; padding: 6px 8px; border-radius: 6px; font-size: 13.5px; }
 ol.repro li::before { content: counter(r) "."; width: 20px; color: var(--ink-3); font-size: 12.5px; font-weight: 650; text-align: right; flex: none; }
-.field-row + .actions-row { margin-top: 14px; }
+.field-row + .actions-row, input + .actions-row, select + .actions-row, .hint + .actions-row { margin-top: 14px; }
 .kv { display: grid; grid-template-columns: 130px 1fr; gap: 8px 14px; margin: 0; font-size: 13.5px; }
 .kv dt { color: var(--ink-3); font-size: 12.5px; }
 .kv dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }

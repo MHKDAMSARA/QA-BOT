@@ -32,8 +32,8 @@ from qa.lab.android import wireless
 from qa.lab.emulator import LICENSE_URL
 from qa.lab.docker import LabError
 from qa.lab.machines import APP_FILES, TEMPLATES, Lab, template_for
-from qa.studio import android, xlsx
-from qa.studio.db import BUG_STATES, DEVICES, PAGE_LIMITS, Bug, Case, Project, Result, Run, Studio, StudioError
+from qa.studio import android, message, schedule, xlsx
+from qa.studio.db import BUG_STATES, DEVICES, PAGE_LIMITS, VISITOR, Bug, Case, Project, Result, Run, Studio, StudioError
 from qa.studio.desktop import app_file
 from qa.studio.icons import icon
 from qa.studio.run import describe
@@ -289,7 +289,8 @@ class StudioWeb:
         parts += [el("div", "Tools", class_="group-title"),
                   link("Audit any website", "/new", "audit", "/new"),
                   link("Code checks", "/dashboard", "code", "code"),
-                  link("Test lab", "/machines", "lab", "lab")]
+                  link("Test lab", "/machines", "lab", "lab"),
+                  link("Messages", "/messages", "report", "messages")]
         return el("nav", *parts, class_="side-nav", aria_label="Main")
 
     def _page(self, title: str, body: Safe, csrf: str, head: Safe | None = None, *, status: int = 200,
@@ -318,6 +319,8 @@ class StudioWeb:
                 return self._bugs(csrf, query.get("show", "open"))
             if path == "/machines":
                 return self._machines(csrf, query.get("done", ""), query.get("problem", ""))
+            if path == "/messages":
+                return self._messages(csrf, query.get("done", ""))
             if m := re.fullmatch(rf"/p/{_ID}", path):
                 return self._overview(int(m[1]), csrf, query.get("done", ""))
             if m := re.fullmatch(rf"/p/{_ID}/cases", path):
@@ -331,7 +334,7 @@ class StudioWeb:
             if m := re.fullmatch(rf"/p/{_ID}/(?:map|pages)", path):
                 return self._map(int(m[1]), csrf)
             if m := re.fullmatch(rf"/p/{_ID}/access", path):
-                return self._access(int(m[1]), csrf, query.get("done", ""))
+                return self._access(int(m[1]), csrf, query.get("done", ""), query.get("who", ""))
             if m := re.fullmatch(rf"/p/{_ID}/audit", path):
                 return self._audit(int(m[1]), csrf)
             if m := re.fullmatch(rf"/p/{_ID}/screen\.jpg", path):
@@ -365,6 +368,14 @@ class StudioWeb:
         try:
             if path == "/test/new":
                 return self._create(form, csrf)
+            if path.startswith("/messages/"):
+                return self._save_messages(path.removeprefix("/messages/"), form)
+            if m := re.fullmatch(rf"/p/{_ID}/password", path):
+                return self._password(int(m[1]), form)
+            if m := re.fullmatch(rf"/p/{_ID}/account", path):
+                return self._account(int(m[1]), form)
+            if m := re.fullmatch(rf"/p/{_ID}/schedule", path):
+                return self._schedule(int(m[1]), form)
             if m := re.fullmatch(rf"/p/{_ID}/run", path):
                 return self._start(int(m[1]), form)
             if m := re.fullmatch(rf"/p/{_ID}/run-failed", path):
@@ -893,10 +904,142 @@ class StudioWeb:
                                  el("time", when(e.at)[-5:]), class_=e.kind) for e in events],
                       class_="feed") if events else el("p", "-", class_="faint")
         right = [el("section", el("div", el("h2", "About this app"), class_="card-head"), facts, el("h3", "Manage"), manage, class_="panel"),
+                 self._schedule_panel(project, csrf),
+                 self._password_panel(project, csrf),
                  el("section", el("div", el("h2", "Reading the app"), el("a", "App map", href=f"/p/{project.id}/map", class_="small"), class_="card-head"),
                     activity, class_="panel")]
         parts.append(el("div", el("div", *left), el("div", *right), class_="split"))
         return self._page(project.name, join(parts), csrf, head, project=project, section="overview")
+
+    def _schedule_panel(self, project: Project, csrf: str) -> Safe:
+        ahead = schedule.next_run(project, datetime.now())
+        return el("section", el("div", el("h2", "Runs by itself"), pill("ready", "On") if ahead else pill("off", "Off"), class_="card-head"),
+                  el("p", f"Next run: {ahead:%A, %d %b, %H:%M}." if ahead else "All tests can run every day at a time you choose, for example at night.", class_="small"),
+                  hubpages.form(f"/p/{project.id}/schedule", csrf,
+                                el("div",
+                                   el("div", el("label", "Days", for_="run-days"),
+                                      el("select", *[el("option", words, value=key, selected=key == project.run_days) for key, words in schedule.DAYS.items()],
+                                         name="days", id="run-days")),
+                                   el("div", el("label", "Time", for_="run-at"),
+                                      el("input", type="time", name="at", id="run-at", value=project.run_at or "02:00", required=True)), class_="field-row"),
+                                el("div", el("button", "Save", type="submit"), class_="actions-row")),
+                  el("p", "The hub must be running and the computer on. A run that was missed starts later on the same day. ",
+                     el("a", "Get a message about the result", href="/messages"), ".", class_="hint"), class_="panel", id="schedule")
+
+    def _password_panel(self, project: Project, csrf: str) -> Safe:
+        if not project.login_user:
+            return Safe("")
+        return el("section", el("div", el("h2", "Test account"), Safe("") if project.login_secret else pill("bad", "No password"), class_="card-head"),
+                  hubpages.form(f"/p/{project.id}/password", csrf, el("label", f"New password of {project.login_user}", for_="new-secret"),
+                                el("input", type="password", name="secret", id="new-secret", maxlength="200", required=True, autocomplete="new-password"),
+                                el("div", el("button", "Save", type="submit"), class_="actions-row")),
+                  el("p", "A restored backup does not hold the passwords, so type them in again.", class_="hint") if not project.login_secret else Safe(""),
+                  class_="panel", id="account")
+
+    def _password(self, project_id: int, form: dict[str, str]) -> Answer:
+        project = self.studio.project(project_id)
+        if not project.login_user or not form.get("secret"):
+            raise StudioError("Type the new password of the test account.")
+        self.studio.update_project(project.id, login_secret=form["secret"][:200])
+        return redirect(f"/p/{project.id}?done=" + urllib.parse.quote("The password was saved. It is used from the next run."))
+
+    def _schedule(self, project_id: int, form: dict[str, str]) -> Answer:
+        project = self.studio.project(project_id)
+        days, at = form.get("days", ""), form.get("at", "")
+        if days not in schedule.DAYS or (days and not schedule.valid_time(at)):
+            raise StudioError("Choose the days, and a time like 02:00.")
+        self.studio.update_project(project.id, run_days=days, run_at=at if days else "",
+                                   last_auto=schedule.first_day(at, datetime.now()) if days else "")
+        words = f"All tests run by themselves: {schedule.DAYS[days].lower()} at {at}." if days else "No run starts by itself any more."
+        return redirect(f"/p/{project.id}?done=" + urllib.parse.quote(words))
+
+    # ------------------------------------------------------------- messages
+
+    def _messages(self, csrf: str, done: str = "") -> Answer:
+        now = message.load(self.studio)
+        telegram, mail = bool(now.token and now.chat), bool(now.host and now.to)
+
+        def keep(text: str, on: object) -> str:
+            return "Leave empty to keep it" if on else text
+
+        def remove(way: str, on: bool) -> Safe:
+            return hubpages.form(f"/messages/remove-{way}", csrf, el("button", "Turn off", type="submit", class_="small"), class_="inline") if on else Safe("")
+        parts = [
+            el("p", done[:300], class_="note") if done else Safe(""),
+            el("section", el("div", el("h2", "When"), class_="card-head"),
+               hubpages.form("/messages/when", csrf,
+                             el("select", *[el("option", words, value=key, selected=key == now.when) for key, words in message.WHEN.items()],
+                                name="when", aria_label="When to send a message"),
+                             el("div", el("button", "Save", type="submit"), class_="actions-row")),
+               el("p", "A message says how many tests passed and failed, and the titles of the tests that fail. It leaves this computer, "
+                       "through Telegram or your mail server.", class_="hint"),
+               hubpages.form("/messages/test", csrf, el("button", "Send a test message", type="submit"), class_="inline") if now.on else Safe(""),
+               class_="panel"),
+            el("section", el("div", el("h2", "Telegram"), pill("ready", f"To {now.chat_name}") if telegram else pill("off", "Off"), class_="card-head"),
+               el("ol", el("li", "In Telegram, open @BotFather, send /newbot, and choose a name. It gives you a token."),
+                  el("li", "Open the chat with your new bot and press Start."),
+                  el("li", "Paste the token here and save. Messages go to the last person who wrote to the bot: check the name that is shown then."),
+                  class_="repro"),
+               hubpages.form("/messages/telegram", csrf, el("label", "Bot token", for_="token"),
+                             el("input", type="password", name="token", id="token", autocomplete="off", maxlength="130", placeholder=keep("123456789:AA…", now.token)),
+                             el("div", el("button", "Save Telegram", type="submit", class_="primary"), class_="actions-row")),
+               remove("telegram", telegram), class_="panel"),
+            el("section", el("div", el("h2", "Email"), pill("ready", f"To {now.to}") if mail else pill("off", "Off"), class_="card-head"),
+               hubpages.form("/messages/email", csrf,
+                             el("div",
+                                el("div", el("label", "Send to", for_="to"), el("input", type="email", name="to", id="to", value=now.to, required=True)),
+                                el("div", el("label", "Mail server", for_="host"), el("input", type="text", name="host", id="host", value=now.host or "smtp.gmail.com", required=True)),
+                                el("div", el("label", "Port", for_="port"),
+                                   el("select", *[el("option", str(p), value=str(p), selected=p == now.port) for p in (465, 587)], name="port", id="port")),
+                                class_="field-row"),
+                             el("div",
+                                el("div", el("label", "Your address at that server", for_="mail-user"),
+                                   el("input", type="email", name="user", id="mail-user", value=now.user, required=True, autocomplete="off")),
+                                el("div", el("label", "Password", for_="mail-secret"),
+                                   el("input", type="password", name="secret", id="mail-secret", autocomplete="new-password", maxlength="200",
+                                      placeholder=keep("", now.password))), class_="field-row"),
+                             el("p", "Gmail needs an app password (Google account → Security → App passwords), not your normal one.", class_="hint"),
+                             el("div", el("button", "Save email", type="submit", class_="primary"), class_="actions-row")),
+               remove("email", mail), class_="panel"),
+        ]
+        return self._page("Messages", join(parts), csrf, heading("Messages", crumbs=[("Projects", "/")], sub="Know about a failed run without opening the dashboard."),
+                          section="messages")
+
+    def _save_messages(self, action: str, form: dict[str, str]) -> Answer:
+        now = message.load(self.studio)
+        try:
+            if action == "when" and form.get("when") in message.WHEN:
+                now.when, done = form["when"], "Saved."
+            elif action == "telegram":
+                token = form.get("token", "").strip() or now.token
+                now.chat, now.chat_name = message.find_chat(token)
+                now.token, done = token, f"Telegram messages go to {now.chat_name}. Send a test message now."
+            elif action == "email":
+                host, user = form.get("host", "").strip(), form.get("user", "").strip()
+                secret = form.get("secret", "") or (now.password if (host, user) == (now.host, now.user) else "")  # never to another server
+                now.host, now.user, now.to = host, user, form.get("to", "").strip()
+                now.port, now.password = _number(form.get("port", "465")), secret[:200]
+                message.check_email(now)
+                if not secret:
+                    raise message.MessageError("The mail server needs a password.")
+                done = f"Email goes to {now.to}. Send a test message now."
+            elif action == "remove-telegram":
+                now.token = now.chat = now.chat_name = ""
+                done = "Telegram is off, and its token was removed."
+            elif action == "remove-email":
+                now.host = now.user = now.password = now.to = ""
+                done = "Email is off, and its password was removed."
+            elif action == "test" and now.on:
+                problems = message.send(now, "QA Bot: a test message", "It works. Messages about your runs come here.")
+                if problems:
+                    raise message.MessageError(" ".join(problems))
+                done = "The test message was sent."
+            else:
+                raise StudioError("This is not known.")
+        except message.MessageError as err:
+            raise StudioError(str(err)) from None
+        message.save(self.studio, now)
+        return redirect("/messages?done=" + urllib.parse.quote(done))
 
     def _phone_line(self, project: Project) -> str:
         from qa.studio.android import describe_device, load_config
@@ -983,7 +1126,7 @@ class StudioWeb:
             ran = counts["passed"] + counts["failed"]
             took = seconds_between(run.started_at, run.ended_at)
             rows.append(el("tr", el("td", el("a", el("b", f"Run {run.number}"), href=f"/run/{run.id}"),
-                                          el("span", "failed tests only", class_="sub") if run.picks else Safe("")), el("td", run_pill(run, counts)),
+                                          el("span", "failed tests only" if run.picks else "scheduled", class_="sub") if run.picks or run.auto else Safe("")), el("td", run_pill(run, counts)),
                            el("td", tally(counts)),
                            el("td", rate(counts["passed"], ran), class_="hide-sm"),
                            el("td", ", ".join(run.devices), class_="hide-sm"),
@@ -1039,11 +1182,15 @@ class StudioWeb:
             else el("section", el("p", "No page was read yet.", class_="faint"), class_="panel empty")
         return self._page("App map", body, csrf, head, project=project, section="map")
 
-    def _access(self, project_id: int, csrf: str, done: str = "") -> Answer:
+    def _access(self, project_id: int, csrf: str, done: str = "", who: str = "") -> Answer:
         project = self.studio.project(project_id)
         order = list(SEEN_WORDS)
-        rows = sorted(self.studio.access(project.id), key=lambda s: (bool(s.decision), order.index(s.state)))
-        second = project.other_user or "the second user"
+        accounts = self.studio.accounts(project.id)
+        now = next((a for a in accounts if a.who == who), accounts[0] if accounts else None)
+        who = now.who if now else ""
+        everything = self.studio.access(project.id)
+        rows = sorted((s for s in everything if s.who == who), key=lambda s: (bool(s.decision), order.index(s.state)))
+        second = "the second user" if now is None else now.user or "a visitor"
         path = f"/p/{project.id}/access"
         head = self._project_head(project, csrf, "Who sees what", sub=f"The pages of {project.login_user or 'the test account'}, opened by {second}.")
         parts: list[Safe] = [el("p", done[:200], class_="note") if done else Safe("")]
@@ -1055,6 +1202,9 @@ class StudioWeb:
             parts.append(el("section", el("p", "This needs a web app with a login, a test account, and your permission to send its forms. "
                                                "Those are given when a project is made.", class_="faint"), class_="panel empty"))
             return self._page("Who sees what", join(parts), csrf, head, project=project, section="access")
+        if len(accounts) > 1:
+            parts.append(el("nav", *[el("a", a.user or "A visitor", href=f"{path}?who={urllib.parse.quote(a.who)}", class_="on" if a is now else None,
+                                        aria_current="page" if a is now else None) for a in accounts], class_="sub", aria_label="Users"))
         if rows:
             table = [el("tr", el("td", el("b", s.name), el("span", s.url, class_="sub")),
                         el("td", pill(*SEEN_WORDS[s.state]), el("span", s.reason, class_="sub")),
@@ -1063,7 +1213,7 @@ class StudioWeb:
                                                *([Safe(" "), choice("", "Undo", "-")] if s.decision else []), class_="inline")),
                         id=f"page-{s.id}") for s in rows]
             open_ones = sum(s.state in ("shown", "leak") and not s.decision for s in rows)
-            rest = hubpages.form(path, csrf, hubpages.hidden("page", "rest"), hubpages.hidden("decision", "shared"),
+            rest = hubpages.form(path, csrf, hubpages.hidden("page", "rest"), hubpages.hidden("who", who), hubpages.hidden("decision", "shared"),
                                  el("button", "The rest is all right", type="submit", class_="small"), class_="inline",
                                  data_confirm=f"Mark the {open_ones} pages that both users see, and that have no decision, as May see?") if open_ones else Safe("")
             parts.append(el("section", el("div", el("h2", "Pages"), rest, class_="card-head"),
@@ -1072,8 +1222,9 @@ class StudioWeb:
                                     "Changes count from the next run.", class_="small"),
                             el("div", el("table", el("thead", el("tr", el("th", "Page"), el("th", f"What {second} gets"), el("th", "Your decision"))),
                                          el("tbody", *table), class_="stack"), class_="scroll-x"), class_="panel"))
-        elif project.other_user:
+        elif accounts:
             parts.append(el("section", el("p", "Nothing was compared yet. On the overview, click “Read the app again”.", class_="faint"), class_="panel empty"))
+        more = [a for a in accounts if a.who]
         parts.append(el("section", el("div", el("h2", "The second user"), class_="card-head"),
                         el("p", "An ordinary account of the app, with fewer rights than the first one, or with data of its own. The password is only typed "
                                 "into the login form of the app.", class_="small"),
@@ -1087,7 +1238,45 @@ class StudioWeb:
                                          class_="field-row"),
                                       el("div", el("button", "Save and read the app again", type="submit", class_="primary"), class_="actions-row")),
                         el("p", "Without a user name the second user is removed.", class_="hint") if project.other_user else Safe(""), class_="panel"))
+        parts.append(el("section", el("div", el("h2", "More users"), class_="card-head"),
+                        el("p", "For example a member and a guest. A visitor is somebody who is not logged in at all.", class_="small"),
+                        el("ul", *[el("li", el("b", a.user or "A visitor"), Safe(" "),
+                                      hubpages.form(f"/p/{project.id}/account", csrf, hubpages.hidden("remove", a.who),
+                                                    el("button", "Remove", type="submit", class_="small"), class_="inline",
+                                                    data_confirm=f"Remove {a.user or 'the visitor'}, with your decisions for this user?")) for a in more]) if more else Safe(""),
+                        hubpages.form(f"/p/{project.id}/account", csrf,
+                                      el("div",
+                                         el("div", el("label", "User name or email", for_="user3"),
+                                            el("input", type="text", name="user", id="user3", maxlength="200", autocomplete="off", required=True)),
+                                         el("div", el("label", "Password", for_="secret3"),
+                                            el("input", type="password", name="secret", id="secret3", maxlength="200", autocomplete="new-password", required=True)),
+                                         class_="field-row"),
+                                      el("div", el("button", "Add this user", type="submit"), class_="actions-row")),
+                        hubpages.form(f"/p/{project.id}/account", csrf, hubpages.hidden("visitor", "1"),
+                                      el("button", "Add a visitor", type="submit"), class_="inline") if not any(a.who == VISITOR for a in more) else Safe(""),
+                        el("p", "Read the app again after adding everybody: then their pages are compared.", class_="hint"), class_="panel"))
         return self._page("Who sees what", join(parts), csrf, head, project=project, section="access")
+
+    def _account(self, project_id: int, form: dict[str, str]) -> Answer:
+        """Add or remove another user, next to the second one."""
+        project = self.studio.project(project_id)
+        if project.kind != "web" or not project.login_user or not project.may_change:
+            raise StudioError("Another user needs a web app with a test account, and your permission to send its forms.")
+        if project.state in ("exploring", "planning"):
+            raise StudioError("QA Bot is reading this app now. Try again when it is done.")
+        if form.get("remove"):
+            self.studio.remove_account(project.id, form["remove"])
+            self.worker.write_access(project.id)
+            return redirect(f"/p/{project.id}/access?done=" + urllib.parse.quote("This user was removed."))
+        who, secret = (VISITOR, "") if form.get("visitor") else (form.get("user", "").strip()[:200], form.get("secret", "")[:200])
+        if who != VISITOR:
+            if not who or not secret:
+                raise StudioError("Another user needs a user name and a password.")
+            if who.lower() in (project.login_user.strip().lower(), project.other_user.strip().lower()):
+                raise StudioError("This user is there already.")
+        self.studio.add_account(project.id, who, secret)
+        name = "A visitor" if who == VISITOR else who
+        return redirect(f"/p/{project.id}/access?who={urllib.parse.quote(who)}&done=" + urllib.parse.quote(f"{name} was added. Click “Read the app again” on the overview to compare."))
 
     def _decide(self, project_id: int, form: dict[str, str]) -> Answer:
         project = self.studio.project(project_id)
@@ -1095,12 +1284,13 @@ class StudioWeb:
         if decision not in ("", "private", "shared"):
             raise StudioError("This decision is not known.")
         if page == "rest":
-            picked = [s.id for s in self.studio.access(project.id) if s.state in ("shown", "leak") and not s.decision]
+            picked = [s.id for s in self.studio.access(project.id) if s.state in ("shown", "leak") and not s.decision and s.who == form.get("who", "")]
         else:
             picked = [_number(page)]
         self.studio.decide_access(project.id, dict.fromkeys(picked, decision))
         self.worker.write_access(project.id)
-        return redirect(f"/p/{project.id}/access" + ("" if page == "rest" else f"#page-{_number(page)}"))
+        who = next((s.who for s in self.studio.access(project.id) if s.id in picked), "")
+        return redirect(f"/p/{project.id}/access" + (f"?who={urllib.parse.quote(who)}" if who else "") + ("" if page == "rest" else f"#page-{_number(page)}"))
 
     def _second_user(self, project_id: int, form: dict[str, str]) -> Answer:
         project = self.studio.project(project_id)

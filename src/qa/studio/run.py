@@ -22,7 +22,7 @@ from typing import Any
 
 from qa import devtools
 from qa.studio import access, inside, plan
-from qa.studio.browse import Browse, NotShown, StepProblem
+from qa.studio.browse import Browse, CannotUse, NotShown, StepProblem
 from qa.studio.db import Case, Project, Run, Studio
 from qa.studio.live import LiveScreen
 from qa.studio.plan import says_not_found
@@ -57,7 +57,10 @@ def describe(step: dict[str, Any]) -> str:
     if action == "open":
         return f"Open {step.get('url')}"
     if action == "login":
-        return "Log in with the second test account" if step.get("as") == access.OTHER else "Log in with the test account"
+        account = str(step.get("as", ""))
+        return "Log in with the second test account" if account == access.OTHER else f"Log in as {account[5:]}" if account else "Log in with the test account"
+    if action == "visitor":
+        return "Do not log in"
     if action == "fill":
         value = str(step.get("value", ""))
         return f"Leave {label} empty" if not value else f"Type “{short(value)}” in {label}"
@@ -67,7 +70,13 @@ def describe(step: dict[str, Any]) -> str:
         return f"Choose “{short(str(step.get('value', '')))}” in {label}"
     if action == "tick":
         return f"Tick {label}"
-    if action == "click":
+    if action == "pick":
+        return f"Open {label} and choose from its list"
+    if action == "pick_date":
+        return f"Open the calendar of {label} and choose a day"
+    if action == "slide":
+        return f"Move {label} with the arrow keys"
+    if action in ("click", "press"):
         return f"Click “{short(str(step.get('what') or 'the button'))}”"
     # the steps of desktop apps
     if action == "wait":
@@ -76,6 +85,8 @@ def describe(step: dict[str, Any]) -> str:
         return f"Click “{short(str(step.get('text')))}”"
     if action == "tap_text":
         return f"Tap “{short(str(step.get('text')))}”"
+    if action == "type_in":
+        return f"Type “{short(str(step.get('value', '')))}” in {label}"
     if action == "type":
         return f"Type “{short(str(step.get('value', '')))}”"
     if action == "key":
@@ -95,8 +106,10 @@ def bug_title(case: Case, check: str, actual: str) -> str:
     titles = {
         "rejected": case.title.replace(" is refused", " is accepted"),
         "accepted": f"{case.feature}: valid data is not accepted",
+        "saved": f"{case.feature}: what was saved is gone",
+        "button_works": case.title.removesuffix(" works") + " does not work",
         "opens": f"{case.feature} does not open",
-        "private": f"The second user can see {case.feature}",
+        "private": case.title.replace(" cannot see ", " can see "),
         "no_script_errors": f"Script error on {case.feature}",
         "no_broken_files": f"Missing files on {case.feature}",
         "fits_screen": f"{case.feature} is wider than the screen",
@@ -143,7 +156,7 @@ class Runner:
     # An error of this kind ends the whole run (the browser or the test machine is gone).
     FATAL: tuple[type[Exception], ...] = (devtools.BrowserError,)
     FATAL_WORDS = "The browser stopped"
-    SEVERE = ("opens", "private", "no_script_errors", "not_logged_in", "window_shown", "still_running", "no_error_window", "app_opens", "no_crash")
+    SEVERE = ("opens", "saved", "private", "no_script_errors", "not_logged_in", "window_shown", "still_running", "no_error_window", "app_opens", "no_crash")
 
     def __init__(self, studio: Studio, shots: Path, *, should_stop: Callable[[int], bool] = lambda _run: False,
                  executable: str | None = None, browse_factory: Callable[[str], Browse] | None = None,
@@ -167,8 +180,9 @@ class Runner:
         if picks:
             cases = [case for case in cases if any((case.id, device) in picks for device in run.devices)]
         shutil.rmtree(self.shots / str(run.id), ignore_errors=True)  # pictures of an older run with the same id
+        one = "desktop" if "desktop" in run.devices else run.devices[0]
         jobs = [(case, device, studio.add_result(run.id, case.id, device)) for device in run.devices for case in cases
-                if (not picks or (case.id, device) in picks) and (case.kind != "permission" or device == run.devices[0])]  # the same on every screen
+                if (not picks or (case.id, device) in picks) and (not _once(case) or device == one)]
         studio.set_run_state(run.id, "running")
         self.live.begin(run.id)
         studio.say(project.id, "start", f"Run {run.number} started: {len(cases)} {'failed ' if picks else ''}test cases on {', '.join(run.devices)}.", run.id)
@@ -180,7 +194,7 @@ class Runner:
                     if self.should_stop(run.id):
                         raise RunStopped
                     if (case.changes_data or any(s.get("do") == "login" for s in case.steps)) and not project.may_change:
-                        studio.finish_result(result.id, "skipped", "Not run: this case sends a form, and sending forms is off "
+                        studio.finish_result(result.id, "skipped", "Not run: this case can change data, and sending forms is off "
                                              "for this app (it was not confirmed as yours).", 0, 0)
                         passed_everywhere[case.id] = False
                         continue
@@ -202,6 +216,7 @@ class Runner:
             return
         except self.FATAL as err:
             studio.set_run_state(run.id, "failed", str(err))
+            studio.close_results(run.id, "Not run: the run ended early.")
             studio.say(project.id, "fail", f"{self.FATAL_WORDS}: {err}", run.id)
             return
         finally:
@@ -247,7 +262,9 @@ class Runner:
             return "blocked"
         if not outcome.ok:
             studio.say(project.id, "retry", f"{case.code} failed: {short(outcome.actual, 120)} Running it again to be sure.", run.id)
-            self._sessions.clear()  # the second try is with a login of its own
+            for step in case.steps:  # the second try is with a login of its own; the other accounts keep theirs
+                if step.get("do") == "login":
+                    self._sessions.pop(str(step.get("as", "")), None)
             second = self._attempt(browse, project, run, case, device, result_id)
             tries = 2
             if second.blocked:
@@ -299,9 +316,14 @@ class Runner:
         login: dict[str, Any] | None = None
         kept = False  # logged in with the session of an earlier case, which the app may have ended
         number = int(time.time())
+        named = ""  # the new name that this try gave to a thing
+        shown_before = looks = ""
+        errors_before = 0
         for n, step in enumerate(case.steps, start=1):
             if step.get("do") == "fill":
-                step = {**step, "value": plan.fresh(str(step.get("value", "")), number)}
+                fresh = plan.fresh(str(step.get("value", "")), number)
+                named = named or (fresh if fresh != step.get("value") else "")
+                step = {**step, "value": fresh}
             last = n
             text = describe(step)
             self.live.doing(run.id, text if step.get("do") != "secret" else "Type the test password")
@@ -315,6 +337,8 @@ class Runner:
                         studio.add_step(result_id, n, f"{text} (the login of this run is used again)", "done", "")
                         continue
                     self._log_in(browse, project, step)
+                elif action == "visitor":
+                    login = step["login"]
                 elif action == "open":
                     browse.goto(str(step["url"]))
                     if login is not None:
@@ -332,8 +356,21 @@ class Runner:
                     browse.fill(str(step["sel"]), project.login_secret)
                 elif action == "choose":
                     browse.choose(str(step["sel"]), str(step.get("value", "")))
+                elif action == "pick":
+                    text = f"{text}: “{short(browse.pick(str(step['sel'])))}”"
+                elif action == "pick_date":
+                    text = f"{text}: {short(browse.pick_date(str(step['sel'])))}"
+                elif action == "slide":
+                    text = f"{text}: now {short(browse.slide(str(step['sel'])))}"
+                elif action == "press":
+                    browse.wait_until_quiet()
+                    browse._pump()
+                    errors_before, looks = len(browse.traffic.script_errors), browse.looks()
+                    sent_before, docs_before = len(browse.traffic.answers), len(browse.traffic.documents)
+                    browse.press(str(step["sel"]), str(step["what"]))
                 elif action in ("tick", "click"):
                     if action == "click":
+                        shown_before = "yes" if named and browse.find_text(named)["item"] else ""
                         before = browse.state()
                         browse._pump()
                         sent_before = len(browse.traffic.sent)
@@ -354,16 +391,28 @@ class Runner:
                     # The model wrote the case from the desktop page. Many apps hide a part of it on a small screen on purpose.
                     return Outcome(False, f"{text}: it is not shown on the {device}, so this case could not be tried there. "
                                    "Look if the app hides it on purpose.", "step", self._evidence(browse), blocked=True)
-                return Outcome(False, f"{text}: {problem}", "step", self._evidence(browse))
+                return Outcome(False, f"{text}: {problem}", "step", self._evidence(browse), blocked=isinstance(problem, CannotUse))
             studio.add_step(result_id, n, text, "done", self._save(run, result_id, n, self._safe_picture(browse)))
         browse._pump(0.2)
         self.live.doing(run.id, f"Check: {case.expected}")
         state = browse.state()
         failures: list[tuple[str, str]] = []
         notes: list[str] = []
+        evidence: dict[str, Any] = {}
         for check in case.checks:
             try:
-                ok, actual = self._check(check, browse, state, before, sent_before, docs_before, login)
+                if check.get("check") == "saved":
+                    if failures or not named:
+                        continue  # what was refused is not saved
+                    kept = self._evidence(browse)  # of the click, not of the look at the page afterwards
+                    ok, actual, there = self._saved_check(browse, case, named, bool(shown_before), login)
+                    evidence = {**kept, "saved": there}
+                elif check.get("check") == "button_works":
+                    ok, actual = self._button_check(browse, state, looks, errors_before, sent_before, docs_before)
+                else:
+                    ok, actual = self._check(check, browse, state, before, sent_before, docs_before, login)
+            except access.Unclear as problem:
+                return Outcome(False, str(problem), str(check.get("check")), self._evidence(browse), blocked=True)
             except StepProblem as problem:
                 ok, actual = False, f"The check could not be done: {problem}"
             if not ok:
@@ -373,14 +422,62 @@ class Runner:
         picture = self._save(run, result_id, last + 1, self._safe_picture(browse))
         if failures:
             studio.add_step(result_id, last + 1, f"Check: {case.expected}", "failed", picture)
-            return Outcome(False, " ".join(actual for _check, actual in failures), failures[0][0], self._evidence(browse))
+            return Outcome(False, " ".join(actual for _check, actual in failures), failures[0][0], evidence or self._evidence(browse))
         studio.add_step(result_id, last + 1, f"Check: {case.expected}", "passed", picture)
-        return Outcome(True, " ".join(notes) or "As expected.", evidence=self._evidence(browse))
+        return Outcome(True, " ".join(notes) or "As expected.", evidence=evidence or self._evidence(browse))
+
+    def _saved_check(self, browse: Browse, case: Case, name: str, shown_before: bool, login: dict[str, Any] | None) -> tuple[bool, str, bool]:
+        """(passed, the actual result in words, it is there). The page is opened again: only what the app has saved is still there.
+
+        A name that was never seen on a page is no bug (many apps list things elsewhere). It is one when the page did list it right
+        after saving and lost it, or when an earlier run found it after saving."""
+        first = browse.find_text(name)
+        landed = str(browse.state().get("url") or "")
+        reached = not browse.traffic.posted  # the answer to a sent form is a page that nobody can open again
+        form = next((str(s["url"]) for s in case.steps if s.get("do") == "open"), "")
+        paged = first["paged"]
+        for url in dict.fromkeys(([landed] if reached else []) + [form]):
+            browse.mark()
+            browse.goto(url)
+            browse.wait_until_quiet()
+            if login is not None and inside.login_shown(browse, login):
+                return True, "The app ended the session, so QA Bot could not look for the saved data.", False
+            now = browse.find_text(name)
+            paged = paged or now["paged"]
+            if now["shown"]:
+                return True, f"“{name}” is still there after the page was opened again.", True
+            for answer, status in browse.traffic.answers[:12]:
+                if status == 200 and answer.startswith("GET ") and name.lower() in access.read(browse, answer.removeprefix("GET "))[1].lower():
+                    return True, f"“{name}” is in the data of the app after the page was opened again.", True
+        if not paged:
+            if first["item"] and reached and not shown_before:
+                return False, f"“{name}” was on the page right after saving, but it is gone when the page is opened again: it was not saved.", False
+            if self.studio.was_saved(case.id):
+                return False, f"“{name}” is not there after saving. In an earlier run, what this form saved was there.", False
+        return True, f"The app says it is saved, but QA Bot did not see “{name}” on the pages it looked at. Look once by hand.", False
+
+    @staticmethod
+    def _button_check(browse: Browse, state: dict[str, Any], looks: str, errors: int, answers: int, documents: int) -> tuple[bool, str]:
+        traffic = browse.traffic
+        if len(traffic.script_errors) > errors:
+            return False, f"Script error after the click: {traffic.script_errors[errors]}"
+        broken = [(answer, status) for answer, status in traffic.answers[answers:] if status >= 500]
+        if broken:
+            return False, f"The server answered {broken[0][1]} (an error) to {broken[0][0]}."
+        if len(traffic.documents) > documents and traffic.documents[-1][1] >= 400:
+            return False, f"The button opens a page that answers with status {traffic.documents[-1][1]}."
+        refused = [(answer, status) for answer, status in traffic.answers[answers:] if status >= 400]
+        if refused:
+            return True, f"The server refused {refused[0][0]} (status {refused[0][1]}). Look if that is right."
+        if len(traffic.answers) == answers and len(traffic.documents) == documents and not traffic.windows and browse.looks() == looks:
+            return True, "Nothing on the page changed after the click. Look if the button should do something."
+        return True, ""
 
     def _log_in(self, browse: Browse, project: Project, step: dict[str, Any]) -> None:
         """A real login. When it fails twice, no other case of this run tries: too many tries lock an account."""
         account = str(step.get("as", ""))
-        secret = project.other_secret if account == access.OTHER else project.login_secret
+        others = {access.mark_of(a): a.secret for a in self.studio.accounts(project.id)} if account else {}
+        secret = others.get(account, "") if account else project.login_secret
         if account in self._no_login:
             raise inside.LoginProblem(self._no_login[account])
         self._sessions.pop(account, None)
@@ -443,7 +540,7 @@ class Runner:
                 return False, f"The page is {width} px wide on a {screen} px screen, so it scrolls sideways."
             return True, ""
         if name == "links_ok":
-            broken = [(url, status) for url, status in browse.same_site_links() if status == 0 or status >= 400]
+            broken = [(url, status) for url, status in browse.same_site_links(inside=login is not None) if status == 0 or status >= 400]
             if broken:
                 url, status = broken[0]
                 return False, f"{len(broken)} broken link{'s' if len(broken) > 1 else ''}: {url} answers {status or 'nothing'}."
@@ -508,9 +605,10 @@ class Runner:
         new_page = len(traffic.documents) > docs_before
         # On a new page, empty fields of a fresh form are not a sign of anything.
         invalid = [] if new_page else state.get("invalid") or []
-        if name == "accepted" and _saved(sent, traffic.answers):
+        if name == "accepted" and _saved(sent, traffic.answers, browse.guard.host):
             # The server took the data, and the page cleared the form for the next one: its empty fields are no refusal.
-            invalid = [field for field in invalid if field in (before.get("invalid") or [])]
+            # A field that still holds what was typed, and is wrong, is one: something else was sent.
+            invalid = [field for field in invalid if field in (before.get("invalid") or []) or field in (state.get("filled") or [])]
         signs = bool(invalid or alerts or new_words or int(state.get("ariaInvalid", 0)) > int(before.get("ariaInvalid", 0)))
         moved = bool(before) and state.get("url") != before.get("url")
         if name == "rejected":
@@ -536,14 +634,38 @@ class Runner:
         return True, ""
 
 
-def _saved(sent: list[str], answers: list[tuple[str, int]]) -> bool:
-    """Everything that was sent since the click was answered with a success. ``sent``: "POST /path"; ``answers``: "POST full address"."""
+def _once(case: Case) -> bool:
+    """The same on every screen, so one is enough. (The buttons were read on the desktop page.)"""
+    return case.kind == "permission" or any(check.get("check") == "button_works" for check in case.checks)
+
+
+_TRACKING = re.compile(r"\b(?:analytics|collect|beacon|track(?:ing)?|telemetry|metrics|matomo|piwik|sentry|envelope|csp report|rum|gtag|pixel)\b", re.I)
+
+
+def _saved(sent: list[str], answers: list[tuple[str, int]], host: str) -> bool:
+    """The app itself got data and took it. Requests to other sites and the counting of visitors do not count.
+
+    Everything that was sent since the click was answered with a success. ``sent``: "POST /path"; ``answers``: "POST full address"."""
     got = []
     for answer, status in answers:
         verb, _, url = answer.partition(" ")
+        parts = urllib.parse.urlsplit(url)
+        if not _same_owner((parts.hostname or "").lower(), host) or _TRACKING.search(re.sub(r"[\W_]+", " ", parts.path)):
+            continue
         if f"{verb} {urllib.parse.urlsplit(url).path or '/'}" in sent:
             got.append(status)
     return bool(got) and all(200 <= status < 300 for status in got)
+
+
+def _same_owner(a: str, b: str) -> bool:
+    """The same host, or a neighbour of it: www.shop.example and api.shop.example."""
+    x, y = a.removeprefix("www."), b.removeprefix("www.")
+    if x == y:
+        return True
+    if re.fullmatch(r"[\d.]+|.*:.*", x + y):
+        return False
+    near, far = x.split("."), y.split(".")
+    return len(near) >= 3 and near[1:] == far or len(far) >= 3 and far[1:] == near or (len(near) == len(far) >= 3 and near[1:] == far[1:])
 
 
 def _ms(started: float) -> int:

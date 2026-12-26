@@ -25,6 +25,7 @@ from qa.studio.explore import explore, normal
 
 MAX_PAGES = 10
 LOGIN_WAIT_S = 5.0
+RETRY_S = 5.0
 
 
 class LoginProblem(Exception):
@@ -47,8 +48,15 @@ def login_step(pages: list[dict[str, Any]], login: tuple[str, str]) -> dict[str,
 
 def login_shown(browse: Browse, step: dict[str, Any]) -> bool:
     """The login form is on the page: nobody is logged in."""
-    return bool(browse.evaluate(
-        "(" + json.dumps(step["shown"]) + ").every(s => { const e = document.querySelector(s); return !!e && e.offsetParent !== null; })"))
+    for left in (2, 1, 0):
+        try:
+            return bool(browse.evaluate(
+                "(" + json.dumps(step["shown"]) + ").every(s => { const e = document.querySelector(s); return !!e && e.offsetParent !== null; })"))
+        except StepProblem:  # the page moves at this moment: ask the next one
+            if not left:
+                raise
+            browse.wait_until_quiet()
+    return False
 
 
 def log_in(browse: Browse, step: dict[str, Any], secret: str) -> dict[str, Any]:
@@ -104,20 +112,26 @@ def name_pages(pages: list[dict[str, Any]], public: list[dict[str, Any]]) -> Non
 
 
 def explore_inside(browse: Browse, start_url: str, public: list[dict[str, Any]], login: tuple[str, str], *,
-                   max_pages: int = MAX_PAGES, say: Callable[[str], None] = lambda _text: None) -> list[dict[str, Any]]:
-    """Log in, then read the pages that a visitor does not see. Each one carries its ``login`` step."""
+                   max_pages: int = MAX_PAGES, say: Callable[[str], None] = lambda _text: None) -> list[dict[str, Any]] | None:
+    """Log in, then read the pages that a visitor does not see. Each one carries its ``login`` step.
+
+    None: the login did not work now. That does not say that the pages are gone."""
     step = login_step(public, login)
     if step is None:
         say("No login form was found, so the test account was not used.")
         return []
     say("Logging in with the test account, to read the pages behind the login.")
     browse.use_device("desktop")
-    browse.fresh()
-    try:
-        log_in(browse, step, login[1])
-    except LoginProblem as problem:
-        say(f"The pages behind the login were not read. {problem}")
-        return []
+    for left in (1, 0):
+        browse.fresh()
+        try:
+            log_in(browse, step, login[1])
+            break
+        except LoginProblem as problem:
+            if not left:
+                say(f"The pages behind the login were not read. {problem}")
+                return None
+            browse.cdp.collect(RETRY_S)  # a slow or busy app gets a second try
     landed = normal(str(browse.state().get("url") or start_url))
     before = {normal(str(p["url"])): _looks(p) for p in public}
     lost: list[str] = []

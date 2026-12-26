@@ -75,6 +75,7 @@ from qa.store import Store, StoreError
 from qa.studio import ai as studio_ai
 from qa.studio import assets as studio_assets
 from qa.studio.db import Studio
+from qa.studio.schedule import Scheduler
 from qa.studio.web import Answer, StudioWeb
 from qa.studio.worker import Worker
 
@@ -205,6 +206,8 @@ class Hub:
             config = LlmConfig(enabled=True, model=model, context_tokens=4096, prompt_tokens=1500, max_output_tokens=studio_ai.MAX_OUTPUT_TOKENS, timeout_s=900)
             planner = studio_ai.make_planner(LlmClient(config, paths.llm_log))
         self.studio_worker = Worker(self.studio, folder, ai_planner=planner, lab=self.lab)
+        self.studio_worker.link = f"http://127.0.0.1:{port}"
+        self.schedule = Scheduler(self.studio_worker)  # it starts when the hub serves pages, see serve()
         self.studio_web = StudioWeb(self.studio, self.studio_worker, folder, model=model, lab=self.lab, uploads=self.uploads,
                                     auditor=self.checker)
 
@@ -956,6 +959,7 @@ def serve(
     hub = Hub(paths, port, names, public=public, trust_proxy=trust_proxy, model=model)
     server = make_server(hub)
     try:
+        hub.schedule.start()
         stop_on_signals()  # inside the try: a signal right after it ends the hub as cleanly as one later
         server.serve_forever()
     except KeyboardInterrupt:

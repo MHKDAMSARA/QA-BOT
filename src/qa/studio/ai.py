@@ -77,7 +77,7 @@ def elements(page: dict[str, Any]) -> list[dict[str, Any]]:
         if plan.risky(page, str(b.get("text") or "")):
             continue
         found.append({"kind": "button", "form": "", "method": "", "sel": b["sel"], "label": b.get("text") or "button"})
-    return found[:40]
+    return [e for e in found if e.get("type") != "slider" and not e.get("readonly")][:40]
 
 
 def describe_element(n: int, e: dict[str, Any]) -> str:
@@ -118,6 +118,8 @@ def prompt(project: Project, page: dict[str, Any], items: list[dict[str, Any]], 
 
 def to_draft(case: AiCase, page: dict[str, Any], items: list[dict[str, Any]], feature: str) -> plan.Draft | None:
     """The case as a draft with selectors, or None when it uses something that is not there."""
+    if any(not 1 <= step.element <= len(items) for step in case.steps):
+        return None  # also a step that is left out below: the checks of this case read its element
     steps: list[dict[str, Any]] = plan.opening(page)
     before = len(steps)
     too_long: dict[str, Any] | None = None
@@ -125,17 +127,18 @@ def to_draft(case: AiCase, page: dict[str, Any], items: list[dict[str, Any]], fe
     data: list[str] = []
     sends = False
     for step in case.steps:
-        if not 1 <= step.element <= len(items):
-            return None
         e = items[step.element - 1]
         label = plan.field_label(e) if e["kind"] == "field" else str(e.get("label") or "the button")
-        if step.do == "click" or (step.do == "fill" and e["kind"] != "field"):  # a small model "fills" a button to press it
+        if (step.do == "click" and e.get("type") != "combobox") or (step.do == "fill" and e["kind"] != "field"):  # a small model "fills" a button to press it
             if e["kind"] == "field" and e.get("type") not in ("checkbox", "radio"):
                 continue  # a click into a text field changes nothing
             steps.append({"do": "click", "sel": e["sel"], "what": label})
             sends = sends or e["kind"] != "submit" or e.get("method") != "get"
             if e["kind"] == "submit":
                 break  # the form is sent: a step after it would work on another page
+        elif e["kind"] == "field" and (e.get("type") == "combobox" or e.get("popup")):  # its choices are known only when it is open
+            steps.append({"do": "pick", "sel": e["sel"], "field": label})
+            data.append(f"{label} = the first choice")
         elif step.do == "fill":
             if e["kind"] != "field" or e.get("tag") == "select" or e.get("type") in ("checkbox", "radio"):
                 return None

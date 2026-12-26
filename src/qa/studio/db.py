@@ -11,6 +11,7 @@ waits for a write. Every function opens its own short connection.
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
@@ -46,7 +47,10 @@ CREATE TABLE IF NOT EXISTS projects (
   created_at TEXT NOT NULL,
   max_pages INTEGER NOT NULL DEFAULT 0,
   other_user TEXT NOT NULL DEFAULT '',
-  other_secret TEXT NOT NULL DEFAULT ''
+  other_secret TEXT NOT NULL DEFAULT '',
+  run_days TEXT NOT NULL DEFAULT '',
+  run_at TEXT NOT NULL DEFAULT '',
+  last_auto TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS access (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -58,7 +62,15 @@ CREATE TABLE IF NOT EXISTS access (
   marks TEXT NOT NULL,
   data TEXT NOT NULL,
   decision TEXT NOT NULL DEFAULT '',
-  UNIQUE (project_id, url)
+  who TEXT NOT NULL DEFAULT '',
+  UNIQUE (project_id, who, url)
+);
+CREATE TABLE IF NOT EXISTS accounts (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  who TEXT NOT NULL,
+  secret TEXT NOT NULL,
+  UNIQUE (project_id, who)
 );
 CREATE TABLE IF NOT EXISTS pages (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -100,6 +112,7 @@ CREATE TABLE IF NOT EXISTS runs (
   ended_at TEXT NOT NULL DEFAULT '',
   note TEXT NOT NULL DEFAULT '',
   picks TEXT NOT NULL DEFAULT '',
+  auto INTEGER NOT NULL DEFAULT 0,
   UNIQUE (project_id, number)
 );
 CREATE TABLE IF NOT EXISTS results (
@@ -189,6 +202,9 @@ class Project:
     max_pages: int = 0
     other_user: str = ""  # the second test account (see qa.studio.access)
     other_secret: str = ""
+    run_days: str = ""  # the runs that start by themselves (see qa.studio.schedule)
+    run_at: str = ""  # local time, HH:MM
+    last_auto: str = ""  # the day of the newest one
 
 
 @dataclass
@@ -226,6 +242,7 @@ class Run:
     ended_at: str
     note: str
     picks: list[tuple[int, str]] = field(default_factory=list)  # (case id, screen): only these; empty: all tests
+    auto: bool = False  # it started by itself
 
 
 @dataclass
@@ -298,6 +315,24 @@ class Seen:
     data: list[dict[str, Any]] = field(default_factory=list)  # {"url", "marks", "got"}
     decision: str = ""  # "", "private" or "shared"
     id: int = 0
+    who: str = ""  # see Account
+
+
+VISITOR = "(visitor)"
+MAX_ACCOUNTS = 6
+
+
+@dataclass
+class Account:
+    """Another user of the app, next to the main test account."""
+
+    who: str  # "" the second user of the project, VISITOR for nobody logged in, or the user name
+    user: str
+    secret: str
+
+    @property
+    def title(self) -> str:
+        return {"": "The second user", VISITOR: "A visitor"}.get(self.who, self.who)
 
 
 class Studio:
@@ -313,11 +348,21 @@ class Studio:
                 conn.execute("ALTER TABLE cases ADD COLUMN retired INTEGER NOT NULL DEFAULT 0")
             columns = {row[1] for row in conn.execute("PRAGMA table_info(projects)")}
             for name, kind in (("max_pages", "INTEGER NOT NULL DEFAULT 0"), ("other_user", "TEXT NOT NULL DEFAULT ''"),
-                               ("other_secret", "TEXT NOT NULL DEFAULT ''")):
+                               ("other_secret", "TEXT NOT NULL DEFAULT ''"), ("run_days", "TEXT NOT NULL DEFAULT ''"),
+                               ("run_at", "TEXT NOT NULL DEFAULT ''"), ("last_auto", "TEXT NOT NULL DEFAULT ''")):
                 if name not in columns:
                     conn.execute(f"ALTER TABLE projects ADD COLUMN {name} {kind}")
-            if "picks" not in {row[1] for row in conn.execute("PRAGMA table_info(runs)")}:
-                conn.execute("ALTER TABLE runs ADD COLUMN picks TEXT NOT NULL DEFAULT ''")
+            columns = {row[1] for row in conn.execute("PRAGMA table_info(access)")}
+            if "who" not in columns:  # from before there were more than two users: one page has a row for each of them now
+                conn.execute("ALTER TABLE access RENAME TO access_old")
+                conn.execute(re.search(r"CREATE TABLE IF NOT EXISTS access \(.*?\n\);", _SCHEMA, re.S)[0])  # type: ignore[index]
+                fields = "id, project_id, url, name, state, reason, marks, data, decision"
+                conn.execute(f"INSERT INTO access ({fields}) SELECT {fields} FROM access_old")  # noqa: S608 - fixed names
+                conn.execute("DROP TABLE access_old")
+            columns = {row[1] for row in conn.execute("PRAGMA table_info(runs)")}
+            for name, kind in (("picks", "TEXT NOT NULL DEFAULT ''"), ("auto", "INTEGER NOT NULL DEFAULT 0")):
+                if name not in columns:
+                    conn.execute(f"ALTER TABLE runs ADD COLUMN {name} {kind}")
             conn.execute("INSERT OR IGNORE INTO meta (key, value) VALUES ('schema', ?)", (str(SCHEMA_VERSION),))
 
     @contextmanager
@@ -328,6 +373,17 @@ class Studio:
             conn.execute("PRAGMA foreign_keys=ON")
             with conn:
                 yield conn
+
+    # ------------------------------------------------------------ settings
+
+    def setting(self, key: str) -> str:
+        with self._conn() as conn:
+            row = conn.execute("SELECT value FROM meta WHERE key = ?", (f"set:{key}",)).fetchone()
+        return str(row["value"]) if row else ""
+
+    def set_setting(self, key: str, value: str) -> None:
+        with self._conn() as conn:
+            conn.execute("INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value", (f"set:{key}", value))
 
     # ------------------------------------------------------------ projects
 
@@ -362,7 +418,8 @@ class Studio:
             conn.execute("UPDATE projects SET state = ?, note = ? WHERE id = ?", (state, note, project_id))
 
     def update_project(self, project_id: int, **values: Any) -> None:
-        allowed = {"name", "description", "devices", "may_change", "login_user", "login_secret", "max_pages", "other_user", "other_secret"}
+        allowed = {"name", "description", "devices", "may_change", "login_user", "login_secret", "max_pages", "other_user", "other_secret",
+                   "run_days", "run_at", "last_auto"}
         sets, args = [], []
         for key, value in values.items():
             if key not in allowed:
@@ -383,19 +440,39 @@ class Studio:
 
     # ------------------------------------------------------- who sees what
 
+    def accounts(self, project_id: int) -> list[Account]:
+        """The other users: the second one first."""
+        project = self.project(project_id)
+        with self._conn() as conn:
+            rows = conn.execute("SELECT who, secret FROM accounts WHERE project_id = ? ORDER BY id", (project_id,)).fetchall()
+        return ([Account("", project.other_user, project.other_secret)] if project.other_user else []) \
+            + [Account(r["who"], "" if r["who"] == VISITOR else r["who"], r["secret"]) for r in rows]
+
+    def add_account(self, project_id: int, who: str, secret: str) -> None:
+        if len(self.accounts(project_id)) >= MAX_ACCOUNTS:
+            raise StudioError(f"A project has at most {MAX_ACCOUNTS} other users.")
+        with self._conn() as conn:
+            conn.execute("INSERT INTO accounts (project_id, who, secret) VALUES (?, ?, ?)"
+                         " ON CONFLICT (project_id, who) DO UPDATE SET secret = excluded.secret", (project_id, who, secret))
+
+    def remove_account(self, project_id: int, who: str) -> None:
+        with self._conn() as conn:
+            conn.execute("DELETE FROM accounts WHERE project_id = ? AND who = ?", (project_id, who))
+            conn.execute("DELETE FROM access WHERE project_id = ? AND who = ? AND who != ''", (project_id, who))
+
     def access(self, project_id: int) -> list[Seen]:
         with self._conn() as conn:
             rows = conn.execute("SELECT * FROM access WHERE project_id = ? ORDER BY id", (project_id,)).fetchall()
-        return [Seen(r["url"], r["name"], r["state"], r["reason"], json.loads(r["marks"]), json.loads(r["data"]), r["decision"], r["id"]) for r in rows]
+        return [Seen(r["url"], r["name"], r["state"], r["reason"], json.loads(r["marks"]), json.loads(r["data"]), r["decision"], r["id"], r["who"]) for r in rows]
 
-    def save_access(self, project_id: int, rows: list[Seen]) -> None:
+    def save_access(self, project_id: int, rows: list[Seen], who: str = "") -> None:
         """What was found now. Your decisions stay, also for a page that was not found this time."""
         with self._conn() as conn:
-            conn.execute("DELETE FROM access WHERE project_id = ? AND decision = ''", (project_id,))
-            conn.executemany("INSERT INTO access (project_id, url, name, state, reason, marks, data) VALUES (?, ?, ?, ?, ?, ?, ?)"
-                             " ON CONFLICT (project_id, url) DO UPDATE SET name = excluded.name, state = excluded.state, reason = excluded.reason,"
+            conn.execute("DELETE FROM access WHERE project_id = ? AND who = ? AND decision = ''", (project_id, who))
+            conn.executemany("INSERT INTO access (project_id, url, name, state, reason, marks, data, who) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
+                             " ON CONFLICT (project_id, who, url) DO UPDATE SET name = excluded.name, state = excluded.state, reason = excluded.reason,"
                              " marks = excluded.marks, data = excluded.data",
-                             [(project_id, r.url, r.name, r.state, r.reason, json.dumps(r.marks), json.dumps(r.data)) for r in rows])
+                             [(project_id, r.url, r.name, r.state, r.reason, json.dumps(r.marks), json.dumps(r.data), who) for r in rows])
 
     def decide_access(self, project_id: int, decisions: dict[int, str]) -> None:
         with self._conn() as conn:
@@ -486,6 +563,12 @@ class Studio:
                 conn.execute(f"UPDATE cases SET {', '.join(sets)} WHERE id = ?", (*args, case_id))  # noqa: S608 - fixed names
         return self.case(case_id)
 
+    def was_saved(self, case_id: int) -> bool:
+        """An earlier run found the data of this case after saving it (see qa.studio.run)."""
+        with self._conn() as conn:
+            return conn.execute("SELECT 1 FROM results WHERE case_id = ? AND state = 'passed' AND evidence LIKE '%\"saved\": true%' LIMIT 1",
+                                (case_id,)).fetchone() is not None
+
     def save_case(self, project_id: int, *, source: str, feature: str, title: str, kind: str, priority: str, page_url: str,
                   steps: list[dict[str, Any]], checks: list[dict[str, Any]], expected: str, test_data: str = "",
                   changes_data: bool = False) -> tuple[Case, bool]:
@@ -534,13 +617,13 @@ class Studio:
 
     # ---------------------------------------------------------------- runs
 
-    def add_run(self, project_id: int, devices: list[str], picks: list[tuple[int, str]] | None = None) -> Run:
+    def add_run(self, project_id: int, devices: list[str], picks: list[tuple[int, str]] | None = None, *, auto: bool = False) -> Run:
         """A new run in the queue. ``picks``: only these tests, as (case id, screen)."""
         with self._conn() as conn:
             number = conn.execute("SELECT COALESCE(MAX(number), 0) + 1 FROM runs WHERE project_id = ?", (project_id,)).fetchone()[0]
             cur = conn.execute(
-                "INSERT INTO runs (project_id, number, state, devices, created_at, picks) VALUES (?, ?, 'queued', ?, ?, ?)",
-                (project_id, number, json.dumps(devices), now(), json.dumps(picks) if picks else ""),
+                "INSERT INTO runs (project_id, number, state, devices, created_at, picks, auto) VALUES (?, ?, 'queued', ?, ?, ?, ?)",
+                (project_id, number, json.dumps(devices), now(), json.dumps(picks) if picks else "", int(auto)),
             )
             run_id = int(cur.lastrowid or 0)
         return self.run(run_id)
@@ -574,6 +657,13 @@ class Studio:
             found.update({(r.case_id, r.device): r for r in self.results(run.id) if r.state in ("passed", "failed", "blocked")})
         return full, again, list(found.values())
 
+    def close_results(self, run_id: int | None = None, why: str = "Not run: the run ended early.") -> None:
+        """Results that will never come, of one run or of every run that has ended: they did not run, and every count says so."""
+        with self._conn() as conn:
+            conn.execute("UPDATE results SET state = 'skipped', actual = ? WHERE state IN ('waiting', 'running') AND "
+                         + ("run_id = ?" if run_id is not None else "run_id IN (SELECT id FROM runs WHERE state NOT IN ('queued', 'running'))"),
+                         (why, run_id) if run_id is not None else (why,))
+
     def set_run_state(self, run_id: int, state: str, note: str = "") -> None:
         column = {"running": "started_at", "done": "ended_at", "stopped": "ended_at", "failed": "ended_at"}.get(state)
         with self._conn() as conn:
@@ -589,7 +679,9 @@ class Studio:
                 "UPDATE runs SET state = 'stopped', note = 'The program stopped during the run.', ended_at = ?"
                 " WHERE state IN ('queued', 'running')", (now(),))
             conn.execute("UPDATE projects SET state = 'ready', note = '' WHERE state IN ('exploring', 'planning')")
-            return cur.rowcount
+            stopped = cur.rowcount
+        self.close_results()
+        return stopped
 
     # ------------------------------------------------------------- results
 
@@ -770,6 +862,7 @@ def _run(row: sqlite3.Row) -> Run:
     data = dict(row)
     data["devices"] = json.loads(data["devices"])
     data["picks"] = [(int(case_id), str(device)) for case_id, device in json.loads(data["picks"] or "[]")]
+    data["auto"] = bool(data["auto"])
     return Run(**data)
 
 

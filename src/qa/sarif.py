@@ -320,7 +320,8 @@ def _code_context(item: _Item, kind: FindingKind, files: _SourceFiles) -> str:
     return line_text or item.snippet.strip() or item.message
 
 
-def _code_findings(items: list[_Item], tool: str, kind: FindingKind, files: _SourceFiles, mask: SecretMask) -> list[Finding]:
+def _code_findings(items: list[_Item], tool: str, kind: FindingKind, files: _SourceFiles, mask: SecretMask,
+                   former_prefix: str = "") -> list[Finding]:
     seen: Counter[tuple[str, str, str]] = Counter()
     findings: list[Finding] = []
     for item in items:
@@ -341,6 +342,7 @@ def _code_findings(items: list[_Item], tool: str, kind: FindingKind, files: _Sou
                 line=item.line,
                 message=_cut(mask.mask(item.message)),
                 snippet=_cut(snippet) if snippet else None,
+                former=code_finding_fingerprint(tool, former_prefix + item.rule_id, item.path, context, occurrence) if former_prefix else "",
             )
         )
     return findings
@@ -399,7 +401,8 @@ def parse_sarif(
 
     ``known_secrets`` are secret strings found earlier in the same run.
     They are masked in every message and snippet.
-    ``rules_prefix`` is cut from the start of every rule name.
+    ``rules_prefix`` is cut from the start of every rule name. Older versions kept it, so each finding also carries
+    the fingerprint that it had then (``former``).
     Raises ``ValueError`` with a simple message when the file is not usable.
     """
     items = _items(_load(path), project_dir)
@@ -415,4 +418,4 @@ def parse_sarif(
         mask = SecretMask([*secrets, *known_secrets])
         return ParsedSarif(findings=_secret_findings(items, tool, mask), secret_strings=secrets)
     mask = SecretMask(known_secrets)
-    return ParsedSarif(findings=_code_findings(items, tool, kind, files, mask))
+    return ParsedSarif(findings=_code_findings(items, tool, kind, files, mask, rules_prefix))

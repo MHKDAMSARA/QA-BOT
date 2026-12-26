@@ -212,6 +212,8 @@ class FakeMachine:
         self.starts = starts
         self.title = title
         self.saved = self.crashed = self.closed = False
+        self.typed = {"Name:": "", "Email:": ""}
+        self.focus = ""
         FakeMachine.started += 1
 
     def __enter__(self) -> FakeMachine:
@@ -228,7 +230,8 @@ class FakeMachine:
         look = self.windows()
         if look.windows:
             look.words = [word("Contact", 70, 64), word("book", 155, 64), word("Name:", 80, 100), word("Email:", 80, 150),
-                          *[word(text, x, y) for text, (x, y) in BUTTONS.items()]] + ([word("Saved.", 80, 200)] if self.saved else [])
+                          *[word(text, x, y) for text, (x, y) in BUTTONS.items()]] + ([word("Saved.", 80, 200)] if self.saved else []) \
+                + [word(text[:40], 200, y) for text, y in ((self.typed["Name:"], 100), (self.typed["Email:"], 150)) if text]
         return look
 
     def wait_for_window(self, _seconds: float) -> Look | None:
@@ -247,13 +250,15 @@ class FakeMachine:
         return "Traceback: help is broken" if self.crashed else ""
 
     def click(self, x: int, y: int) -> None:
+        self.focus = next((label for label, top in (("Name:", 100), ("Email:", 150)) if x > 150 and abs(y - top - 8) < 20), self.focus)
         for text, (bx, by) in BUTTONS.items():
             if bx <= x <= bx + 11 * len(text) and by <= y <= by + 20:
                 self.saved = text == "Save" or (self.saved and text != "Clear")
                 self.crashed = self.crashed or text == "Help"
 
-    def type(self, _text: str) -> None:
-        pass
+    def type(self, text: str) -> None:
+        if self.focus:
+            self.typed[self.focus] += text.replace("m", "rn", 1)  # what the OCR makes of it
 
     def key(self, _keys: str) -> None:
         pass
@@ -277,26 +282,40 @@ def test_the_plan_of_a_desktop_app(tmp_path: Path) -> None:
     assert titles == [
         "Contact book starts and shows a window", "Contact book fits the screen", "Contact book keeps running for 15 seconds",
         "The window of Contact book has a title", "Click “Save”: Contact book keeps running", "Click “Clear”: Contact book keeps running",
-        "Click “Help”: Contact book keeps running", "“Save” with every field empty is refused", "Contact book closes with the close button",
+        "Click “Help”: Contact book keeps running", "“Save” with every field empty is refused",
+        "Every field takes text", "A very long text in Name: Contact book keeps running", "“Save” with valid data", "“Save” with a wrong email is refused",
+        "Contact book closes with the close button",
     ]
     studio, _worker, project_id = desktop_project(tmp_path)
-    assert studio.project(project_id).state == "ready" and len(studio.cases(project_id)) == 9
+    assert studio.project(project_id).state == "ready" and len(studio.cases(project_id)) == 13
     assert (tmp_path / "shots" / "apps" / f"{project_id}.jpg").read_bytes().startswith(b"\xff\xd8")
     page = studio.pages(project_id)[0][2]
     assert page["buttons"] == ["Save", "Clear", "Help"] and page["title"] == "Contact book"
 
 
-def test_a_run_finds_exactly_the_two_faults(tmp_path: Path) -> None:
+def test_a_field_whose_box_is_not_found_is_no_bug(tmp_path: Path) -> None:
+    class Odd(FakeMachine):
+        def click(self, x: int, y: int) -> None:
+            super().click(x, y if y > 200 else 0)  # the boxes are somewhere else
+    studio, _worker, project_id = desktop_project(tmp_path)
+    for case in studio.cases(project_id):
+        studio.update_case(case.id, enabled=case.title == "Every field takes text")
+    run = studio.add_run(project_id, ["desktop"])
+    DesktopRunner(studio, tmp_path / "shots", machine=lambda _p: Odd(), sleep=lambda _s: None).run(run.id)  # type: ignore[arg-type, return-value]
+    assert studio.counts(run.id)["blocked"] == 1 and not studio.bugs(project_id)
+
+
+def test_a_run_finds_exactly_the_faults(tmp_path: Path) -> None:
     studio, _worker, project_id = desktop_project(tmp_path)
     run = studio.add_run(project_id, ["desktop"])
     FakeMachine.started = 0
     DesktopRunner(studio, tmp_path / "shots", machine=lambda _p: FakeMachine(), sleep=lambda _s: None).run(run.id)  # type: ignore[arg-type, return-value]
     assert studio.run(run.id).state == "done"
     counts = studio.counts(run.id)
-    assert counts["passed"] == 7 and counts["failed"] == 2
-    assert FakeMachine.started == 9 + 2  # a new machine for every case, and for the second try of a failed one
+    assert counts["passed"] == 10 and counts["failed"] == 3
+    assert FakeMachine.started == 13 + 3  # a new machine for every case, and for the second try of a failed one
     bugs = {b.title: b for b in studio.bugs(project_id)}
-    assert set(bugs) == {"Click “Help”: Contact book stops (crash)", "“Save” with every field empty is accepted"}
+    assert set(bugs) == {"Click “Help”: Contact book stops (crash)", "“Save” with every field empty is accepted", "“Save” with a wrong email is accepted"}
     assert bugs["Click “Help”: Contact book stops (crash)"].severity == "high"
     assert "Saved." in bugs["“Save” with every field empty is accepted"].actual
     crash = studio.bug_result(bugs["Click “Help”: Contact book stops (crash)"].id)
@@ -452,9 +471,9 @@ def run_for_real(tmp_path: Path, lab: Lab, kind: str, app: Path) -> tuple[Studio
     run = studio.add_run(project.id, ["desktop"])
     DesktopRunner(studio, tmp_path / "shots", machine=worker.machine).run(run.id)
     titles = sorted(b.title for b in studio.bugs(project.id))
-    assert titles == ["Click “Help”: Contact book stops (crash)", "“Save” with every field empty is accepted"], \
+    assert titles == ["Click “Help”: Contact book stops (crash)", "“Save” with a wrong email is accepted", "“Save” with every field empty is accepted"], \
         [(r.state, r.actual) for r in studio.results(run.id)]
-    assert studio.counts(run.id)["passed"] == 7
+    assert studio.counts(run.id)["passed"] == 10
     return studio, run.id, time.monotonic() - started
 
 

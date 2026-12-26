@@ -3,11 +3,12 @@
 It is a contact book: a Name field, an Email field and three buttons. Two faults are put
 in on purpose:
 
-1. "Save" takes the form with every field empty: it shows "Saved." and no error.
+1. "Save" does not check the form: with every field empty, or with a wrong email, it shows
+   "Saved." and no error (two bugs for QA Bot).
 2. "Help" makes the app stop at once, like a crash.
 
 Everything else works: the window has a title, fits the screen, keeps running, "Clear"
-works, and the close button closes it. QA Bot must find exactly these two faults.
+works, and the close button closes it. QA Bot must find exactly these faults.
 Run it in the Linux test machine (it needs Tk): python3 desktop_app.py
 """
 

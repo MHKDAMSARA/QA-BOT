@@ -154,6 +154,7 @@ def test_a_form_that_is_cleared_after_saving_was_accepted() -> None:
     class Page:
         def __init__(self, status: int) -> None:
             self.traffic = Traffic()
+            self.guard = Guard("http://x/")
             self.traffic.sent = ["POST /old", "POST /api/tickets"]
             self.traffic.answers = [("POST http://x/old", 500 if status == 1 else 200), ("POST http://x/api/tickets?a=1", 201 if status == 1 else status)]
 

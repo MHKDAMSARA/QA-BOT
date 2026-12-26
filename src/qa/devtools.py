@@ -28,6 +28,7 @@ from __future__ import annotations
 import base64
 import json
 import os
+import re
 import socket
 import subprocess
 import tempfile
@@ -51,6 +52,13 @@ _PORT_FILE = "DevToolsActivePort"
 
 class BrowserError(Exception):
     """The browser could not be used. The text is one simple sentence."""
+
+
+class PageMoved(BrowserError):
+    """The page went to another one while it was asked. The browser itself works."""
+
+
+_MOVED = re.compile(r"context was destroyed|cannot find (?:default execution )?context|target navigated|promise was collected", re.I)
 
 
 def _mask(data: bytes, key: bytes) -> bytes:
@@ -207,6 +215,8 @@ class Protocol:
                 raise BrowserError(f"The browser did not answer in time ({method}).") from None
             if answer.get("id") == mine:
                 if "error" in answer:
+                    if _MOVED.search(str((answer["error"] or {}).get("message", ""))):
+                        raise PageMoved("The page moved to another one at this moment.")
                     raise BrowserError(f"The browser refused {method}.")
                 result = answer.get("result")
                 return result if isinstance(result, dict) else {}

@@ -4,7 +4,9 @@ Reading the app: start it in a fresh test machine and read its first screen, the
 windows and the words on it (OCR). The plan: fixed QA rules for every desktop app (it
 starts, fits the screen, keeps running, has a title, closes with its close button), one
 case for every safe button of the first screen, and an empty-form case when the screen
-has fields and a button that sends them.
+has fields and a button that sends them. With fields: text is typed in each of them (the box is
+next to its label or under it, and the typed text must be readable there), the form is sent with
+good data and with a wrong email, and a very long text must not stop the app.
 
 Running: every case in a new machine, with a picture after every step. The checks have
 fixed meanings and code decides them.
@@ -12,6 +14,7 @@ fixed meanings and code decides them.
 
 from __future__ import annotations
 
+import difflib
 import re
 import threading
 import time
@@ -25,7 +28,7 @@ from qa.lab.machines import TEMPLATES, Template
 from qa.lab.screen import Line, Look, Machine
 from qa.studio.db import Case, Project, Run, Studio
 from qa.studio.live import LiveScreen
-from qa.studio.plan import Draft
+from qa.studio.plan import NEW_NAME, Draft, valid_value
 from qa.studio.run import _ERROR_WORDS, Outcome, Runner, describe, short
 
 MAIN = "screen:main"
@@ -40,6 +43,9 @@ FIELD_LABEL = re.compile(
     r"^(full name|first name|last name|name|e-?mail(?: address)?|user ?name|login|password|phone|mobile|address|city|"
     r"country|age|title|message|comment|subject|amount|quantity|price|date|note|description)\s*:?$", re.I)
 ERROR_TITLE = re.compile(r"error|exception|crash|traceback|not responding|fatal|unhandled|failure", re.I)
+
+
+LONG = "long text " * 30  # 300 letters
 
 
 class MachineError(LabError):
@@ -71,6 +77,23 @@ def buttons(look: Look) -> list[str]:
 
 def fields(look: Look) -> list[str]:
     return [line.text.strip() for line in look.lines() if FIELD_LABEL.match(line.text.strip())][:10]
+
+
+def value_for(label: str) -> str:
+    """What a person types in a field with this label."""
+    if re.search(r"e-?mail", label, re.I):
+        return "qa.tester@example.com"
+    if re.search(r"^(age|amount|quantity|price)", label, re.I):
+        return "25"
+    value = valid_value({"tag": "input", "type": "password" if re.search("password", label, re.I) else "date" if re.match("date", label, re.I) else "text",
+                         "label": label})[1]
+    return "Test value" if value == NEW_NAME else value
+
+
+def _like(a: str, b: str) -> bool:
+    """The same text, as far as the OCR can tell."""
+    a, b = re.sub(r"\W", "", a.lower()), re.sub(r"\W", "", b.lower())
+    return bool(a and b) and (a in b or difflib.SequenceMatcher(None, a, b).ratio() >= 0.7)
 
 
 def _words(line: Line) -> str:
@@ -124,9 +147,38 @@ def desktop_cases(look: Look | None, name: str, template: Template) -> list[Draf
                                 [wait, {"check": "rejected"}, {"check": "still_running"}],
                                 "The app shows a message about the empty fields and does not take the form.",
                                 test_data="every field empty"))
+        labels = fields(look)
+        if labels:
+            drafts += _typing_cases(name, labels, submit, wait)
     drafts.append(Draft("Window", f"{name} closes with the close button", "positive", "medium", MAIN, [{"do": "close"}],
                         [wait, {"check": "closed"}], "The window closes without an error (it may first ask to save)."))
     return drafts
+
+
+def _typing_cases(name: str, labels: list[str], submit: str, wait: dict[str, Any]) -> list[Draft]:
+    def typing(**other: str) -> tuple[list[dict[str, Any]], str]:
+        values = {label: other.get(label, value_for(label)) for label in labels}
+        return ([{"do": "type_in", "text": label, "field": label.strip(" :"), "value": value} for label, value in values.items()],
+                "; ".join(f"{label.strip(' :')} = {value}" for label, value in values.items()))
+    alive = [{"check": "still_running"}, {"check": "no_error_window"}]
+    steps, data = typing()
+    first = labels[0].strip(" :")
+    found = [
+        Draft("Form", "Every field takes text", "positive", "high", MAIN, steps, [wait, *alive], "The typed text is shown in each field.", data),
+        Draft("Form", f"A very long text in {first}: {name} keeps running", "boundary", "medium", MAIN,
+              [{"do": "type_in", "text": labels[0], "field": first, "value": LONG, "unread": True}], [wait, *alive],
+              "The app cuts the text or takes it, and keeps running.", f"{first} = 300 letters"),
+    ]
+    if submit:
+        click = {"do": "click_text", "text": submit}
+        found.append(Draft("Form", f"“{submit}” with valid data", "positive", "high", MAIN, [*steps, click], [wait, {"check": "accepted"}, *alive],
+                           "The app takes the form and shows no error message.", data))
+        email = next((label for label in labels if re.search(r"e-?mail", label, re.I)), "")
+        if email:
+            wrong, data = typing(**{email: "not-an-email"})
+            found.append(Draft("Form", f"“{submit}” with a wrong email is refused", "negative", "medium", MAIN, [*wrong, click],
+                               [wait, {"check": "rejected"}, {"check": "still_running"}], "The app says that the email is wrong.", data))
+    return found
 
 
 # --------------------------------------------------------------------------
@@ -216,7 +268,8 @@ class DesktopRunner(Runner):
                     current = self._do(machine, step, current, typed)
                 except (LabError, StepFailed) as problem:
                     studio.add_step(result_id, n, f"{text}: {problem}", "failed", self._save(run, result_id, n, machine.picture()))
-                    return Outcome(False, f"{text}: {problem}", "step", self._evidence_of(machine, current, machine.log()))
+                    return Outcome(False, f"{text}: {problem}", "step", self._evidence_of(machine, current, machine.log()),
+                                   blocked=isinstance(problem, FieldNotFound))
                 studio.add_step(result_id, n, text, "done", self._save(run, result_id, n, machine.picture()))
             self.live.doing(run.id, f"Check: {case.expected}")
             after = machine.look()
@@ -251,6 +304,8 @@ class DesktopRunner(Runner):
             self.live.click(self._run_id, box.center[0], box.center[1], machine.template.width, machine.template.height)
             machine.click(*box.center)
             return None
+        if action == "type_in":
+            return self._type_in(machine, step, current or machine.look(), typed)
         if action == "type":
             value = str(step.get("value", ""))
             machine.type(value)
@@ -266,6 +321,25 @@ class DesktopRunner(Runner):
             machine.close(window)
             return None
         raise StepFailed(f"The step {action!r} is not known.")
+
+    def _type_in(self, machine: Machine, step: dict[str, Any], look: Look, typed: list[str]) -> Look | None:
+        """Type in the field of a label. Its box is next to the label or under it: the typed text must be readable there."""
+        label, value = str(step.get("text", "")), str(step.get("value", ""))
+        box = look.find(label)
+        if box is None:
+            raise StepFailed(f"“{short(label, 60)}” is not on the screen.")
+        typed.append(value)
+        unread = bool(step.get("unread")) or re.search("password", label, re.I)  # a password shows dots
+        for x, y in ((box.right + max(40, box.h * 2), box.center[1]), (box.x + max(30, box.w // 2), box.y + box.h * 3)):
+            self.live.click(self._run_id, x, y, machine.template.width, machine.template.height)
+            machine.click(x, y)
+            machine.type(value)
+            if unread:
+                return None
+            after = machine.look()
+            if any(abs(line.box.center[1] - y) <= box.h * 1.5 and _like(value, line.text) for line in after.lines()):
+                return after
+        raise FieldNotFound("QA Bot could not see the typed text. It may not have found the box of this field.")
 
     def _check_desktop(self, name: str, machine: Machine, template: Template, first: Look, after: Look,
                        typed: list[str]) -> tuple[bool, str]:
@@ -301,18 +375,26 @@ class DesktopRunner(Runner):
                 said = after.window_text(errors[0])
                 return False, f"An error window opened: “{short(errors[0].title, 80)}”" + (f": {short(said, 160)}" if said else ".")
             return True, ""
-        if name == "rejected":
+        if name in ("rejected", "accepted"):
             before_lines = {_plain(line.text) for line in first.lines()}
-            new = [_words(line) for line in after.lines() if _plain(line.text) not in before_lines
-                   and not any(_plain(value) and _plain(value) in _plain(line.text) for value in typed)]
+            before_words = {word for text in before_lines for word in text.split()}
+            new = []
+            for line in after.lines():
+                rest = " ".join(w for w in _plain(line.text).split() if w not in before_words)  # "Name: Ann" is one line with its label
+                if _plain(line.text) not in before_lines and rest and not any(_like(value, rest) or _plain(rest) in _plain(value) for value in typed):
+                    new.append(_words(line))
             message = " ".join(text for text in new if text)
             if not machine.running(after):
-                return False, "The app stopped when the empty form was sent."
+                return False, "The app stopped when the form was sent."
+            if name == "accepted":
+                if _ERROR_WORDS.search(message):
+                    return False, f"The app refused valid data: it showed “{short(message, 120)}”."
+                return True, f"It showed “{short(message, 120)}”." if message else ""
             if _ERROR_WORDS.search(message):
                 return True, f"Refused: {short(message, 120)}"
             if message:
-                return False, f"The app took the empty form: it showed “{short(message, 120)}” and no error message."
-            return True, "Nothing happened: the app did not take the empty form (it showed no message)."
+                return False, f"The app took the form: it showed “{short(message, 120)}” and no error message."
+            return True, "Nothing happened: the app did not take the form (it showed no message)."
         if name == "closed":
             errors = [w for w in after.windows if w.id not in known and ERROR_TITLE.search(w.title)]
             if errors:
@@ -338,6 +420,10 @@ class DesktopRunner(Runner):
 
 class StepFailed(Exception):
     """A step of a desktop case could not be done."""
+
+
+class FieldNotFound(StepFailed):
+    """QA Bot did not find the box of a field. That says nothing about the app."""
 
 
 # --------------------------------------------------------------------------

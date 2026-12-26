@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 import threading
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -12,12 +13,12 @@ import pytest
 
 from qa.browsercheck import find_browser
 from qa.studio import access
-from qa.studio.db import Seen, Studio
+from qa.studio.db import VISITOR, Seen, Studio
 from qa.studio.summary import gaps
 from qa.studio.web import StudioWeb
 from qa.studio.worker import Worker
 
-USERS = {"boss": "Boss-Pass-1", "ann": "Ann-Pass-2"}
+USERS = {"boss": "Boss-Pass-1", "ann": "Ann-Pass-2", "cem": "Cem-Pass-3"}
 FORM = ("<h1>Welcome</h1><form method=post action=/login><label for=u>User name</label><input id=u name=user required>"
         "<label for=p>Password</label><input id=p name=password type=password required><button type=submit>Log in</button></form>")
 STAFF = "<h1>Staff list</h1><p>Contracts: Perera gardener, Silva plumber, Fernando electrician, Bandara carpenter</p>"
@@ -34,6 +35,7 @@ GOALS = ("<h1>Goals</h1><p id=d></p><script>if (USER === 'boss') fetch('/api/pla
 MENU_DATA = "<script>for (const n of [1, 2, 3]) fetch('/api/menu/' + n)</script>"
 MINE = {"boss": "<h1>Diary</h1><p>Dentist Monday, budget meeting Tuesday, airport pickup Thursday</p>",
         "ann": "<h1>Diary</h1><p>Painting class Wednesday, grandmother birthday Saturday</p>"}
+MINE["cem"] = MINE["ann"]
 
 
 class App:
@@ -152,6 +154,62 @@ def test_what_the_second_user_gets_is_found_decided_and_tested(tmp_path: Path) -
     finally:
         app.server.shutdown()
         app.server.server_close()
+
+
+@pytest.mark.skipif(find_browser() is None, reason="needs Edge, Chrome or Chromium")
+def test_more_users_and_a_visitor_are_compared_and_tested_each(tmp_path: Path) -> None:
+    app = App()
+    studio = Studio(tmp_path / "studio.sqlite")
+    project = studio.add_project(name="App", url=app.url, description="", devices=["desktop"], may_change=True, login_user="boss", login_secret=USERS["boss"])
+    studio.update_project(project.id, other_user="ann", other_secret=USERS["ann"])
+    worker = Worker(studio, tmp_path)
+    web = StudioWeb(studio, worker, tmp_path)
+    try:
+        assert web.post(f"/p/{project.id}/account", {"user": "Boss", "secret": "x"}, "c").status == 400
+        assert web.post(f"/p/{project.id}/account", {"user": "cem", "secret": USERS["cem"]}, "c").status == 303
+        assert web.post(f"/p/{project.id}/account", {"visitor": "1"}, "c").status == 303
+        worker.prepare(project.id)
+        worker._jobs.join()
+        rows = studio.access(project.id)
+        count = {who: len([s for s in rows if s.who == who]) for who in ("", "cem", VISITOR)}
+        assert len(set(count.values())) == 1 and count[""] > 4
+        assert {s.state for s in rows if s.who == VISITOR} == {"refused"}
+        page = web.get(f"/p/{project.id}/access", {"who": VISITOR}, "c")
+        assert b"A visitor" in page.body and USERS["cem"].encode() not in page.body
+        report = next(s for s in rows if s.who == "cem" and s.url.endswith("/report"))
+        answer = web.post(f"/p/{project.id}/access", {"page": str(report.id), "decision": "private"}, "c")
+        assert answer.status == 303
+        for case in studio.cases(project.id):
+            studio.update_case(case.id, enabled=case.kind == "permission")
+        run = worker.run(project.id, ["desktop"])
+        worker._jobs.join()
+        cases = {c.id: c for c in studio.cases(project.id)}
+        found = {cases[r.case_id].title: r.state for r in studio.results(run)}
+        failed = [title for title, state in found.items() if state != "passed"]
+        assert failed == [f"cem cannot see {report.name}"], [(r.state, r.actual) for r in studio.results(run)]
+        assert len([t for t in found if t.startswith("A visitor cannot see")]) == count[VISITOR]
+        assert [b.title for b in studio.bugs(project.id)] == [f"cem can see {report.name}"]
+        web.post(f"/p/{project.id}/account", {"remove": "cem"}, "c")
+        assert not [c for c in studio.cases(project.id) if c.title.startswith("cem")] and "cem" not in {a.who for a in studio.accounts(project.id)}
+    finally:
+        app.server.shutdown()
+        app.server.server_close()
+
+
+def test_a_file_from_before_there_were_more_users_keeps_its_decisions(tmp_path: Path) -> None:
+    path = tmp_path / "studio.sqlite"
+    studio = Studio(path)
+    project = studio.add_project(name="App", url="http://x/", description="", devices=["desktop"], may_change=True)
+    with sqlite3.connect(path) as conn:
+        conn.executescript("""DROP TABLE access; DROP TABLE accounts; CREATE TABLE access (id INTEGER PRIMARY KEY AUTOINCREMENT,
+            project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE, url TEXT NOT NULL, name TEXT NOT NULL, state TEXT NOT NULL,
+            reason TEXT NOT NULL, marks TEXT NOT NULL, data TEXT NOT NULL, decision TEXT NOT NULL DEFAULT '', UNIQUE (project_id, url));""")
+        conn.execute("INSERT INTO access VALUES (7, ?, 'http://x/a', 'A', 'shown', '', '[]', '[]', 'private')", (project.id,))
+    conn.close()
+    studio = Studio(path)
+    Studio(path)  # a second start changes nothing
+    studio.save_access(project.id, [Seen("http://x/a", "A", "refused", "", [])], "cem")
+    assert [(s.id, s.who, s.decision) for s in studio.access(project.id)][0] == (7, "", "private") and len(studio.access(project.id)) == 2
 
 
 def test_a_second_user_needs_a_name_of_its_own_and_a_password(tmp_path: Path) -> None:

@@ -32,8 +32,18 @@ QUIET_LIMIT_S = 6.0
 PICTURE_QUALITY = 70
 
 Resolver = Callable[..., list[Any]]
+# With an account a plain link can do more. One list for reading the app, for the link test and for the buttons.
+ACTS = r"deactivate|disable|revoke|approve|reject|archive|restore|log ?out|sign ?out"
+_ACTS = re.compile(rf"\b(?:{ACTS})\b", re.I)
 # Links that look like they change something: they are never opened, not even to see if they work.
 SKIP_WORDS = re.compile(r"log-?out|sign-?out|logoff|delete|remove|destroy|unsubscribe|cancel-account|reset", re.I)
+
+
+def does_something(url: str, text: str, *, inside: bool) -> bool:
+    """A link that looks like it changes something, by its address or its text. ``inside``: with a login."""
+    parts = urllib.parse.urlsplit(url)
+    words = [urllib.parse.unquote(w) for w in (parts.path, parts.fragment, text)] + ([urllib.parse.unquote(parts.query)] if inside else [])
+    return any(SKIP_WORDS.search(w) or (inside and _ACTS.search(re.sub(r"[-_+\s]+", " ", w))) for w in words)
 
 
 class StepProblem(Exception):
@@ -42,6 +52,10 @@ class StepProblem(Exception):
 
 class NotShown(StepProblem):
     """The element is on the page, but it has no size on this screen."""
+
+
+class CannotUse(StepProblem):
+    """QA Bot does not know how to use this part of the page. That says nothing about the app."""
 
 
 def _not_global(address: str) -> bool:
@@ -148,15 +162,26 @@ SNAPSHOT_JS = r"""
   };
   const words = (v) => (v || '').trim().replace(/\s+/g, ' ').slice(0, 80);
   const text = (el) => words(el.innerText || el.value || el.getAttribute('aria-label') || el.title || '');
+  const named = (el) => (el.getAttribute('aria-labelledby') || '').split(/\s+/).map(id => (id && document.getElementById(id) || {}).innerText || '').join(' ');
   const labelOf = (el) => (el.labels && el.labels.length) ? words(el.labels[0].innerText)
-    : words(el.getAttribute('aria-label') || el.placeholder || el.name || el.id || '');
+    : words(el.getAttribute('aria-label') || el.placeholder || named(el) || el.name || el.id || '');
+  // Hidden from screen readers and not reached with the Tab key: a helper of the page, not a field for a person.
+  const helper = (f) => f.tabIndex < 0 && !!f.closest('[aria-hidden=true]');
+  // Fields that a script draws instead of the browser.
+  const custom = {'[role=combobox]:not(input):not(select), button[aria-haspopup=listbox]': 'combobox', '[role=slider]:not(input)': 'slider',
+    '[role=checkbox]:not(input), [role=switch]:not(input)': 'checkbox', '[contenteditable=""], [contenteditable=true]': 'richtext'};
+  const drawn = (el) => { const hit = Object.entries(custom).find(([sel]) => el.matches(sel)); return hit ? hit[1] : ''; };
   const skip = ['hidden', 'submit', 'button', 'reset', 'image', 'file'];
   const field = (f) => ({ sel: path(f), tag: f.tagName.toLowerCase(), type: (f.type || '').toLowerCase(), name: f.name || '',
     label: labelOf(f), required: !!f.required, maxlength: f.maxLength > 0 ? f.maxLength : null,
     minlength: f.minLength > 0 ? f.minLength : null, min: f.min || '', max: f.max || '', pattern: f.pattern || '',
+    step: f.getAttribute('step') || '', readonly: !!f.readOnly,
+    popup: f.tagName === 'INPUT' && (f.getAttribute('role') === 'combobox' || f.getAttribute('aria-haspopup') === 'listbox'),
     options: f.tagName === 'SELECT' ? [...f.options].slice(0, 20).map(o => o.value) : [] });
-  const fieldsOf = (root) => [...root.querySelectorAll('input, select, textarea')]
-    .filter(f => !skip.includes((f.type || '').toLowerCase()) && vis(f)).map(field);
+  const fieldsOf = (root) => [...root.querySelectorAll('input, select, textarea, ' + Object.keys(custom).join(', '))]
+    .filter(f => vis(f) && !helper(f) && (drawn(f) || !skip.includes((f.type || '').toLowerCase())))
+    .map(f => drawn(f) ? { sel: path(f), tag: 'custom', type: drawn(f), name: '', label: labelOf(f), required: f.getAttribute('aria-required') === 'true',
+      maxlength: null, minlength: null, min: f.getAttribute('aria-valuemin') || '', max: f.getAttribute('aria-valuemax') || '', pattern: '', options: [] } : field(f));
   const forms = [...document.forms].filter(vis).map(fm => {
     const b = [...fm.querySelectorAll('button, input[type=submit], input[type=image]')]
       .find(x => vis(x) && ((x.type || 'submit').toLowerCase() === 'submit' || x.type === 'image'));
@@ -165,13 +190,11 @@ SNAPSHOT_JS = r"""
     return { sel: path(fm), action: fm.action, method: how.toLowerCase(),
       novalidate: fm.noValidate, fields: fieldsOf(fm), submit: b ? { sel: path(b), text: text(b) } : null };
   }).filter(fm => fm.fields.length);
-  const loose = fieldsOf(document).filter(f => { const el = document.querySelector(f.sel); return el && !el.form; });
-  const buttons = [...document.querySelectorAll('button, [role=button], input[type=button]')]
-    .filter(b => vis(b) && !b.form).slice(0, 30).map(b => ({ sel: path(b), text: text(b) })).filter(b => b.text);
+  const loose = fieldsOf(document).filter(f => { const el = document.querySelector(f.sel); return el && !el.form && !el.closest('form'); });
+  const buttons = [...document.querySelectorAll('button, [role=button], input[type=button], [role=tab], summary')]
+    .filter(b => vis(b) && !b.form && !b.closest('form') && !drawn(b) && !b.disabled && b.getAttribute('aria-disabled') !== 'true' && !helper(b)).slice(0, 30).map(b => ({ sel: path(b), text: text(b) })).filter(b => b.text);
   const links = [...document.querySelectorAll('a[href]')].filter(vis).slice(0, 300)
     .map(a => ({ href: a.href, text: text(a), sel: path(a) }));
-  // Hidden from screen readers and not reached with the Tab key: a helper of the page, not a field for a person.
-  const helper = (f) => f.tabIndex < 0 && !!f.closest('[aria-hidden=true]');
   const unlabelled = [...document.querySelectorAll('input, select, textarea')].filter(f => vis(f) && !helper(f)
     && !skip.includes((f.type || '').toLowerCase()) && !(f.labels && f.labels.length)
     && !f.getAttribute('aria-label') && !f.getAttribute('aria-labelledby') && !f.title).map(path).slice(0, 20);
@@ -179,22 +202,50 @@ SNAPSHOT_JS = r"""
   return JSON.stringify({ url: location.href, title: document.title,
     headings: [...document.querySelectorAll('h1, h2, h3')].filter(vis).slice(0, 12).map(text).filter(Boolean),
     forms, loose, buttons, links, unlabelled, noAlt,
+    shape: document.body ? [...new Set([...document.body.querySelectorAll('*')].slice(0, 4000)
+      .map(e => e.tagName.toLowerCase() + (e.classList.length ? '.' + e.classList[0] : '')))].sort().slice(0, 200) : [],
     text: document.body ? words(document.body.innerText).slice(0, 80) : '',
     summary: document.body ? document.body.innerText.replace(/\s+/g, ' ').trim().slice(0, 1200) : '' });
 })()
+"""
+
+# Where a text that was just saved is on the page: "shown" anywhere, "item" in a list, a table or a heading (not in a message that goes away).
+# "paged": the list has more pages, so a text that is missing here can be on another one.
+FIND_JS = r"""
+((wanted) => {
+  const vis = (e) => e.offsetParent !== null || getComputedStyle(e).position === 'fixed';
+  const passing = '[role=alert], [role=status], [role=log], [aria-live=polite], [aria-live=assertive], [role=dialog], dialog, output, '
+    + ['toast', 'snack', 'notif', 'flash', 'alert', 'message', 'notice', 'success', 'banner'].map(w => '[class*="' + w + '" i]').join(', ');
+  const found = {shown: false, item: false, paged: false};
+  if (!document.body) return JSON.stringify(found);
+  const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  for (let node = walk.nextNode(); node; node = walk.nextNode()) {
+    const el = node.parentElement;
+    if (!el || !wanted.test(node.data) || !vis(el) || el.closest('script, style')) continue;
+    found.shown = true;
+    if (!el.closest(passing) && el.closest('li, tr, a, article, h1, h2, h3, [role=row], [role=listitem], [role=treeitem]')) found.item = true;
+  }
+  for (const f of document.querySelectorAll('input, textarea, select')) {
+    if (wanted.test(f.value || '') || (f.tagName === 'SELECT' && [...f.options].some(o => wanted.test(o.text)))) found.shown = true; }
+  found.paged = !!document.querySelector('[rel=next], .pagination, [class*=paginat i], [aria-label*="next page" i]')
+    || [...document.querySelectorAll('button, a')].some(b => vis(b) && /^(load|show|see|view) (more|all)|^(next|older)\b/i.test(b.innerText.trim()));
+  return JSON.stringify(found);
+})
 """
 
 # What the page shows now: for the checks after a step.
 STATE_JS = r"""
 (() => {
   const vis = (e) => e.offsetParent !== null || getComputedStyle(e).position === 'fixed';
-  const invalid = [...document.querySelectorAll('input, select, textarea')].filter(f => {
-    try { return !f.checkValidity(); } catch (e) { return false; } })
-    .map(f => ((f.labels && f.labels[0] && f.labels[0].innerText.trim()) || f.name || f.id || f.type) + ': ' + f.validationMessage).slice(0, 10);
+  const wrong = [...document.querySelectorAll('input, select, textarea')].filter(f => {
+    try { return !f.checkValidity(); } catch (e) { return false; } });
+  const said = (all) => all.map(f => ((f.labels && f.labels[0] && f.labels[0].innerText.trim()) || f.name || f.id || f.type) + ': ' + f.validationMessage);
+  const invalid = said(wrong).slice(0, 10);
+  const filled = said(wrong.filter(f => !f.validity.valueMissing));  // what was typed is still there, and it is wrong
   const alerts = [...document.querySelectorAll('[role=alert], [aria-live=assertive], .error, .errors, .alert-danger, .invalid-feedback, .field-error, .error-message, .form-error')]
     .filter(e => vis(e) && e.innerText.trim()).map(e => e.innerText.trim().replace(/\s+/g, ' ').slice(0, 160)).slice(0, 6);
   return JSON.stringify({ url: location.href, title: document.title, text: document.body ? document.body.innerText.slice(0, 30000) : '',
-    invalid, alerts, ariaInvalid: document.querySelectorAll('[aria-invalid=true]').length,
+    invalid, filled, alerts, ariaInvalid: document.querySelectorAll('[aria-invalid=true]').length,
     width: Math.max(document.documentElement.scrollWidth, document.body ? document.body.scrollWidth : 0),
     screen: document.documentElement.clientWidth,
     loadMs: (() => { const n = performance.getEntriesByType('navigation')[0]; return n ? Math.round(n.loadEventEnd || n.domContentLoadedEventEnd || 0) : 0; })() });
@@ -212,6 +263,8 @@ class Traffic:
     failed: list[str] = field(default_factory=list)  # files of the app that could not be loaded
     documents: list[tuple[str, int]] = field(default_factory=list)  # (url, status) of the pages of the main frame
     navigated: bool = False
+    posted: bool = False  # the newest page of the main frame is the answer to a sent form, so it cannot be opened again
+    windows: int = 0  # new windows and tabs that were asked for
 
 
 class Browse:
@@ -307,6 +360,7 @@ class Browse:
             self._requests[str(params.get("requestId"))] = (verb, url, kind)
             if kind == "Document" and params.get("frameId") == self._frame:
                 self._main.add(str(params.get("requestId")))
+                self.traffic.posted = verb != "GET"
             if verb in ("POST", "PUT", "PATCH", "DELETE"):
                 self.traffic.sent.append(f"{verb} {urllib.parse.urlsplit(url).path or '/'}")
         elif method == "Network.responseReceived":
@@ -322,6 +376,8 @@ class Browse:
             verb, url, kind = self._requests.get(str(params.get("requestId")), ("GET", "", ""))
             if self._same_app(url) and not params.get("canceled") and not url.endswith("/favicon.ico"):
                 self.traffic.failed.append(f"{url[:160]} ({params.get('errorText', 'failed')})")
+        elif method == "Page.windowOpen":
+            self.traffic.windows += 1
         elif method == "Page.frameNavigated":
             frame = params.get("frame") or {}
             if not frame.get("parentId"):
@@ -450,7 +506,10 @@ class Browse:
             self.cdp.collect(0.2)
 
     def evaluate(self, expression: str) -> Any:
-        result = self.cdp.call("Runtime.evaluate", {"expression": expression, "returnByValue": True, "awaitPromise": True})
+        try:
+            result = self.cdp.call("Runtime.evaluate", {"expression": expression, "returnByValue": True, "awaitPromise": True})
+        except devtools.PageMoved as moved:
+            raise StepProblem(str(moved)) from None
         if result.get("exceptionDetails"):
             raise StepProblem("The page refused a script of the test.")
         return (result.get("result") or {}).get("value")
@@ -538,18 +597,107 @@ class Browse:
         self.settle()
         return "with the Enter key: the button is hidden"
 
+    def _mark_and_click(self, script: str, tries: int = 10) -> str:
+        """Click the element that a script chooses (a function that returns it, or nothing). Returns its text, or "" when there is none."""
+        for _ in range(tries):
+            text = self.evaluate("(() => { for (const e of document.querySelectorAll('[data-qa-bot]')) e.removeAttribute('data-qa-bot');"
+                                 " const vis = (e) => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0 && getComputedStyle(e).visibility !== 'hidden'; };"
+                                 f" const el = ({script})(vis); if (!el) return ''; el.setAttribute('data-qa-bot', '1');"
+                                 " return (el.innerText || el.value || el.getAttribute('aria-label') || 'it').trim().replace(/\\s+/g, ' ').slice(0, 80) || 'it'; })()")
+            if text:
+                self.click("[data-qa-bot]")
+                return str(text)
+            self.cdp.collect(0.2)
+        return ""
+
+    def press(self, selector: str, text: str) -> None:
+        """Click a button only when it is the one that was read: on a page that changed, the same place can hold "Delete"."""
+        wanted = json.dumps(text)
+        words = "(e) => (e.innerText || e.value || e.getAttribute('aria-label') || e.title || '').trim().replace(/\\s+/g, ' ').slice(0, 80)"
+        found = self._mark_and_click(
+            f"(vis) => {{ const words = {words}; let el = null; try {{ el = document.querySelector({json.dumps(selector)}); }} catch (e) {{}}"
+            f" return el && vis(el) && words(el) === {wanted} ? el : [...document.querySelectorAll('button, [role=button], input[type=button], [role=tab], summary')]"
+            f".find(e => vis(e) && !e.form && words(e) === {wanted}); }}")
+        if not found:
+            raise CannotUse("The button is not on the page now. If it is gone for good, read the app again.")
+
+    def pick(self, selector: str) -> str:
+        """Open a list that a script draws, and take its first real choice. Returns the choice."""
+        self.click(selector)
+        choice = ("(vis) => { const all = [...document.querySelectorAll('[role=option], [role=listbox] li')].filter(e => vis(e) && e.getAttribute('aria-disabled') !== 'true'"
+                  " && (e.innerText || '').trim() && !/^(select|choose|please|none|no |-)/i.test(e.innerText.trim()));"
+                  " return all.find(e => e.getAttribute('aria-selected') !== 'true') || all[0]; }")
+        found = self._mark_and_click(choice, 5)
+        if not found:
+            self.key("ArrowDown")
+            found = self._mark_and_click(choice, 5)
+        if not found:
+            self.key("Escape")
+            raise CannotUse("QA Bot found no choices after opening this list.")
+        return found
+
+    def pick_date(self, selector: str) -> str:
+        """Open a calendar that a script draws, and take a day in the middle of the month."""
+        before = self.value_of(selector)
+        self.click(selector)
+        day = self._mark_and_click(
+            "(vis) => { const days = [...document.querySelectorAll('[role=gridcell], [role=gridcell] button, td, td button, [class*=day i]')].filter(e => vis(e)"
+            " && /^\\d{1,2}$/.test((e.innerText || '').trim()) && !e.disabled && e.getAttribute('aria-disabled') !== 'true' && !e.querySelector('button')"
+            " && !/disabled|outside|other/i.test(e.className)); return days.find(e => e.innerText.trim() === '15') || days[days.length - 1]; }")
+        after = self.value_of(selector) if day else before
+        if not after or after == before:
+            raise CannotUse("QA Bot could not choose a day in this calendar.")
+        return after
+
+    def slide(self, selector: str) -> str:
+        """Move a slider with the arrow keys, as its users without a mouse do. Returns the new value."""
+        self._find(selector)
+        read = f"(() => {{ const e = document.querySelector({json.dumps(selector)}); return e ? (e.getAttribute('aria-valuenow') || e.value || '') : ''; }})()"
+        self.evaluate(f"(() => {{ document.querySelector({json.dumps(selector)}).focus(); return true; }})()")
+        before = self.evaluate(read)
+        for name in ("ArrowRight", "ArrowLeft"):  # at its end it moves only the other way
+            for _ in range(3):
+                self.key(name)
+            now = self.evaluate(read)
+            if now != before:
+                return str(now)
+        raise StepProblem("The slider does not move with the arrow keys, so people without a mouse cannot use it.")
+
+    def key(self, name: str) -> None:
+        code = {"ArrowLeft": 37, "ArrowUp": 38, "ArrowRight": 39, "ArrowDown": 40, "Escape": 27}[name]
+        key = {"key": name, "code": name, "windowsVirtualKeyCode": code, "nativeVirtualKeyCode": code}
+        self.cdp.call("Input.dispatchKeyEvent", {"type": "rawKeyDown", **key})
+        self.cdp.call("Input.dispatchKeyEvent", {"type": "keyUp", **key})
+        self.cdp.collect(0.1)
+
+    def find_text(self, value: str) -> dict[str, bool]:
+        """Where a text is on the page (see FIND_JS). An app may write "QA test 12" as "qa-test-12"."""
+        pattern = "[^a-z0-9]*".join(re.escape(part) for part in re.findall(r"[a-z0-9]+", value.lower()))
+        return json.loads(self.evaluate(f"{FIND_JS.strip()}(new RegExp({json.dumps(pattern)}, 'i'))"))
+
+    def looks(self) -> str:
+        """Changes when anything in the page changes."""
+        return str(self.evaluate("(() => { let h = 0; const t = location.href + document.documentElement.outerHTML.replaceAll(' data-qa-bot=\"1\"', ''); for (let i = 0; i < t.length; i++)"
+                                 " h = (h * 31 + t.charCodeAt(i)) | 0; return h + ' ' + t.length + ' ' + scrollY; })()"))
+
     def fill(self, selector: str, value: str) -> None:
         box = self._find(selector)
         if box.get("x") is not None:
             self._point(float(box["x"]), float(box["y"]))
         ok = self.evaluate(
             "(() => { const el = document.querySelector(" + json.dumps(selector) + "); if (!el) return false; el.focus();"
+            " if (el.isContentEditable) { getSelection().selectAllChildren(el); document.execCommand('delete'); return true; }"
             " const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;"
-            " const set = Object.getOwnPropertyDescriptor(proto, 'value').set; set.call(el, '');"
+            " const set = Object.getOwnPropertyDescriptor(proto, 'value').set;"
+            " if (['range', 'date', 'time', 'month', 'week', 'datetime-local', 'color'].includes(el.type)) {"  # typing does not reach these
+            " set.call(el, " + json.dumps(value) + "); for (const n of ['input', 'change']) el.dispatchEvent(new Event(n, {bubbles: true})); return 'set'; }"
+            " set.call(el, '');"
             " el.dispatchEvent(new Event('input', {bubbles: true})); return true; })()"
         )
         if not ok:
             raise StepProblem("The field is not on the page.")
+        if ok == "set":
+            return
         if value:
             self.cdp.call("Input.insertText", {"text": value})
         self.evaluate("(() => { const el = document.querySelector(" + json.dumps(selector) + ");"
@@ -571,14 +719,19 @@ class Browse:
             raise StepProblem("The field is not on the page.")
         return str(found)
 
-    def same_site_links(self, limit: int = 30) -> list[tuple[str, int]]:
-        """The status of the links of this page to the app itself (read with GET, like a visitor)."""
+    def same_site_links(self, limit: int = 30, *, inside: bool = False) -> list[tuple[str, int]]:
+        """The status of the links of this page to the app itself (read with GET, like a visitor).
+
+        ``inside``: somebody is logged in, so also links such as "Approve" are left alone."""
+        links = json.loads(self.evaluate(
+            "JSON.stringify([...document.querySelectorAll('a[href]')].filter(a => { try { const u = new URL(a.href, location.href);"
+            " return u.origin === location.origin && !(u.hash && u.pathname === location.pathname); } catch (e) { return false; } })"
+            ".map(a => [new URL(a.href, location.href).href, [a.innerText, a.title, a.getAttribute('aria-label')].filter(Boolean).join(' ')]))") or "[]")
+        # An address that one link calls "Approve" is left alone, also when another link to it says something else.
+        acts = {url.split("#")[0] for url, text in links if does_something(url, text, inside=inside)}
+        wanted = [url for url in dict.fromkeys(url.split("#")[0] for url, _text in links) if url not in acts][:limit]
         found = self.evaluate(
-            "(async () => { const seen = new Set(); const out = [];"
-            " for (const a of document.querySelectorAll('a[href]')) { const u = new URL(a.href, location.href);"
-            " if (new RegExp(" + json.dumps(SKIP_WORDS.pattern) + ", 'i').test(u.pathname + u.search + ' ' + a.innerText)) continue;"
-            " if (u.origin !== location.origin || u.hash && u.pathname === location.pathname) continue; u.hash = '';"
-            " if (seen.has(u.href)) continue; seen.add(u.href); if (seen.size > " + str(limit) + ") break;"
+            "(async () => { const out = []; for (const href of " + json.dumps(wanted) + ") { const u = new URL(href);"
             " try { const r = await fetch(u.href, {method: 'GET', redirect: 'follow', credentials: 'same-origin'}); out.push([u.href, r.status]); }"
             " catch (e) { out.push([u.href, 0]); } } return JSON.stringify(out); })()"
         )

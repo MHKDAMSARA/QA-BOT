@@ -22,12 +22,13 @@ from qa.lab.machines import Lab
 from qa.lab.screen import Machine
 from qa.studio import plan
 from qa.studio.browse import Browse
-from qa.studio.db import Case, Project, Studio
-from qa.studio import access, android, inside
+from qa.studio.db import Case, Project, Seen, Studio
+from qa.studio import access, android, inside, message
 from qa.studio.desktop import DesktopRunner, app_file, read_app, template_of
 from qa.studio.explore import MAX_PAGES, explore
 from qa.studio.live import LiveScreen
 from qa.studio.run import Runner
+from qa.studio.schedule import awake
 
 Planner = Callable[[Studio, Project, list[dict]], int]  # adds the model's cases, returns how many
 
@@ -53,6 +54,7 @@ class Worker:
         self._thread: threading.Thread | None = None
         self._lock = threading.Lock()
         self.busy = ""
+        self.link = ""  # the address of the hub, for the messages about runs
 
     def start(self) -> None:
         with self._lock:
@@ -67,8 +69,8 @@ class Worker:
         self._jobs.put(("prepare", project_id))
         self.start()
 
-    def run(self, project_id: int, devices: list[str], picks: list[tuple[int, str]] | None = None) -> int:
-        run = self.studio.add_run(project_id, devices, picks)
+    def run(self, project_id: int, devices: list[str], picks: list[tuple[int, str]] | None = None, *, auto: bool = False) -> int:
+        run = self.studio.add_run(project_id, devices, picks, auto=auto)
         self._jobs.put(("run", run.id))
         self.start()
         return run.id
@@ -93,29 +95,41 @@ class Worker:
             kind, item = self._jobs.get()
             self.busy = f"{kind} {item}"
             try:
-                if kind == "prepare":
-                    self._prepare(item)
-                elif kind == "uninstall":
-                    with self._lock:
-                        config = self._forget.pop(item, {})
-                    self.notes = (self.notes + android.uninstall_ours(self.android, config))[-20:]
-                elif kind == "run":
-                    if item in self._stop:
-                        self.studio.set_run_state(item, "stopped", "Stopped before it started.")
-                    elif self.studio.project(self.studio.run(item).project_id).kind == "android":
-                        android.AndroidRunner(self.studio, self.shots, lab=self.android, folder=self.folder, live=self.live,
-                                              should_stop=lambda run_id: run_id in self._stop).run(item)
-                    elif self.studio.project(self.studio.run(item).project_id).kind != "web":
-                        DesktopRunner(self.studio, self.shots, machine=self.machine, live=self.live,
-                                      should_stop=lambda run_id: run_id in self._stop).run(item)
-                    else:
-                        Runner(self.studio, self.shots, should_stop=lambda run_id: run_id in self._stop,
-                               browse_factory=self._factory, live=self.live).run(item)
+                with awake():
+                    self._do(kind, item)
             except Exception as err:  # noqa: BLE001 - one broken job must not stop the worker
                 self._failed(kind, item, err)
             finally:
                 self.busy = ""
+                if kind == "run":
+                    self._tell(item)
                 self._jobs.task_done()
+
+    def _tell(self, run_id: int) -> None:
+        try:
+            message.after_run(self.studio, run_id, self.link)
+        except Exception:  # noqa: BLE001 - a message that is not sent must not stop the worker
+            traceback.print_exc()
+
+    def _do(self, kind: str, item: int) -> None:
+        if kind == "prepare":
+            self._prepare(item)
+        elif kind == "uninstall":
+            with self._lock:
+                config = self._forget.pop(item, {})
+            self.notes = (self.notes + android.uninstall_ours(self.android, config))[-20:]
+        elif kind == "run":
+            if item in self._stop:
+                self.studio.set_run_state(item, "stopped", "Stopped before it started.")
+            elif self.studio.project(self.studio.run(item).project_id).kind == "android":
+                android.AndroidRunner(self.studio, self.shots, lab=self.android, folder=self.folder, live=self.live,
+                                      should_stop=lambda run_id: run_id in self._stop).run(item)
+            elif self.studio.project(self.studio.run(item).project_id).kind != "web":
+                DesktopRunner(self.studio, self.shots, machine=self.machine, live=self.live,
+                              should_stop=lambda run_id: run_id in self._stop).run(item)
+            else:
+                Runner(self.studio, self.shots, should_stop=lambda run_id: run_id in self._stop,
+                       browse_factory=self._factory, live=self.live).run(item)
 
     def _failed(self, kind: str, item: int, err: Exception) -> None:
         text = str(err) or type(err).__name__
@@ -128,6 +142,7 @@ class Worker:
             self.studio.say(item, "fail", f"Preparing stopped: {text}")
         else:
             self.studio.set_run_state(item, "failed", text)
+            self.studio.close_results(item)
             run = self.studio.run(item)
             self.studio.say(run.project_id, "fail", f"The run stopped: {text}", item)
 
@@ -154,16 +169,19 @@ class Worker:
 
         studio.set_project_state(project_id, "exploring", "Reading the pages of the app.")
         say(f"Opening {project.url} in a fresh browser.")
-        seen = None
+        seen: dict[str, list[Seen]] = {}
         try:
             with self._factory(project.url) as browse:
                 pages = explore(browse, project.url, max_pages=project.max_pages or MAX_PAGES, say=say)
                 if pages and project.login_user and project.may_change:
                     behind = inside.explore_inside(browse, project.url, pages, (project.login_user, project.login_secret),
                                                    max_pages=project.max_pages or inside.MAX_PAGES, say=say)
-                    if behind and project.other_user:
-                        seen = access.compare(browse, project.url, pages, behind, project.login_user,
-                                              (project.other_user, project.other_secret), say)
+                    if behind is None:  # their cases and bugs stay until the login works again
+                        behind = [snap for _url, _title, snap in studio.pages(project_id) if snap.get("login")]
+                        if behind:
+                            say(f"The {len(behind)} pages behind the login that were read before are kept, with their tests and bugs.")
+                    elif behind and (others := studio.accounts(project_id)):
+                        seen = access.compare(browse, project.url, pages, behind, project.login_user, others, say)
                     pages += behind
                 elif pages and project.login_user:
                     say("The pages behind the login were not read: a login sends a form, and sending forms is off for this app.")
@@ -175,16 +193,19 @@ class Worker:
             studio.set_project_state(project_id, "failed", "No page of the app could be opened.")
             say("No page could be opened. Check the address, and that the app is running.")
             return
+        if twins := plan.mark_twins(pages):
+            say(f"{twins} page{'s are' if twins != 1 else ' is'} built like another one with other data. The tests open every page; the other checks "
+                "are done on the first page of each kind.")
         studio.clear_pages(project_id)
         for page in pages:
             studio.save_page(project_id, str(page["url"]) + (" (logged in)" if page.get("login") else ""), str(page.get("title") or ""), page)
         studio.set_project_state(project_id, "planning", "Writing the test cases.")
         login = (project.login_user, project.login_secret) if project.login_user else None
-        self._keep(project_id, plan.rule_cases(pages, login))
-        if seen is not None:
-            studio.save_access(project_id, seen)
+        self._keep(project_id, plan.rule_cases(pages, login, buttons=project.may_change))
+        for who, rows in seen.items():
+            studio.save_access(project_id, rows, who)
         if written := self.write_access(project_id):
-            studio.say(project_id, "plan", f"Wrote {written} test case{'s' if written != 1 else ''} for what the second user must not see.")
+            studio.say(project_id, "plan", f"Wrote {written} test case{'s' if written != 1 else ''} for what other users must not see.")
         if self.ai_planner is not None:
             try:
                 added = self.ai_planner(studio, project, pages)

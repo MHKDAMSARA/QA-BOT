@@ -12,11 +12,9 @@ import urllib.parse
 from collections.abc import Callable, Sequence
 from typing import Any
 
-from qa.studio.browse import SKIP_WORDS, Browse, StepProblem
+from qa.studio.browse import Browse, StepProblem, does_something
 
 MAX_PAGES = 8
-# With an account a plain link can do more ("Approve", "Revoke").
-_SKIP_INSIDE = re.compile(r"\b(?:deactivate|disable|revoke|approve|reject|archive|restore|log ?out|sign ?out)\b", re.I)
 _FILES = re.compile(r"\.(pdf|zip|gz|tar|rar|7z|exe|msi|dmg|apk|jpg|jpeg|png|gif|webp|svg|mp4|mp3|avi|mov|docx?|xlsx?|pptx?|csv)$", re.I)
 
 
@@ -37,13 +35,7 @@ def worth_opening(url: str, text: str, start: str, *, inside: bool = False) -> b
     if not same_app(url, start):
         return False
     parts = urllib.parse.urlsplit(url)
-    path = parts.path
-    words = (path, parts.fragment, text or "")
-    if _FILES.search(path) or any(SKIP_WORDS.search(w) for w in words):
-        return False
-    if inside and (SKIP_WORDS.search(parts.query) or any(_SKIP_INSIDE.search(w) for w in (*words, parts.query))):
-        return False
-    return True
+    return not _FILES.search(parts.path) and not does_something(url, text or "", inside=inside)
 
 
 def explore(browse: Browse, start_url: str, *, max_pages: int = MAX_PAGES,
