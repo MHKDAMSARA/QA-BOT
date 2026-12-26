@@ -21,8 +21,8 @@ _STYLES = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
 <fonts count="3"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><color rgb="FFFFFFFF"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font></fonts>
 <fills count="6"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill>
-<fill><patternFill patternType="solid"><fgColor rgb="FF1F2937"/></patternFill></fill>
-<fill><patternFill patternType="solid"><fgColor rgb="FFDCFCE7"/></patternFill></fill>
+<fill><patternFill patternType="solid"><fgColor rgb="FF144489"/></patternFill></fill>
+<fill><patternFill patternType="solid"><fgColor rgb="FFDBE8FB"/></patternFill></fill>
 <fill><patternFill patternType="solid"><fgColor rgb="FFFEE2E2"/></patternFill></fill>
 <fill><patternFill patternType="solid"><fgColor rgb="FFF2F4F7"/></patternFill></fill></fills>
 <borders count="2"><border/><border><bottom style="thin"><color rgb="FFD0D5DD"/></bottom></border></borders>

@@ -229,7 +229,7 @@ def model_server(base_url: str, timeout: float = 2.0) -> list[str] | None:
 
 
 def meter(counts: dict[str, int]) -> Safe:
-    """How a run went, as one line: green passed, red failed, the rest did not run. One failure of thousands can still be seen."""
+    """How a run went, as one line: blue passed, red failed, the rest did not run. One failure of thousands can still be seen."""
     total = sum(counts[state] for state in ("passed", "failed")) + not_run(counts)
     if not total:
         return Safe("")

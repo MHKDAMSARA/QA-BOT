@@ -13,7 +13,7 @@ from pathlib import Path
 EDGE = Path(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe")
 SIZES = (16, 24, 32, 48, 64, 128, 256)
 MARK = """<!doctype html><style>html,body{margin:0;overflow:hidden}svg{display:block;width:100vw;height:100vh}</style>
-<svg viewBox="0 0 32 32"><rect width="32" height="32" rx="7" fill="#1b6e47"/>
+<svg viewBox="0 0 32 32"><rect width="32" height="32" rx="7" fill="#1a56b0"/>
 <path d="m9 16.6 4.7 4.7L23.2 11" fill="none" stroke="#fff" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"/></svg>"""
 
 
