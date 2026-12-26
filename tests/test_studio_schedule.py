@@ -55,7 +55,7 @@ def test_a_schedule_is_set_on_the_page(world) -> None:  # noqa: ANN001
     assert web.post(f"/p/{pid}/schedule", {"days": "all", "at": "00:00"}, "c").status == 303
     project = studio.project(pid)
     assert not schedule.due(project, datetime.now())  # the time of today is over: it does not start at once
-    page = web.get(f"/p/{pid}", {}, "c")
+    page = web.get(f"/p/{pid}/settings", {}, "c")
     assert b"Next run:" in page.body
     web.post(f"/p/{pid}/schedule", {"days": "", "at": "00:00"}, "c")
     assert schedule.next_run(studio.project(pid), datetime.now()) is None

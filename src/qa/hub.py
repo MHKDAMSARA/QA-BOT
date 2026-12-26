@@ -26,7 +26,9 @@ Safety rules of the hub:
 from __future__ import annotations
 
 import base64
+import os
 import re
+import secrets
 import signal
 import sqlite3
 import sys
@@ -193,6 +195,8 @@ class Hub:
         self._sleep = sleep
         self._clock = clock
         self._machine: tuple[float, str] | None = None
+        self._door = ""  # the key of the program window, see open_door()
+        self._door_lock = threading.Lock()
         # The AI QA engineer: its data, its background worker (one job at a time) and its pages.
         folder = paths.home / "studio"
         self.studio = Studio(folder / "studio.sqlite")
@@ -247,6 +251,8 @@ class Hub:
         visitor = self._visitor(request, session)
         if visitor is not None:
             return visitor
+        if request.path == "/login/app":
+            return self._enter(request)
         if request.path in ("/login", "/login/hold"):
             return self._login(request, session)
         if session is None:
@@ -408,6 +414,27 @@ class Hub:
         may_hold, why = self._may_hold(request, generation)
         page = hubintro.intro_page(may_hold=may_hold, why=why, message=message)
         return Response(status, page, headers={"Content-Security-Policy": hubintro.LOGIN_CSP})
+
+    def open_door(self) -> str:
+        """The address that logs the window of the program in (qa.desktop_app). It works once, and only here."""
+        with self._door_lock:
+            self._door = secrets.token_urlsafe(32)
+            return "/login/app?" + urlencode({"key": self._door})
+
+    def _enter(self, request: Request) -> Response:
+        with self._door_lock:
+            good = bool(self._door) and self._local(request) and request.method == "GET" and same(request.query.get("key", ""), self._door)
+            if good:
+                self._door = ""
+        if not good:
+            return _redirect("/login")
+        try:
+            session_id, _new = self.sessions.start(self.tokens.generation())
+        except HubAuthError as err:
+            return _plain(500, str(err))
+        response = _redirect("/")
+        response.headers["Set-Cookie"] = self._cookie(request, session_id, SESSION_SECONDS)
+        return response
 
     def _login(self, request: Request, session: Session | None) -> Response:
         try:
@@ -908,9 +935,14 @@ def _handler(hub: Hub) -> type[BaseHTTPRequestHandler]:
     return Handler
 
 
+class _Server(ThreadingHTTPServer):
+    # On Windows this option would let a second program take a port that is in use.
+    allow_reuse_address = os.name != "nt"
+
+
 def make_server(hub: Hub) -> ThreadingHTTPServer:
     """The server of the hub. It listens on this machine only."""
-    server = ThreadingHTTPServer(("127.0.0.1", hub.port), _handler(hub))
+    server = _Server(("127.0.0.1", hub.port), _handler(hub))
     server.daemon_threads = True
     return server
 

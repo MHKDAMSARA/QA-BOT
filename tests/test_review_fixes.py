@@ -355,7 +355,7 @@ def test_the_passwords_are_not_in_a_backup_and_come_back_from_the_file_of_before
     fresh = Studio(empty.home / "studio" / "studio.sqlite")
     assert fresh.project(project.id).login_secret == ""
     web = StudioWeb(fresh, Worker(fresh, tmp_path), tmp_path)
-    assert b"No password" in web.get(f"/p/{project.id}", {}, "c").body
+    assert b"No password" in web.get(f"/p/{project.id}", {}, "c").body and b"No password" in web.get(f"/p/{project.id}/settings", {}, "c").body
     assert web.post(f"/p/{project.id}/password", {"secret": "Typed-Again-5"}, "c").status == 303
     assert fresh.project(project.id).login_secret == "Typed-Again-5" and b"Typed-Again-5" not in web.get(f"/p/{project.id}", {}, "c").body
     assert sqlite3.sqlite_version

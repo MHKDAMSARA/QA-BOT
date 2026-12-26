@@ -19,31 +19,13 @@ APP_JS = r"""
     .then(r => r.json().catch(() => ({ ok: false, error: 'The hub gave no answer.' })));
   const time = (iso) => { const d = new Date(iso); return isNaN(d) ? '' : d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }); };
 
-  // Fixed icons of this file for each kind of news (never built from data).
-  const svg = (d) => '<svg class="ic" viewBox="0 0 24 24" aria-hidden="true">' + d + '</svg>';
-  const ICONS = {
-    explore: svg('<circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/>'),
-    plan: svg('<path d="M12 3.5 13.8 8.7 19 10.5l-5.2 1.8L12 17.5l-1.8-5.2L5 10.5l5.2-1.8z"/>'),
-    start: svg('<path d="M8 5.5v13l10.5-6.5z" fill="currentColor" stroke="none"/>'),
-    case: svg('<path d="M5.5 3.5 19 10l-6 2-2.2 6.3z"/>'),
-    retry: svg('<path d="M19.5 11A7.5 7.5 0 1 0 17.3 16.3"/><path d="M19.5 4.5V11H13"/>'),
-    flaky: svg('<path d="M19.5 11A7.5 7.5 0 1 0 17.3 16.3"/><path d="M19.5 4.5V11H13"/>'),
-    pass: svg('<path d="m5 12.5 4.5 4.5L19 7.5"/>'),
-    done: svg('<path d="m5 12.5 4.5 4.5L19 7.5"/>'),
-    ready: svg('<path d="m5 12.5 4.5 4.5L19 7.5"/>'),
-    bug: svg('<rect x="8" y="7" width="8" height="12.5" rx="4"/><path d="M12 11v8.5M4 12.5h4M16 12.5h4M5 18l3-1.6M19 18l-3-1.6"/>'),
-    fail: svg('<path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/>'),
-    stop: svg('<rect x="6.5" y="6.5" width="11" height="11" rx="2"/>'),
-  };
-
   function addEvents(list, events) {
     for (const e of events) {
       const li = document.createElement('li');
       li.className = e.kind;
-      const b = document.createElement('span'); b.className = 'bubble'; b.innerHTML = ICONS[e.kind] || ICONS.case;
       const s = document.createElement('span'); s.textContent = e.text;
       const t = document.createElement('time'); t.textContent = time(e.at);
-      li.append(b, s, t); list.append(li);
+      li.append(t, s); list.append(li);
     }
     if (events.length) list.scrollTop = list.scrollHeight;
   }

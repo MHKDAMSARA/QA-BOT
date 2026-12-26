@@ -361,7 +361,7 @@ your test sets and the project list. `--pictures` adds the pictures of
 the hub's test runs. The passwords of your test accounts, the bot token and
 the mail password are not in it. `--with-passwords` copies them too, as
 plain text. After a restore with `--replace` they come from the hub data
-that was there before; otherwise type them in again on the overview of the
+that was there before; otherwise type them in again in the Settings of the
 project and on **Messages**. Backups made by older versions do hold the
 passwords. The copy is
 whole also when a run is working. Each backup is checked after it is

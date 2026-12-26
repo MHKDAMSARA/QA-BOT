@@ -55,10 +55,10 @@ of every step. The AI model runs locally, so the app's data never leaves your ma
    itself when its test passes again. Each run can be downloaded as an Excel workbook
    (Summary, Test cases, Test run, Bugs) or printed as a report.
 
-Everything about one app is in its project: **Overview, Test cases, Runs, Live, Bugs,
+Everything about one app is in its project: **Overview, Test cases, Runs, Bugs, Live (while a run works),
 App map** and, for a web app, **Website audit**.
 
-**Runs by itself.** On the overview of a project, choose the days and a time, for example every night at 02:00. The hub must be
+**Runs by itself.** In the Settings of a project, choose the days and a time, for example every night at 02:00. The hub must be
 running and the computer on; a missed run starts later on the same day. On **Messages** you set up Telegram or email: the
 message says how many tests passed and failed, and the titles of the failed ones. The bot token and the mail password are kept
 in the data file of the hub on this computer and are never shown again. It is off until you set it up.
