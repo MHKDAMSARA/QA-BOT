@@ -1,14 +1,4 @@
 #!/usr/bin/env bash
-# Real-phone checks of QA Bot's virtual Android phone on Linux, WSL 2 or an Intel Mac (a desktop or laptop).
-# Read README.md next to it.
-#
-#   tests/real_phone/run.sh                    # every check
-#   tests/real_phone/run.sh kill e2e           # some checks
-#   tests/real_phone/run.sh e2e --rounds 3
-#
-# It needs Python 3.12 or newer. The first time it sets up its own Python environment (with uv and the
-# locked packages of uv.lock) in ~/.cache/qa-bot-real-phone, so the .venv of the project is not touched
-# (in WSL that .venv may be the one of Windows).
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -29,7 +19,6 @@ if [ -z "$python" ]; then
 fi
 echo "Python: $python"
 
-# Everything this computer still needs, said at once (each is done once, and needs your password).
 missing=()
 if [ ! -x "$kit/tools/bin/uv" ] && ! "$python" -c 'import ensurepip' 2>/dev/null; then
   missing+=("Python cannot make a virtual environment. On Ubuntu or Debian: sudo apt install python3-venv")
@@ -56,7 +45,7 @@ fi
 
 if [ ! -x "$kit/tools/bin/uv" ]; then
   echo "Setting up the tools of the kit in $kit/tools (once)..."
-  rm -rf "$kit/tools"  # a half-made one of an earlier try
+  rm -rf "$kit/tools"
   "$python" -m venv "$kit/tools"
   "$kit/tools/bin/python" -m pip install --disable-pip-version-check --quiet uv
 fi

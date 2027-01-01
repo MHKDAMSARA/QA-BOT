@@ -1,5 +1,4 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- The Android test app with known faults (see MainActivity.java). Built by build.sh in Docker. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="dev.qabot.contactbook"
     android:versionCode="1"

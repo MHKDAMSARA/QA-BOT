@@ -1,12 +1,3 @@
-"""The one script of the AI QA engineer's pages, served as /static/app.js.
-
-What it does: it asks the hub for news while a project is read or a run works (and
-updates the page), it makes the test case sheet work like a spreadsheet (select a
-cell, arrow keys, Enter or a double click to edit, Esc to cancel), it filters the
-sheet, and it asks before a delete. Text from the server is always put in with
-textContent, never as HTML.
-"""
-
 APP_JS = r"""
 (function () {
   'use strict';
@@ -30,7 +21,6 @@ APP_JS = r"""
     if (events.length) list.scrollTop = list.scrollHeight;
   }
 
-  // A project that is being read and planned.
   function feed(box) {
     const list = $('ol.feed', box); let after = 0;
     const tick = () => fetch(box.dataset.feed + '?after=' + after, { credentials: 'same-origin' }).then(r => r.json()).then(d => {
@@ -42,12 +32,10 @@ APP_JS = r"""
     tick();
   }
 
-  // A run that is working: the screen of the test browser or test machine, live.
   function live(box) {
     const list = $('ol.feed', box); let after = 0; let picture = ''; let frame = 0; let point = 0; let loading = false; let hide = 0;
     const img = $('img[data-shot]', box); const none = $('[data-noshot]', box); const cursor = $('[data-cursor]', box);
     const frameUrl = box.dataset.live.replace(/live$/, 'frame.jpg');
-    // The next picture is loaded first and then shown, so the screen never flickers.
     const show = (src) => {
       if (!img || loading) return;
       loading = true;
@@ -91,7 +79,6 @@ APP_JS = r"""
     tick();
   }
 
-  // The sheet of test cases.
   function sheet(table) {
     let sel = null;
     const select = (td) => { if (sel) sel.classList.remove('sel'); sel = td; if (td) { td.classList.add('sel'); td.scrollIntoView({ block: 'nearest', inline: 'nearest' }); } };

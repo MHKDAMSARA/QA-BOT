@@ -1,21 +1,4 @@
 #!/usr/bin/env python3
-"""qa-screen: how QA Bot sees and uses the screen of a test machine.
-
-QA Bot runs it with `docker exec`. Each command does one thing and prints one answer:
-
-  ready               wait until the screen works
-  install FILE        install a .deb package (run as root); prints the program it starts
-  start KIND FILE     start the app under test (KIND: linux or windows)
-  windows             the visible windows, as JSON
-  look                the windows and the words on the screen (OCR), as JSON
-  shot                a JPEG picture of the screen
-  click X Y           a left click at X, Y
-  type TEXT           type the text
-  key KEYS            press keys, for example Return or ctrl+s
-  close WINDOW        ask a window to close, like its close button
-  alive               "yes" while the app runs
-  log                 the last lines that the app wrote
-"""
 
 import json
 import os
@@ -29,12 +12,10 @@ os.environ.setdefault("DISPLAY", ":99")
 PID_FILE = "/tmp/qa-app.pid"
 LOG_FILE = "/tmp/qa-app.log"
 CMD_FILE = "/tmp/qa-app.cmd"
-SCALE = 2  # the picture is made twice as big for the OCR, which then reads small text better
-
+SCALE = 2
 
 def run(args, data=None, timeout=30):
     return subprocess.run(args, input=data, capture_output=True, timeout=timeout)
-
 
 def ready():
     for _ in range(100):
@@ -43,7 +24,6 @@ def ready():
             return
         time.sleep(0.1)
     sys.exit("The screen of the test machine did not start.")
-
 
 def install(path):
     done = run(["dpkg", "--install", path], timeout=600)
@@ -71,7 +51,6 @@ def install(path):
     os.chmod(CMD_FILE, 0o644)
     print(" ".join(command))
 
-
 def start(kind, path):
     env = dict(os.environ)
     lower = path.lower()
@@ -87,7 +66,7 @@ def start(kind, path):
         command = ["sh", path]
     else:
         if lower.endswith(".appimage"):
-            env["APPIMAGE_EXTRACT_AND_RUN"] = "1"  # no FUSE in a container
+            env["APPIMAGE_EXTRACT_AND_RUN"] = "1"
         command = [path]
     with open(LOG_FILE, "ab") as log:
         process = subprocess.Popen(command, cwd=os.path.dirname(path) or "/home/tester", env=env, stdout=log, stderr=log,
@@ -95,7 +74,6 @@ def start(kind, path):
     with open(PID_FILE, "w", encoding="utf-8") as handle:
         handle.write(str(process.pid))
     print(process.pid)
-
 
 def windows():
     ids = run(["xdotool", "search", "--onlyvisible", "--name", "."]).stdout.decode().split()
@@ -116,18 +94,13 @@ def windows():
         found.append({"id": wid, "title": title[:200], "x": x, "y": y, "w": w, "h": h})
     return found
 
-
 def screen_size():
     out = run(["xdpyinfo"]).stdout.decode("utf-8", "replace")
     match = re.search(r"dimensions:\s+(\d+)x(\d+)", out)
     return [int(match[1]), int(match[2])] if match else [0, 0]
 
-
 def words():
     screen = run(["import", "-silent", "-window", "root", "png:-"]).stdout
-    # Black and white with a threshold in the middle of the darkest and the lightest
-    # grey: a grey window on a light background stays white, so dark text stays
-    # readable (the OCR's own choice turned such a window black).
     picture = run(["convert", "png:-", "-colorspace", "Gray", "-resize", f"{SCALE * 100}%", "-normalize", "-threshold", "50%",
                    "png:-"], data=screen).stdout
     out = run(["tesseract", "stdin", "stdout", "--psm", "11", "-l", "eng", "tsv"], data=picture, timeout=120).stdout
@@ -147,7 +120,6 @@ def words():
         found.append({"text": text[:100], "x": left, "y": top, "w": width, "h": height, "conf": round(confidence)})
     return found[:3000]
 
-
 def alive():
     try:
         pid = int(open(PID_FILE, encoding="utf-8").read().strip())
@@ -155,7 +127,6 @@ def alive():
     except (OSError, ValueError, IndexError):
         return False
     return state != "Z"
-
 
 def main(argv):
     if not argv:
@@ -193,7 +164,6 @@ def main(argv):
             pass
     else:
         sys.exit("qa-screen: this command is not known.")
-
 
 if __name__ == "__main__":
     main(sys.argv[1:])

@@ -1,5 +1,3 @@
-"""Test helpers that put runs into a store without running a pipeline."""
-
 from __future__ import annotations
 
 import hashlib
@@ -19,24 +17,24 @@ from qa.models import (
 )
 from qa.store import Store
 
-COMMIT_A = "a" * 40
-COMMIT_B = "b" * 40
+COMMIT_A = 'a' * 40
+COMMIT_B = 'b' * 40
 
 
 def test_id(name: str) -> str:
-    return f"tests/test_a.py::{name}"
+    return f'tests/test_a.py::{name}'
 
 
-test_id.__test__ = False  # type: ignore[attr-defined]  # a helper, not a test
+test_id.__test__ = False
 
 
 def result(
     name: str,
     outcome: TestOutcome = TestOutcome.PASSED,
     duration: float = 0.0,
-    exception_type: str = "",
-    message: str = "",
-    top_frame: str = "",
+    exception_type: str = '',
+    message: str = '',
+    top_frame: str = '',
 ) -> TestResult:
     return TestResult(
         test_id=test_id(name),
@@ -49,7 +47,7 @@ def result(
 
 
 def fingerprint(name: str) -> str:
-    return hashlib.sha256(name.encode("utf-8")).hexdigest()[:32]
+    return hashlib.sha256(name.encode('utf-8')).hexdigest()[:32]
 
 
 def finding(
@@ -60,15 +58,15 @@ def finding(
     **other: object,
 ) -> Finding:
     values: dict[str, object] = {
-        "fingerprint": fingerprint(name),
-        "kind": kind,
-        "tool": "tool",
-        "rule_id": name,
-        "severity": severity,
-        "path": "app/x.py",
-        "line": 3,
-        "message": f"message of {name}",
-        "proof_level": proof,
+        'fingerprint': fingerprint(name),
+        'kind': kind,
+        'tool': 'tool',
+        'rule_id': name,
+        'severity': severity,
+        'path': 'app/x.py',
+        'line': 3,
+        'message': f'message of {name}',
+        'proof_level': proof,
     }
     values.update(other)
     return Finding.model_validate(values)
@@ -76,7 +74,7 @@ def finding(
 
 def add_run(
     store: Store,
-    project: str = "demo",
+    project: str = 'demo',
     commit: str = COMMIT_A,
     results: Sequence[TestResult] = (),
     findings: Sequence[Finding] = (),
@@ -84,8 +82,7 @@ def add_run(
     not_tested: Sequence[NotTested] = (),
     status: RunStatus = RunStatus.FINISHED,
 ) -> int:
-    """Store one run. ``status`` RUNNING leaves the run not finished."""
-    run_id = store.start_run(project, commit, SandboxLevel.NONE, "sandbox: none (test)")
+    run_id = store.start_run(project, commit, SandboxLevel.NONE, 'sandbox: none (test)')
     store.add_test_results(run_id, list(results))
     store.add_coverage(run_id, list(coverage))
     store.record_findings(run_id, list(findings))

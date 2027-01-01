@@ -1,6 +1,3 @@
-# Caddy gives the hub https with a free certificate, and forwards to it.
-# Copy to /etc/caddy/Caddyfile, change qa.example.com, then: sudo systemctl reload caddy
-
 qa.example.com {
 	encode gzip
 	request_body {

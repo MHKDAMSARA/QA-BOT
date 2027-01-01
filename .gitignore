@@ -9,11 +9,9 @@ dist/
 build/
 *.egg-info/
 
-# Local tool data. The store and reports hold findings: never commit them.
 .qa/
 *.sqlite
 *.sqlite-wal
 *.sqlite-shm
 
-# The v4 signature file that apksigner writes next to the test app
 *.idsig

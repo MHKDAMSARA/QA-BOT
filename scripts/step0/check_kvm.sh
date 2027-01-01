@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# Step 0, point 6: is /dev/kvm there and can this user use it?
-# This script only reads. It changes nothing.
 set -euo pipefail
 
 usage() {
@@ -42,5 +40,5 @@ else
   echo "  - code fuzzing (the option \"Fuzzing, small\")"
   echo "  - the Android emulator"
 fi
-echo "The API tests of Phase 3 do not need KVM."
+echo "The API tests do not need KVM."
 echo "RESULT KVM: $answer ($reason)"

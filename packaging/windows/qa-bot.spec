@@ -1,5 +1,3 @@
-# PyInstaller: "QA Bot.exe" with everything it needs in one folder.
-# QA_VERSION_FILE names the file with what Windows shows under Properties, Details.
 import os
 from pathlib import Path
 
@@ -7,7 +5,6 @@ from PyInstaller.utils.hooks import collect_submodules
 
 here = Path(SPECPATH)
 source = here.parents[1] / "src"
-# The files of the package that are not Python: the intro video and the files of the test machines.
 data = [(str(path), str(path.parent.relative_to(source))) for path in (source / "qa").rglob("*")
         if path.is_file() and path.suffix not in (".py", ".pyc")]
 

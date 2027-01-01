@@ -1,11 +1,3 @@
-// The Setup program of QA Bot, and (compiled with UNINSTALL) the program that removes it.
-//
-// It is made with the C# compiler that every Windows has (.NET Framework 4, C# 5), see build.py.
-// Everything is for the user who starts it: %LOCALAPPDATA%\Programs\QA Bot, no administrator.
-// The projects and results of QA Bot are in another folder (qa.paths) and are never touched.
-//
-//   /silent    no window (0: done, 1: not done)
-
 using System;
 using System.Diagnostics;
 using System.Drawing;
@@ -33,7 +25,6 @@ static partial class Setup
     static readonly string DesktopLink = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), AppName + ".lnk");
     static readonly string MenuLink = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), AppName + ".lnk");
 
-    // End a QA Bot that runs. It asks by itself when a test is working.
     static void EndRunning()
     {
         if (!File.Exists(Exe)) return;
@@ -44,7 +35,6 @@ static partial class Setup
         }
     }
 
-    // A program that has just ended can hold its files for a moment.
     static void Patiently(Action work)
     {
         for (int n = 0; ; n++)
@@ -85,7 +75,6 @@ static partial class Setup
         {
             if (!silent && MessageBox.Show("Remove QA Bot from this computer?\n\nYour projects and results are kept.", AppName,
                                            MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return 1;
-            // A program cannot delete its own folder, so a copy of it does the work.
             string copy = Path.Combine(Path.GetTempPath(), "QA-Bot-Uninstall-" + Guid.NewGuid().ToString("N") + ".exe");
             File.Copy(self, copy);
             Process.Start(new ProcessStartInfo(copy, silent ? "/silent" : "") { UseShellExecute = false, WorkingDirectory = Path.GetTempPath() });
@@ -132,7 +121,6 @@ static partial class Setup
     static void Install(bool desktop, bool autostart, Action<int> progress)
     {
         EndRunning();
-        // The new version is complete before the old one goes, so a full disk never leaves half a program.
         string fresh = Folder + ".new", old = Folder + ".old";
         foreach (string left in new[] { fresh, old }) if (Directory.Exists(left)) Directory.Delete(left, true);
         try
@@ -244,7 +232,7 @@ static partial class Setup
                 catch (Exception err) { problem = err; }
                 BeginInvoke((Action)delegate { Finished(problem); });
             });
-            work.SetApartmentState(ApartmentState.STA);  // the shortcuts are made by a part of Windows that needs it
+            work.SetApartmentState(ApartmentState.STA);
             work.IsBackground = true;
             work.Start();
         }

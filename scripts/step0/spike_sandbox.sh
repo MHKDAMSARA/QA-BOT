@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# Step 0, spike 1: can a rootless container run with no network? Does gVisor work?
-# The script starts small containers and removes them again. It installs nothing.
 set -euo pipefail
 
 usage() {
@@ -43,7 +41,6 @@ if [ -z "$image" ]; then
   echo "Error: the image name is missing." >&2; usage >&2; exit 2
 fi
 
-# Rule: the spike is about ROOTLESS containers. As root the answer means nothing.
 if [ "$(id -u)" -eq 0 ]; then
   echo "Error: do not run this script as root. Run it as the tool user." >&2
   exit 2
@@ -68,8 +65,6 @@ stop_early() {
 workdir="$(mktemp -d)"
 trap 'rm -rf -- "$workdir"' EXIT
 
-# The same locked-down flags for every container in this spike.
-# "--pull never" makes sure podman does not use the network here.
 run_locked() {
   podman run --rm --pull never --network none --read-only \
     --cap-drop all --security-opt no-new-privileges "$@"
@@ -90,7 +85,6 @@ if ! podman image exists "$image" 2>/dev/null; then
   fi
 fi
 
-# Question 1
 echo "Step 1: container with no network, read-only, no capabilities."
 if run_locked -- "$image" true >"$workdir/basic.log" 2>&1; then
   r_basic="yes"; why_basic="the container ran and ended with exit code 0"
@@ -98,7 +92,6 @@ else
   r_basic="no"; why_basic="podman run failed; last line: $(tail -n 1 "$workdir/basic.log" | tr -d '\r' | cut -c1-200)"
 fi
 
-# Question 2
 echo "Step 2: the same with gVisor."
 runsc_path="$(command -v runsc || true)"
 if [ -z "$runsc_path" ]; then
@@ -109,8 +102,6 @@ else
   r_gvisor="no"; why_gvisor="podman run with runsc failed; last line: $(tail -n 1 "$workdir/gvisor.log" | tr -d '\r' | cut -c1-200)"
 fi
 
-# Question 3: read the kernel's own tables inside the container.
-# No route out means: the IPv4 route table is empty and "lo" is the only interface.
 echo "Step 3: look for a route out, inside the no-network container."
 if [ "$r_basic" != "yes" ]; then
   why_route="step 1 did not work"

@@ -29,12 +29,22 @@ packages = ["src/qa"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q"
-# The tests import the code next to them (this checkout), not an installed
-# copy. "qa run" tests a clean copy of a commit, so this line makes sure
-# that the code of that commit is the code under test.
 pythonpath = ["src"]
 
 [tool.uv]
-# Safety rule 8 of PLAN.md: do not take a package version that is only a few
-# days old. Move this date forward on your update day, then re-lock.
 exclude-newer = "2026-11-16T00:00:00Z"
+
+[tool.ruff]
+line-length = 110
+target-version = "py312"
+
+[tool.ruff.format]
+quote-style = "single"
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/real_phone/realcheck.py" = ["E402"]
+"tests/test_evalset.py" = ["F401", "F811"]
+"tools/intro_video/make.py" = ["E402"]

@@ -1,7 +1,4 @@
 #!/usr/bin/env bash
-# Step 0, point 7: the zero-code baseline.
-# Runs the project's own tests and the scanners that are installed.
-# It writes only into a new output folder outside the project.
 set -euo pipefail
 
 usage() {
@@ -60,7 +57,6 @@ if [ -n "$rules" ]; then
   rules="$(realpath -- "$rules")"
 fi
 
-# Rule: the output is private (it can hold secrets) and must not land inside the project.
 umask 077
 if [ -z "$out" ]; then
   out="${XDG_STATE_HOME:-$HOME/.local/state}/qa-baseline/$(date +%Y-%m-%d_%H%M%S)"
@@ -74,13 +70,12 @@ mkdir -p -- "$(dirname -- "$out")"
 mkdir -- "$out"
 chmod 700 -- "$out"
 
-# Warning about isolation. The script cannot make itself safe. It can only say what it sees.
 if [ -e /run/.containerenv ] || [ -e /.dockerenv ]; then
   echo "Note: this seems to run inside a container."
 else
   echo "WARNING: this run is NOT isolated. The tests and scanners run as the user"
   echo "         '$(id -un)' with all rights of this user (files, keys, network)."
-  echo "         Step 0 says: run it as the separate tool user, inside the container."
+  echo "         Run it as the separate tool user, inside the container."
 fi
 if [ -w "$project" ]; then
   echo "WARNING: this user can write to the project folder. The tool user should have read-only access."
@@ -88,8 +83,6 @@ fi
 
 echo "Output folder: $out"
 
-# report NAME EXIT_CODE FINDINGS_CODE FILES
-# FINDINGS_CODE: the exit code that this tool uses for "found something" ("" if none).
 report() {
   local name="$1" rc="$2" findings_rc="$3" files="$4"
   if [ "$rc" -eq 0 ]; then
@@ -135,7 +128,6 @@ run_code_scanner() {
   fi
   local args=(scan --config "$rules" --sarif --output "$out/code-scan.sarif")
   if [ "$tool" = "semgrep" ]; then
-    # Semgrep: no usage metrics, no version check.
     args+=(--metrics=off --disable-version-check)
   fi
   "$tool" "${args[@]}" -- "$project" >"$out/code-scan.log" 2>&1 </dev/null || rc=$?
@@ -166,8 +158,6 @@ run_secret_scanner() {
     echo "STEP secret scanner (betterleaks or gitleaks): not installed."
     return 0
   fi
-  # --redact: the scanner hides the secret values in what it prints.
-  # Its output goes to files only. This script never shows it.
   "$tool" dir --no-banner --redact --report-format json \
     --report-path "$out/secrets.json" "$project" >"$out/secrets.log" 2>&1 </dev/null || rc=$?
   report "secret scanner ($tool)" "$rc" "1" "$out/secrets.json and $out/secrets.log"

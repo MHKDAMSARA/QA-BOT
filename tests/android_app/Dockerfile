@@ -1,6 +1,3 @@
-# The tools that build tests/android_app into an APK, without Gradle: the Android SDK
-# (platform 34, build tools 34) and a JDK. Only for the tests of QA Bot.
-# Each download is its own layer, so a slow or broken connection does not start over.
 FROM debian:bookworm-slim
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get -o Acquire::Retries=5 update \

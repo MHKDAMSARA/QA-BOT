@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# Step 0, spike 2: send ONE small JSON request to your own llama-server and measure the speed.
-# Uses only curl and python3. Talks only to a loopback address.
 set -euo pipefail
 
 usage() {
@@ -38,8 +36,6 @@ for tool in curl python3; do
   fi
 done
 
-# Rule: the request may only go to this machine. The host must be a loopback IP address.
-# A name is refused, because a name can point to another machine.
 if ! python3 -I - "$url" <<'EOF'
 import ipaddress
 import sys
@@ -102,8 +98,6 @@ cat >"$workdir/request.json" <<'EOF'
 }
 EOF
 
-# The key goes to curl through standard input, not through the command line,
-# so other users cannot see it in the process list.
 curl_config() {
   if [ -n "${QA_LLM_API_KEY:-}" ]; then
     case "$QA_LLM_API_KEY" in
@@ -127,7 +121,6 @@ if ! curl_config >"$workdir/curl.conf"; then
 fi
 
 echo "Sending one request to ${url%/}/v1/chat/completions"
-# --noproxy '*': never send this request through a proxy from the environment.
 curl_rc=0
 curl --silent --show-error --noproxy '*' --max-time 600 \
   --config - \
@@ -147,24 +140,20 @@ if [ "$http_code" != "200" ]; then
   fail "the server answered with HTTP status $http_code"
 fi
 
-# The server answer is untrusted data. Python only parses it and prints fixed text and numbers.
 rc=0
 python3 -I - "$workdir/response.json" "$time_total" <<'EOF' || rc=$?
 import json
 import sys
-
 
 def fail(reason: str) -> None:
     print(f"RESULT model JSON answer: no ({reason})")
     print("RESULT model tokens per second: not measured")
     sys.exit(1)
 
-
 def number(value: object) -> float | None:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
     return float(value)
-
 
 try:
     with open(sys.argv[1], encoding="utf-8") as handle:

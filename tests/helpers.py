@@ -1,5 +1,3 @@
-"""Shared test helpers. Not part of the tool."""
-
 from __future__ import annotations
 
 import os
@@ -14,13 +12,6 @@ from qa.sandbox import _WINDOWS_ENV
 
 
 class LocalRunner:
-    """A CommandRunner for tests: runs the command on this machine.
-
-    It keeps the parts of the contract that tests rely on (clean
-    environment, exit code 127 for a missing program, -1 on timeout). It is
-    NOT a sandbox.
-    """
-
     level = SandboxLevel.NONE
 
     def __init__(self) -> None:
@@ -38,8 +29,8 @@ class LocalRunner:
     ) -> CommandResult:
         argv = [str(a) for a in argv]
         self.calls.append(argv)
-        full_env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin")}
-        if os.name == "nt":  # as HostRunner: without SYSTEMROOT a Windows Python cannot even load its sockets (WinError 10106)
+        full_env = {'PATH': os.environ.get('PATH', '/usr/bin:/bin')}
+        if os.name == 'nt':
             full_env.update({name: os.environ[name] for name in _WINDOWS_ENV if name in os.environ})
         full_env.update(env or {})
         start = time.monotonic()
@@ -53,8 +44,10 @@ class LocalRunner:
             return CommandResult(
                 argv=argv,
                 exit_code=EXIT_TIMEOUT,
-                stdout=(exc.stdout or b"").decode("utf-8", "replace") if isinstance(exc.stdout, bytes) else (exc.stdout or ""),
-                stderr="timed out",
+                stdout=(exc.stdout or b'').decode('utf-8', 'replace')
+                if isinstance(exc.stdout, bytes)
+                else (exc.stdout or ''),
+                stderr='timed out',
                 duration_s=time.monotonic() - start,
                 timed_out=True,
             )
@@ -67,4 +60,4 @@ class LocalRunner:
         )
 
     def describe(self) -> str:
-        return "sandbox: none (test helper, runs on this machine)"
+        return 'sandbox: none (test helper, runs on this machine)'

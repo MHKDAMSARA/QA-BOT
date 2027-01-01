@@ -1,11 +1,3 @@
-# Real-phone checks of QA Bot's virtual Android phone on Windows (a desktop or laptop). Read README.md next to it.
-#
-#   powershell -ExecutionPolicy Bypass -File tests\real_phone\run.ps1             # every check
-#   powershell -ExecutionPolicy Bypass -File tests\real_phone\run.ps1 kill e2e    # some checks
-#   powershell -ExecutionPolicy Bypass -File tests\real_phone\run.ps1 e2e -Rounds 3
-#
-# It needs Python 3.12 or newer. The first time it sets up its own Python environment (with uv and the
-# locked packages of uv.lock) in %LOCALAPPDATA%\qa-bot\real-phone, so the .venv of the project is not touched.
 param(
     [Parameter(Position = 0, ValueFromRemainingArguments = $true)][string[]]$Checks = @(),
     [int]$Rounds = 1
@@ -16,7 +8,6 @@ $kit = Join-Path $env:LOCALAPPDATA "qa-bot\real-phone"
 $tools = Join-Path $kit "tools"
 $uv = Join-Path $tools "Scripts\uv.exe"
 
-# An active virtual environment (also a broken one) is not the Python of this kit.
 Remove-Item Env:VIRTUAL_ENV -ErrorAction SilentlyContinue
 
 function Find-Python {

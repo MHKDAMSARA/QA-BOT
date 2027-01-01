@@ -11,12 +11,10 @@ from qa.runner import EXIT_NOT_FOUND, EXIT_TIMEOUT, CommandResult
 from qa.selfcheck import CHECK_HOST_SECRET, CHECK_NO_NETWORK, SelfCheckResult, run_self_checks
 from tests.helpers import LocalRunner
 
-GOOD_NET = "QA_NET_DONE\n"
+GOOD_NET = 'QA_NET_DONE\n'
 
 
 class FakeSandbox:
-    """A fake runner. ``leaks`` = it can read host files (a broken sandbox)."""
-
     level = SandboxLevel.BASIC
 
     def __init__(self, net_stdout: str = GOOD_NET, *, leaks: bool = False, cat_exit: int = 1) -> None:
@@ -38,22 +36,22 @@ class FakeSandbox:
     ) -> CommandResult:
         args = list(argv)
         self.calls.append((args, cwd))
-        if args[0] == "sh":
+        if args[0] == 'sh':
             return CommandResult(argv=args, exit_code=0, stdout=self.net_stdout)
         self.secret_path = Path(args[1])
-        assert self.secret_path.is_file()  # the secret exists during the check
+        assert self.secret_path.is_file()
         if self.leaks:
             return CommandResult(argv=args, exit_code=0, stdout=self.secret_path.read_text())
         timed_out = self.cat_exit == EXIT_TIMEOUT
-        return CommandResult(argv=args, exit_code=self.cat_exit, stderr="No such file", timed_out=timed_out)
+        return CommandResult(argv=args, exit_code=self.cat_exit, stderr='No such file', timed_out=timed_out)
 
     def describe(self) -> str:
-        return "sandbox: fake"
+        return 'sandbox: fake'
 
 
 @pytest.fixture
 def scratch(tmp_path: Path) -> Path:
-    d = tmp_path / "scratch"
+    d = tmp_path / 'scratch'
     d.mkdir()
     return d
 
@@ -67,8 +65,8 @@ def test_good_sandbox_passes_both_checks(scratch: Path) -> None:
     results = run_self_checks(runner, scratch)
     assert [r.name for r in results] == [CHECK_NO_NETWORK, CHECK_HOST_SECRET]
     assert all(r.passed and r.applicable for r in results)
-    assert runner.calls[0][0][:2] == ["sh", "-c"]
-    assert runner.calls[1][0][0] == "cat"
+    assert runner.calls[0][0][:2] == ['sh', '-c']
+    assert runner.calls[1][0][0] == 'cat'
     assert all(cwd == scratch for _, cwd in runner.calls)
 
 
@@ -86,16 +84,16 @@ def test_readable_host_secret_fails_and_token_is_not_shown(scratch: Path) -> Non
     runner = FakeSandbox(leaks=True)
     result = _by_name(run_self_checks(runner, scratch))[CHECK_HOST_SECRET]
     assert not result.passed and result.applicable
-    assert result.detail == "the sandbox could read a file of the host"
+    assert result.detail == 'the sandbox could read a file of the host'
     assert list(scratch.parent.iterdir()) == [scratch]
 
 
 @pytest.mark.parametrize(
-    "stdout",
+    'stdout',
     [
-        "QA_NET_IFACE eth0\nQA_NET_DONE\n",  # an interface other than lo
-        "QA_NET_CONNECTED\nQA_NET_DONE\n",  # a connection worked
-        "",  # the script did not reach its end
+        'QA_NET_IFACE eth0\nQA_NET_DONE\n',
+        'QA_NET_CONNECTED\nQA_NET_DONE\n',
+        '',
     ],
 )
 def test_network_check_fails(stdout: str, scratch: Path) -> None:
@@ -104,12 +102,14 @@ def test_network_check_fails(stdout: str, scratch: Path) -> None:
 
 
 def test_network_check_without_probe_tool_says_so(scratch: Path) -> None:
-    result = _by_name(run_self_checks(FakeSandbox("QA_NET_NO_PROBE\nQA_NET_DONE\n"), scratch))[CHECK_NO_NETWORK]
+    result = _by_name(run_self_checks(FakeSandbox('QA_NET_NO_PROBE\nQA_NET_DONE\n'), scratch))[
+        CHECK_NO_NETWORK
+    ]
     assert result.passed
-    assert "no tool" in result.detail
+    assert 'no tool' in result.detail
 
 
-@pytest.mark.parametrize("exit_code", [EXIT_NOT_FOUND, EXIT_TIMEOUT])
+@pytest.mark.parametrize('exit_code', [EXIT_NOT_FOUND, EXIT_TIMEOUT])
 def test_check_that_could_not_run_fails(exit_code: int, scratch: Path) -> None:
     result = _by_name(run_self_checks(FakeSandbox(cat_exit=exit_code), scratch))[CHECK_HOST_SECRET]
     assert not result.passed
@@ -121,21 +121,17 @@ def test_level_none_is_not_applicable_and_runs_nothing(scratch: Path) -> None:
     assert [r.name for r in results] == [CHECK_NO_NETWORK, CHECK_HOST_SECRET]
     for r in results:
         assert not r.passed and not r.applicable
-        assert r.detail == "not applicable: commands run on the host"
+        assert r.detail == 'not applicable: commands run on the host'
     assert runner.calls == []
 
 
-@pytest.mark.skipif(shutil.which("sh") is None, reason="needs sh")
+@pytest.mark.skipif(shutil.which('sh') is None, reason='needs sh')
 def test_real_script_and_cat_on_the_host_are_judged(scratch: Path) -> None:
-    """Run the real sh script and the real cat on this machine, labelled as
-    a sandbox. The host can read its own file, so that check must fail. The
-    network check must give a clear answer (the script has no syntax error)."""
-
     class HostAsSandbox(LocalRunner):
         level = SandboxLevel.BASIC
 
     runner = HostAsSandbox()
     results = _by_name(run_self_checks(runner, scratch))
     assert not results[CHECK_HOST_SECRET].passed
-    assert results[CHECK_NO_NETWORK].detail != "the check did not run to the end"
-    assert results[CHECK_NO_NETWORK].detail != "the check did not finish in time"
+    assert results[CHECK_NO_NETWORK].detail != 'the check did not run to the end'
+    assert results[CHECK_NO_NETWORK].detail != 'the check did not finish in time'

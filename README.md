@@ -256,8 +256,7 @@ the memory, the model server, and whether Android or Docker are there.
 - **Website audit:** a read-only check of any public website (links, phone layout,
   security headers), which visitors can use without a login.
 
-All the commands are in [docs/reference.md](docs/reference.md), and the original plan
-with its safety rules is in [PLAN.md](PLAN.md).
+All the commands are in [docs/reference.md](docs/reference.md).
 
 ## Tests
 

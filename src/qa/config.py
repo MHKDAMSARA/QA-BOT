@@ -1,9 +1,3 @@
-"""Load and create the project config file (qa.toml).
-
-Every error is a ConfigError with one simple sentence. The sentence names
-the file and the problem. It never shows a value from the file.
-"""
-
 from __future__ import annotations
 
 import tomllib
@@ -15,15 +9,14 @@ from pydantic import ValidationError
 from qa.models import QaConfig
 from qa.textfiles import load_toml
 
-CONFIG_NAME = "qa.toml"
+CONFIG_NAME = 'qa.toml'
 
 
 class ConfigError(Exception):
-    """The config file is missing, broken, or cannot be written."""
+    pass
 
 
 def load_config(project_dir: Path) -> QaConfig:
-    """Read qa.toml from the project folder and check it."""
     path = project_dir / CONFIG_NAME
     data = _read_toml(path)
     try:
@@ -36,44 +29,42 @@ def _read_toml(path: Path) -> dict[str, Any]:
     try:
         return load_toml(path)
     except FileNotFoundError:
-        raise ConfigError(f"Config file not found: {path}.") from None
+        raise ConfigError(f'Config file not found: {path}.') from None
     except OSError:
-        raise ConfigError(f"Config file cannot be read: {path}.") from None
+        raise ConfigError(f'Config file cannot be read: {path}.') from None
     except UnicodeDecodeError:
-        raise ConfigError(f"Config file {path} is not UTF-8 text.") from None
+        raise ConfigError(f'Config file {path} is not UTF-8 text.') from None
     except tomllib.TOMLDecodeError as err:
-        raise ConfigError(f"Config file {path} is not valid TOML: {err}.") from None
+        raise ConfigError(f'Config file {path} is not valid TOML: {err}.') from None
 
 
 def _validation_sentence(path: Path, err: ValidationError) -> str:
-    """Turn the first problem into one sentence. The bad value is not shown."""
     problems = err.errors(include_input=False, include_url=False, include_context=False)
     first = problems[0]
-    key = ".".join(str(part) for part in first["loc"]) or "(top level)"
-    kind = first["type"]
-    if kind == "extra_forbidden":
-        text = f"Config file {path} has an unknown key: {key}."
-    elif kind == "missing":
-        text = f"Config file {path} is missing the key: {key}."
+    key = '.'.join(str(part) for part in first['loc']) or '(top level)'
+    kind = first['type']
+    if kind == 'extra_forbidden':
+        text = f'Config file {path} has an unknown key: {key}.'
+    elif kind == 'missing':
+        text = f'Config file {path} is missing the key: {key}.'
     else:
-        text = f"Config file {path} has a wrong value for the key {key}: {first['msg']}."
+        text = f'Config file {path} has a wrong value for the key {key}: {first["msg"]}.'
     more = len(problems) - 1
     if more > 0:
-        text += f" There are {more} more problems in this file."
+        text += f' There are {more} more problems in this file.'
     return text
 
 
 def _toml_string(value: str) -> str:
-    """Write a text as a TOML basic string, with all special characters escaped."""
     parts: list[str] = []
     for char in value:
-        if char in ('"', "\\"):
-            parts.append("\\" + char)
+        if char in ('"', '\\'):
+            parts.append('\\' + char)
         elif ord(char) < 0x20 or ord(char) == 0x7F:
-            parts.append(f"\\u{ord(char):04X}")
+            parts.append(f'\\u{ord(char):04X}')
         else:
             parts.append(char)
-    return '"' + "".join(parts) + '"'
+    return '"' + ''.join(parts) + '"'
 
 
 _TEMPLATE = """\
@@ -231,19 +222,16 @@ private_files = true
 
 
 def default_config_text(project_name: str) -> str:
-    """Return a commented qa.toml that shows every option with its default."""
-    return _TEMPLATE.replace("@NAME@", _toml_string(project_name))
+    return _TEMPLATE.replace('@NAME@', _toml_string(project_name))
 
 
 def write_default_config(project_dir: Path, project_name: str) -> Path:
-    """Create qa.toml. An existing file is never changed."""
     path = project_dir / CONFIG_NAME
     try:
-        # Mode "x" fails if the file exists, also if it is a broken link.
-        with path.open("x", encoding="utf-8") as handle:
+        with path.open('x', encoding='utf-8') as handle:
             handle.write(default_config_text(project_name))
     except FileExistsError:
-        raise ConfigError(f"Config file already exists: {path}. It was not changed.") from None
+        raise ConfigError(f'Config file already exists: {path}. It was not changed.') from None
     except OSError:
-        raise ConfigError(f"Config file cannot be written: {path}.") from None
+        raise ConfigError(f'Config file cannot be written: {path}.') from None
     return path

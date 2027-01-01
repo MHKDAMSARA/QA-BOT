@@ -29,7 +29,13 @@ For desktop apps the hub also needs Docker (`sudo apt install -y docker.io`), an
 user of the hub must be in the `docker` group. Membership of that group is close to root
 on the server, so give it only to the user of the hub. Check it with
 `sudo -u qa /opt/qa/.venv/bin/python -m qa lab check`. One test machine uses up to 2 CPUs
-and 2 GB of memory; only one runs at a time.
+and 2 GB of memory; only one runs at a time. Add these two lines under `[Service]` in
+`qa-hub.service`:
+
+```text
+SupplementaryGroups=docker
+Environment=DOCKER_CONFIG=/var/lib/qa/.docker
+```
 
 ## 2. The tool and its own user
 

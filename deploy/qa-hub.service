@@ -1,7 +1,3 @@
-# The web hub of the QA tool as a service (systemd).
-# Copy to /etc/systemd/system/qa-hub.service, change qa.example.com, then:
-#   sudo systemctl daemon-reload && sudo systemctl enable --now qa-hub
-
 [Unit]
 Description=QA hub (website checks and audit reports)
 After=network-online.target
@@ -12,17 +8,10 @@ User=qa
 Group=qa
 Environment=QA_HOME=/var/lib/qa
 WorkingDirectory=/opt/qa
-# --public: visitors without a login may use the website check (and only that).
-# --behind-proxy: Caddy on this machine gives the address of the visitor.
-# Add --model qwen2.5:3b when Ollama runs on this machine (see README.md).
 ExecStart=/opt/qa/.venv/bin/python -m qa hub serve --public --behind-proxy --name qa.example.com --port 8765
 Restart=on-failure
 RestartSec=5
-# For desktop apps (Docker test machines): take away the # of the next two lines.
-#SupplementaryGroups=docker
-#Environment=DOCKER_CONFIG=/var/lib/qa/.docker
 
-# The hub needs to write only its own folder.
 NoNewPrivileges=true
 ProtectSystem=strict
 ProtectHome=true

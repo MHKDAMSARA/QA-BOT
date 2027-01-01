@@ -1,5 +1,4 @@
 #!/bin/sh
-# Build /app (AndroidManifest.xml, src/) into /out/contactbook.apk: aapt2, javac, d8, zipalign, apksigner.
 set -eu
 TOOLS=/sdk/build-tools/34.0.0
 JAR=/sdk/platforms/android-34/android.jar

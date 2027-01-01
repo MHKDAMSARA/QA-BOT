@@ -1,5 +1,3 @@
-"""What "QA Bot.exe" runs."""
-
 import sys
 
 from qa.desktop_app import main

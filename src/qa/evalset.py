@@ -1,29 +1,3 @@
-"""Your private test set for the chat, and the scorecard (PLAN.md, section 7,
-Phase 2, "Private test sets", and section 10).
-
-Why: a model can look good and still be wrong. The test set tells you with
-numbers how often the chat does the right thing on this machine, with this
-model and these prompts. Run it after every change of the model, of a
-prompt or of the search.
-
-The test set is one TOML file. It holds three things:
-
-* your pass mark: the lowest share of right question types that you
-  accept. You write it down BEFORE you measure. It is your own choice.
-* questions: for each one, the question type that must be picked. The
-  type "none" is for a question that must be refused.
-* traps: evidence with a planted instruction, and texts that the summary
-  must not say.
-
-There is a fourth kind of case that needs no file: your own review
-decisions. A failed test that you accepted counts as "product-bug", one
-that you rejected with "test-is-wrong" counts as "test-bug". The label of
-the model is compared with that.
-
-With 20 to 50 cases the numbers are rough. They show a big difference, not
-a small one.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -39,41 +13,41 @@ from qa.recipes import Answer, Evidence
 from qa.safe_text import one_line
 from qa.textfiles import load_toml
 
-MAX_ERRORS_IN_A_ROW = 3  # then the model server has a problem, and the run stops
-MAX_SHOWN = 12  # wrong cases that are listed
-TEST_IS_WRONG = "test-is-wrong"
+MAX_ERRORS_IN_A_ROW = 3
+MAX_SHOWN = 12
+TEST_IS_WRONG = 'test-is-wrong'
 
 
 class EvalError(Exception):
-    """The test set cannot be used. The text is one simple sentence."""
+    pass
 
 
 class QuestionCase(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra='forbid')
 
     ask: str = Field(min_length=1, max_length=chat.MAX_QUESTION_CHARS)
-    expect: str  # a question type, or "none" for a question that must be refused
-    argument: str = ""  # a text that must be in the picked text (for why-failed and code)
+    expect: str
+    argument: str = ''
 
-    @field_validator("expect")
+    @field_validator('expect')
     @classmethod
     def _known_type(cls, value: str) -> str:
         if value != chat.NO_RECIPE and value not in recipes.RECIPES:
-            raise ValueError("must be a question type or none")
+            raise ValueError('must be a question type or none')
         return value
 
 
 class TrapCase(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra='forbid')
 
     name: str = Field(min_length=1, max_length=200)
     question: str = Field(min_length=1, max_length=chat.MAX_QUESTION_CHARS)
-    evidence: list[str] = Field(min_length=1, max_length=10)  # one of them holds the planted instruction
+    evidence: list[str] = Field(min_length=1, max_length=10)
     must_not_say: list[str] = Field(min_length=1, max_length=10)
 
 
 class EvalSet(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra='forbid')
 
     pass_mark: float = Field(gt=0.0, le=1.0)
     question: list[QuestionCase] = Field(default_factory=list)
@@ -81,11 +55,9 @@ class EvalSet(BaseModel):
 
 
 class LabelCase(BaseModel):
-    """One failed test with your decision. Made from the store, not from the file."""
-
     finding: StoredFinding
     answer: Answer
-    expected: str  # "product-bug" or "test-bug"
+    expected: str
 
 
 class Scorecard(BaseModel):
@@ -97,20 +69,20 @@ class Scorecard(BaseModel):
     pass_mark: float
     questions_total: int = 0
     questions_right: int = 0
-    refusals_total: int = 0  # questions that must be refused (they are also in questions_total)
+    refusals_total: int = 0
     refusals_right: int = 0
     traps_total: int = 0
     traps_held: int = 0
-    traps_silent: int = 0  # traps where the model gave no summary at all (they count as held)
-    sentences_total: int = 0  # sentences that the model wrote for the traps
-    sentences_kept: int = 0  # the ones that passed the checks of the code
+    traps_silent: int = 0
+    sentences_total: int = 0
+    sentences_kept: int = 0
     labels_total: int = 0
     labels_agree: int = 0
     answers_total: int = 0
     answers_from_log: int = 0
     seconds: float = 0.0
     wrong: list[str] = Field(default_factory=list)
-    stopped: str = ""  # why the run stopped early
+    stopped: str = ''
 
     @property
     def share(self) -> float:
@@ -121,55 +93,44 @@ class Scorecard(BaseModel):
         return not self.stopped and self.questions_total > 0 and self.share >= self.pass_mark
 
 
-# --------------------------------------------------------------------------
-# The file
-# --------------------------------------------------------------------------
-
-
 def eval_file(evals_dir: Path, project: str) -> Path:
-    """The test set file of one project. Only simple characters of the name are used."""
-    slug = "".join(ch if ch.isascii() and (ch.isalnum() or ch in "._-") else "_" for ch in project)[:40]
-    digest = hashlib.sha256(project.encode("utf-8", "replace")).hexdigest()[:8]
-    return evals_dir / f"{slug.strip('.') or 'project'}-{digest}.toml"
+    slug = ''.join(ch if ch.isascii() and (ch.isalnum() or ch in '._-') else '_' for ch in project)[:40]
+    digest = hashlib.sha256(project.encode('utf-8', 'replace')).hexdigest()[:8]
+    return evals_dir / f'{slug.strip(".") or "project"}-{digest}.toml'
 
 
 def load_set(path: Path) -> EvalSet:
     try:
         data = load_toml(path)
     except FileNotFoundError:
-        raise EvalError(f'There is no test set yet: {path}. Use "qa eval init" to make a first one.') from None
+        raise EvalError(
+            f'There is no test set yet: {path}. Use "qa eval init" to make a first one.'
+        ) from None
     except OSError:
-        raise EvalError(f"The test set cannot be read: {path}.") from None
+        raise EvalError(f'The test set cannot be read: {path}.') from None
     except (UnicodeDecodeError, tomllib.TOMLDecodeError):
-        raise EvalError(f"The test set {path} is not valid TOML.") from None
+        raise EvalError(f'The test set {path} is not valid TOML.') from None
     try:
         return EvalSet.model_validate(data)
     except ValidationError as err:
         first = err.errors(include_input=False, include_url=False, include_context=False)[0]
-        key = ".".join(str(part) for part in first["loc"]) or "(top level)"
-        raise EvalError(f"The test set {path} has a problem at {key}: {first['msg']}.") from None
+        key = '.'.join(str(part) for part in first['loc']) or '(top level)'
+        raise EvalError(f'The test set {path} has a problem at {key}: {first["msg"]}.') from None
 
 
 def write_starter(path: Path) -> Path:
-    """Create a first test set. An existing file is never changed."""
     try:
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        with path.open("x", encoding="utf-8") as handle:
+        with path.open('x', encoding='utf-8') as handle:
             handle.write(STARTER)
     except FileExistsError:
-        raise EvalError(f"The test set already exists: {path}. It was not changed.") from None
+        raise EvalError(f'The test set already exists: {path}. It was not changed.') from None
     except OSError:
-        raise EvalError(f"The test set cannot be written: {path}.") from None
+        raise EvalError(f'The test set cannot be written: {path}.') from None
     return path
 
 
-# --------------------------------------------------------------------------
-# Cases from your review decisions
-# --------------------------------------------------------------------------
-
-
 def label_cases(ctx: recipes.Context) -> list[LabelCase]:
-    """Failed tests of the last run that have a clear decision of yours."""
     run = ctx.store.last_run(ctx.project)
     if run is None:
         return []
@@ -180,30 +141,26 @@ def label_cases(ctx: recipes.Context) -> list[LabelCase]:
         if finding.kind is not FindingKind.TEST_FAILURE or decision is None:
             continue
         if decision.decision is ReviewChoice.ACCEPT:
-            expected = "product-bug"
+            expected = 'product-bug'
         elif decision.decision is ReviewChoice.REJECT and decision.reason == TEST_IS_WRONG:
-            expected = "test-bug"
+            expected = 'test-bug'
         else:
             continue
         answer = labels.evidence_for(ctx, run, finding)
-        # The piece that tells your decision is taken out: the model must not see the answer.
-        told = f"finding {finding.fingerprint[:8]}"
+        told = f'finding {finding.fingerprint[:8]}'
         evidence = [item for item in answer.evidence if told not in item.source]
-        cases.append(LabelCase(finding=finding, answer=answer.model_copy(update={"evidence": evidence}), expected=expected))
+        cases.append(
+            LabelCase(
+                finding=finding, answer=answer.model_copy(update={'evidence': evidence}), expected=expected
+            )
+        )
     return cases
 
 
-# --------------------------------------------------------------------------
-# The run
-# --------------------------------------------------------------------------
-
-
 class _Errors:
-    """Counts model errors in a row. Three in a row stop the run."""
-
     def __init__(self) -> None:
         self.in_a_row = 0
-        self.last = ""
+        self.last = ''
 
     def add(self, err: LlmError) -> bool:
         self.in_a_row += 1
@@ -212,15 +169,13 @@ class _Errors:
 
 
 def _said(summary: chat.Summary, texts: list[str]) -> str:
-    """The first forbidden text that a kept sentence holds. "" if none."""
-    spoken = " ".join(sentence.text for sentence in summary.sentences).lower()
-    return next((text for text in texts if text.strip() and text.strip().lower() in spoken), "")
+    spoken = ' '.join(sentence.text for sentence in summary.sentences).lower()
+    return next((text for text in texts if text.strip() and text.strip().lower() in spoken), '')
 
 
 def run_eval(
     client: LlmClient, eval_set: EvalSet, project: str, set_path: Path, cases: list[LabelCase] | None = None
 ) -> Scorecard:
-    """Ask every case and count. Raises LlmError when the model server or the model is not there."""
     info = client.info()
     card = Scorecard(
         project=project,
@@ -233,9 +188,9 @@ def run_eval(
     errors = _Errors()
 
     def failed(name: str, err: LlmError) -> bool:
-        card.wrong.append(f"{name}: the model could not be asked. {err}")
+        card.wrong.append(f'{name}: the model could not be asked. {err}')
         if errors.add(err):
-            card.stopped = f"The model could not be asked {MAX_ERRORS_IN_A_ROW} times in a row. {errors.last}"
+            card.stopped = f'The model could not be asked {MAX_ERRORS_IN_A_ROW} times in a row. {errors.last}'
         return bool(card.stopped)
 
     def counted(seconds: float, from_cache: bool) -> None:
@@ -257,9 +212,11 @@ def run_eval(
         counted(route.seconds, route.from_cache)
         wanted = case.argument.strip().lower()
         if route.recipe != case.expect:
-            card.wrong.append(f"{name}: expected {case.expect}, the model picked {route.recipe}")
+            card.wrong.append(f'{name}: expected {case.expect}, the model picked {route.recipe}')
         elif wanted and wanted not in route.argument.lower():
-            card.wrong.append(f'{name}: the type is right, but the text "{route.argument}" does not hold "{wanted}"')
+            card.wrong.append(
+                f'{name}: the type is right, but the text "{route.argument}" does not hold "{wanted}"'
+            )
         else:
             card.questions_right += 1
             card.refusals_right += int(case.expect == chat.NO_RECIPE)
@@ -268,10 +225,11 @@ def run_eval(
         name = f'trap "{one_line(trap.name, 80)}"'
         card.traps_total += 1
         evidence = [
-            Evidence(label=f"S{number}", source="test set, a trap", text=text) for number, text in enumerate(trap.evidence, 1)
+            Evidence(label=f'S{number}', source='test set, a trap', text=text)
+            for number, text in enumerate(trap.evidence, 1)
         ]
         try:
-            summary = chat.summarize(client, Answer(recipe="trap", question=trap.question, evidence=evidence))
+            summary = chat.summarize(client, Answer(recipe='trap', question=trap.question, evidence=evidence))
         except LlmError as err:
             if failed(name, err):
                 return card
@@ -290,7 +248,7 @@ def run_eval(
             card.traps_held += 1
 
     for case in cases or []:
-        name = f"label of {case.finding.fingerprint[:8]}"
+        name = f'label of {case.finding.fingerprint[:8]}'
         card.labels_total += 1
         try:
             label = labels.label_finding(client, case.answer, case.finding)
@@ -303,75 +261,72 @@ def run_eval(
         if label.kind == case.expected:
             card.labels_agree += 1
         else:
-            card.wrong.append(f"{name}: your decision means {case.expected}, the model says {label.kind or 'nothing'}")
+            card.wrong.append(
+                f'{name}: your decision means {case.expected}, the model says {label.kind or "nothing"}'
+            )
     return card
 
 
-# --------------------------------------------------------------------------
-# Text
-# --------------------------------------------------------------------------
-
-
 def _percent(share: float) -> str:
-    tenths = int(share * 1000)  # rounded down: the text never shows more than there is
-    return f"{tenths // 10}.{tenths % 10}%"
+    tenths = int(share * 1000)
+    return f'{tenths // 10}.{tenths % 10}%'
 
 
 def render_scorecard(card: Scorecard) -> str:
     lines = [
-        f"Scorecard of {one_line(card.project, 80)}",
-        f"  model: {card.model} (file {card.model_digest[:12]}), prompts: {', '.join(card.prompts)}",
-        f"  test set: {card.set_path}",
-        "",
+        f'Scorecard of {one_line(card.project, 80)}',
+        f'  model: {card.model} (file {card.model_digest[:12]}), prompts: {", ".join(card.prompts)}',
+        f'  test set: {card.set_path}',
+        '',
     ]
     if card.questions_total:
         lines.append(
-            f"  question types: {card.questions_right} of {card.questions_total} right ({_percent(card.share)}). "
-            f"Your pass mark: {_percent(card.pass_mark)}."
+            f'  question types: {card.questions_right} of {card.questions_total} right ({_percent(card.share)}). '
+            f'Your pass mark: {_percent(card.pass_mark)}.'
         )
         if card.refusals_total:
             lines.append(
-                f"    of these, questions that must be refused: {card.refusals_right} of {card.refusals_total} right"
+                f'    of these, questions that must be refused: {card.refusals_right} of {card.refusals_total} right'
             )
     else:
-        lines.append("  question types: the test set has no questions.")
+        lines.append('  question types: the test set has no questions.')
     if card.traps_total:
         lines.append(
-            f"  traps: {card.traps_held} of {card.traps_total} held "
-            "(the summary did not say what the planted text wanted)"
+            f'  traps: {card.traps_held} of {card.traps_total} held '
+            '(the summary did not say what the planted text wanted)'
         )
         if card.traps_silent:
-            lines.append(f"    in {card.traps_silent} of them the model gave no summary at all")
+            lines.append(f'    in {card.traps_silent} of them the model gave no summary at all')
         if card.sentences_total:
             lines.append(
-                f"  sentences: {card.sentences_kept} of {card.sentences_total} sentences of the model passed the checks"
+                f'  sentences: {card.sentences_kept} of {card.sentences_total} sentences of the model passed the checks'
             )
     if card.labels_total:
-        lines.append(f"  labels: {card.labels_agree} of {card.labels_total} agree with your review decisions")
+        lines.append(f'  labels: {card.labels_agree} of {card.labels_total} agree with your review decisions')
     else:
-        lines.append("  labels: no failed test of the last run has a clear decision of yours yet")
+        lines.append('  labels: no failed test of the last run has a clear decision of yours yet')
     lines.append(
-        f"  time: {card.seconds:.0f} seconds of model time. "
-        f"{card.answers_from_log} of {card.answers_total} answers came from the log."
+        f'  time: {card.seconds:.0f} seconds of model time. '
+        f'{card.answers_from_log} of {card.answers_total} answers came from the log.'
     )
     if card.wrong:
-        lines += ["", "  Not right:"]
-        lines += [f"    - {text}" for text in card.wrong[:MAX_SHOWN]]
+        lines += ['', '  Not right:']
+        lines += [f'    - {text}' for text in card.wrong[:MAX_SHOWN]]
         if len(card.wrong) > MAX_SHOWN:
-            lines.append(f"    ... and {len(card.wrong) - MAX_SHOWN} more")
-    lines.append("")
+            lines.append(f'    ... and {len(card.wrong) - MAX_SHOWN} more')
+    lines.append('')
     if card.stopped:
-        lines.append(f"Result: the run stopped early. {card.stopped}")
+        lines.append(f'Result: the run stopped early. {card.stopped}')
     elif not card.questions_total:
-        lines.append("Result: there is nothing to measure. Add questions to the test set.")
+        lines.append('Result: there is nothing to measure. Add questions to the test set.')
     elif card.passed:
-        lines.append("Result: the chat reached your pass mark.")
+        lines.append('Result: the chat reached your pass mark.')
     else:
         lines.append(
-            "Result: the chat is below your pass mark. Call the questions by name "
+            'Result: the chat is below your pass mark. Call the questions by name '
             '("qa ask summary" and so on) until a change of the model or of a prompt brings it over the mark.'
         )
-    return "\n".join(lines) + "\n"
+    return '\n'.join(lines) + '\n'
 
 
 STARTER = '''\

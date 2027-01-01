@@ -1,6 +1,6 @@
-# Step 0 kit
+# Check a Linux machine
 
-Small scripts for Step 0 of `PLAN.md`. You run them yourself, on your own Linux machine.
+Small scripts to run before you use QA Bot on a Linux machine. You run them yourself, on your own Linux machine.
 They need no root. They install nothing. They delete nothing of yours.
 Each script prints `RESULT` lines. Copy these lines into your notes.
 
@@ -46,20 +46,19 @@ Not confirmed (read the tool's own `--help` if a step fails):
   one allowed host through a small proxy, and no other host?" has no script. Test it by
   hand, or write "not checked".
 
-## The order (from PLAN.md, Step 0)
+## The order
 
-1. Answer the questions in section 12 of `PLAN.md`. (No script.)
-2. Pick one pilot project that has tests and bug-fix history. (No script.)
-3. Create a separate OS user for the tool, with read-only access to the repository.
+1. Pick one pilot project that has tests and bug-fix history. (No script.)
+2. Create a separate OS user for the tool, with read-only access to the repository.
    No push rights, no SSH keys, no cloud keys. (No script. Run the next steps as this user.)
-4. Spike 1, sandbox: `spike_sandbox.sh`
-5. Spike 2, model: `spike_model.sh`
-6. KVM: `check_kvm.sh`
-7. Zero-code baseline: `baseline.sh`. Run it for a few days and read the output.
+3. Spike 1, sandbox: `spike_sandbox.sh`
+4. Spike 2, model: `spike_model.sh`
+5. KVM: `check_kvm.sh`
+6. Zero-code baseline: `baseline.sh`. Run it for a few days and read the output.
 
 ## The scripts
 
-### 4. `spike_sandbox.sh` - container with no network, gVisor
+### 3. `spike_sandbox.sh` - container with no network, gVisor
 
 ```
 ./spike_sandbox.sh IMAGE
@@ -75,7 +74,7 @@ It refuses to run as root. It answers:
   and `/proc/net/dev` in the container. It checks IPv4 routes and the interface list,
   with the normal runtime only.
 
-### 5. `spike_model.sh` - one JSON request to your model
+### 4. `spike_model.sh` - one JSON request to your model
 
 First, by hand: take the model from its original publisher, write down its hash
 (`sha256sum FILE`), read the chat template in the file. Then start one pinned
@@ -91,10 +90,9 @@ Do not put it on the command line. The script never prints it.
 
 The script refuses every URL that is not a loopback IP address (also the name `localhost`).
 It sends one small request and prints if the JSON answer is valid, and tokens per second.
-This is one short request. The plan asks for the speed at the real context size:
-measure that too, by hand.
+This is one short request. Measure the speed at the real context size too, by hand.
 
-### 6. `check_kvm.sh` - KVM
+### 5. `check_kvm.sh` - KVM
 
 ```
 ./check_kvm.sh
@@ -102,7 +100,7 @@ measure that too, by hand.
 
 It only looks at the file `/dev/kvm`. It does not start a virtual machine.
 
-### 7. `baseline.sh` - your tests and three scanners
+### 6. `baseline.sh` - your tests and three scanners
 
 ```
 ./baseline.sh ~/pilot -- python -m pytest -q
@@ -130,8 +128,7 @@ It only looks at the file `/dev/kvm`. It does not start a virtual machine.
 - Container with no network: yes / no
 - No route out: yes / no
 - Proxy with an allow-list: yes / no / not checked (no script yet)
-- gVisor: yes / no (if no: every report will say "sandbox: basic", and Phase 5 stays OFF)
+- gVisor: yes / no (if no: every report will say "sandbox: basic")
 - KVM: yes / no
 - Model: ____ tokens per second (short request), ____ at the real context size
-- Profile (PLAN.md section 5): ____
 - Baseline: ran on these days: ____ . Did you read the output? yes / no

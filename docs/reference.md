@@ -3,13 +3,7 @@
 A local QA pipeline for your own code. Proven tools do the checking: your
 tests, a coverage tool and security scanners. Code controls every step.
 The tool stores the results in one SQLite file and shows you only what is
-new. The full plan, with all phases and safety rules, is in
-[PLAN.md](../PLAN.md). This version has the main part of Phase 1 (the daily
-run), Phase 2 (the code index, the fixed questions and the review list),
-the first part of Phase 3 (API tests against a test copy of your app),
-a first version of the web hub of Phase 4 (runs, review and questions
-from your phone) and the first part of Phase 5 (the mutation step,
-which finds gaps in your tests). All of that needs no model and no GPU. If you have a local model
+new. None of that needs a model or a GPU. If you have a local model
 server (Ollama), a model can also write short summaries, give its idea
 about a finding, and pick the question type for a question in your own
 words. The model is OFF until you turn it on.
@@ -516,8 +510,8 @@ report says so. A kept value is hidden in the report like a password.
   `none`). Inside the container sandbox it is not started yet.
 - The contract must be JSON. Change a YAML contract to JSON first.
 - Inputs are your examples and the examples of the contract. The tool
-  does not yet make many test inputs by itself (the plan uses
-  Schemathesis for that).
+  does not yet make many test inputs by itself (a tool for that is
+  Schemathesis).
 - A login with a token in the JSON answer works (see above). A login
   that works with cookies is not there yet.
 
@@ -678,10 +672,10 @@ nothing.
 
 Who may come in by holding Space:
 
-- a browser on the machine of the hub itself, when the hub is not behind a
-  web server (`--behind-proxy`) and not public (`--public`). Behind a web
-  server every request comes from 127.0.0.1, so the address proves nothing
-  there;
+- a browser on the machine of the hub itself, opened with the address
+  `http://127.0.0.1:8765` or `http://localhost:8765`. A request that came
+  through Tailscale or a web server never counts as this machine, and with
+  `--behind-proxy` or `--public` nobody does;
 - a device where the token was typed once with "Remember this device". It
   keeps a long random secret in a cookie that is sent only to `/login`, for
   90 days. The hub stores only its SHA-256 in `hub-devices.json`.
@@ -725,7 +719,7 @@ the stop switch on: the worker starts no run from the queue and none at
 night. A run that works at that moment goes on to its end. `qa resume`
 or the button turns it off again.
 
-Not there yet: passkeys (the plan wants them; this version uses the
+Not there yet: passkeys (this version uses the
 token), and the setting that lets a weak machine use the model of
 another machine.
 
@@ -841,53 +835,34 @@ the clean copy, because the copy is made with `git archive`.
 
 ## Not built yet
 
-- The fetch step with the allow-list proxy (dependencies, scanner rules
-  and the vulnerability database must already be in the sandbox image).
-- The tool does not install the timer for `qa work`. You add it to the
-  timer of your system (see "Runs that start without you").
-- The worker runs as you. The plan wants it to run as its own user with
-  no rights on your repository. For that, the queue folder would have to
-  be writable by you and readable by that user, and the tool does not
-  set that up.
-- For the web hub: passkeys, and bringing the hub into your private
-  network (you do that with your own tool, for example Tailscale).
-- For the API tests, these parts of the plan are not there yet: the
-  scope proxy and the network wall around the test system, the test
-  copy inside a container, Schemathesis for many generated inputs, a
-  list of rules ("never returns another user's data"), and a reset of
-  the test data between the first try and the replays.
-- For the local model, these parts of the plan are not there yet:
-  - Only Ollama is known as a model server. The plan names llama-server.
-  - The tool does not set up the model server. The plan wants it to run
-    as its own user, with no outgoing network. On a desktop Ollama runs
-    as your user. That set-up is yours to do.
-  - The model answers in one step, in a fixed form. The plan's "think in
-    free text first" step is left out: it would double the time on a CPU.
-  - "Maybe a duplicate" is said by code only (the same rule in the same
-    run). The model does not compare findings.
-  - The log of the model calls only grows. There is no rule yet for how
-    long old entries are kept.
+- A fetch step with an allow-list proxy. Dependencies, scanner rules and the
+  vulnerability database must already be in the sandbox image.
+- The timer for `qa work`. You add it to the timer of your system (see
+  "Runs that start without you").
+- A worker with its own user that has no rights on your repository. Today
+  the worker runs as you.
+- Passkeys for the web hub.
+- For the API tests: a scope proxy, the test copy inside a container, many
+  generated inputs, rules such as "never returns another user's data", and a
+  reset of the test data before the replays.
+- For the local model: only Ollama is supported, and setting it up is yours
+  to do. The model does not compare findings, and the log of its calls only
+  grows.
 - The repo map knows only Python files. Other languages are searchable as
   text, but their functions are not listed.
-- The search is keyword search only. There are no embeddings (the plan
-  adds them only if keyword search misses things).
-- `qa review` is a set of commands, not yet a screen that you click through.
-- The test-writing loop of Phase 5 (the model writes unit tests). The
-  plan allows it only on a machine with a strong graphics card and with
-  the gVisor sandbox: code that a model wrote must never run in a
-  weaker sandbox. This machine has neither, so the loop is not built
-  and cannot be switched on. Only the first part of Phase 5 is there:
-  the mutation step.
-- The mutation step uses its own small set of changes. The plan names
-  the tools mutmut and cosmic-ray, which know more kinds of change.
-- The options after stop point B of the plan (web UI tests, active
-  security scans, load tests, mobile and desktop apps).
+- The search is keyword search only.
+- `qa review` is a set of commands, not a screen that you click through.
+- Unit tests written by the model. They would need a stronger sandbox than
+  this version has, so the feature cannot be switched on.
+- The mutation step uses its own small set of changes. mutmut and cosmic-ray
+  know more kinds of change.
+- Active security scans and load tests.
 - `qa doctor` only looks for the tools. It does not start a container.
 
 ## What was tested, and where
 
-- Linux: the test suite of Phase 1, with the `none` backend. This was
-  before the Windows changes and before the Phase 2 parts were added.
+- Linux: an early version of the test suite, with the `none` backend. This was
+  before the Windows changes and before the code index was added.
   After them, the suite ran on Windows only.
 - Windows 11 (Python 3.13 from the Microsoft Store): the whole test
   suite, and real runs of `python -m qa run`, `ask` and `review` on a
@@ -942,5 +917,4 @@ the clean copy, because the copy is made with `git archive`.
   small project with known faults, and found them.) The tests use small
   fake scanners.
 
-Do Step 0 of the plan first. The small scripts for it, and how to use
-them, are in [scripts/step0/README.md](../scripts/step0/README.md).
+Small scripts that check a Linux machine first, and how to use them, are in [scripts/step0/README.md](../scripts/step0/README.md).

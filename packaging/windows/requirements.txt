@@ -1,4 +1,3 @@
-# What "QA Bot.exe" is made with. Same rule as uv.lock: no version that is only a few days old.
 annotated-doc==0.0.6
 annotated-types==0.8.0
 altgraph==0.17.5

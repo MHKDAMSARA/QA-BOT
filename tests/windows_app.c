@@ -1,15 +1,3 @@
-/*
- * A small Windows program with known faults, for the tests of the Windows (Wine) test
- * machine. It is the same contact book as tests/desktop_app.py: a Name field, an Email
- * field and three buttons. Two faults are put in on purpose:
- *
- *   1. "Save" takes the form with every field empty: it shows "Saved." and no error.
- *   2. "Help" makes the program stop at once, like a crash.
- *
- * Everything else works. QA Bot must find exactly these two faults.
- * Built by tests/test_lab.py with mingw-w64 in Docker:
- *   x86_64-w64-mingw32-gcc -mwindows -O2 -o contact.exe windows_app.c
- */
 #include <windows.h>
 
 enum { ID_NAME = 101, ID_EMAIL, ID_STATUS, ID_SAVE, ID_CLEAR, ID_HELP };
@@ -40,7 +28,7 @@ static LRESULT CALLBACK on_message(HWND window, UINT message, WPARAM w, LPARAM l
     case WM_COMMAND:
         switch (LOWORD(w)) {
         case ID_SAVE:
-            SetDlgItemTextA(window, ID_STATUS, "Saved."); /* fault 1: the empty fields are not checked */
+            SetDlgItemTextA(window, ID_STATUS, "Saved.");
             return 0;
         case ID_CLEAR:
             SetDlgItemTextA(window, ID_NAME, "");
@@ -48,7 +36,7 @@ static LRESULT CALLBACK on_message(HWND window, UINT message, WPARAM w, LPARAM l
             SetDlgItemTextA(window, ID_STATUS, "");
             return 0;
         case ID_HELP:
-            ExitProcess(3); /* fault 2: the program stops at once */
+            ExitProcess(3);
         }
         break;
     case WM_DESTROY:

@@ -1,17 +1,3 @@
-"""The pages of the web hub, as HTML.
-
-PLAN.md, section 7, Phase 4, "Hardening": "scanner output, server
-responses and model text are always shown as plain text".
-
-How that is kept here: a page is never made by gluing strings. It is
-built with ``el()``. Every piece of text that goes into ``el()`` is
-escaped, unless it is a ``Safe`` value, and a ``Safe`` value can only
-come out of ``el()`` or ``text()``. So a test name or an answer of a
-model that holds ``<script>`` is shown as those characters. It is never
-run. The pages also have no script of their own: every action is a
-plain form.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -20,15 +6,18 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from urllib.parse import urlencode
 
-TITLE = "QA Bot"
-# The main parts, in the top bar. The code checks have their own row of tabs.
-CODE_TABS = (("Overview", "/dashboard"), ("Runs", "/runs"), ("Review", "/review"), ("Ask", "/ask"), ("Status", "/status"))
-_VOID = frozenset({"input", "br", "meta", "link", "hr", "img", "source"})
+TITLE = 'QA Bot'
+CODE_TABS = (
+    ('Overview', '/dashboard'),
+    ('Runs', '/runs'),
+    ('Review', '/review'),
+    ('Ask', '/ask'),
+    ('Status', '/status'),
+)
+_VOID = frozenset({'input', 'br', 'meta', 'link', 'hr', 'img', 'source'})
 
 
 class Safe(str):
-    """HTML that is safe to send: every text in it was escaped."""
-
     __slots__ = ()
 
 
@@ -37,57 +26,64 @@ def text(value: object) -> Safe:
 
 
 def el(tag: str, *children: object, **attrs: object) -> Safe:
-    """One HTML element. ``tag`` and the attribute names come from this code, never from data."""
-    parts = [f"<{tag}"]
+    parts = [f'<{tag}']
     for name, value in attrs.items():
         if value is None or value is False:
             continue
-        name = name.rstrip("_").replace("_", "-")
-        parts.append(f" {name}" if value is True else f' {name}="{html.escape(str(value), quote=True)}"')
-    parts.append(">")
+        name = name.rstrip('_').replace('_', '-')
+        parts.append(f' {name}' if value is True else f' {name}="{html.escape(str(value), quote=True)}"')
+    parts.append('>')
     if tag not in _VOID:
-        parts += [child if isinstance(child, Safe) else html.escape(str(child), quote=True) for child in children]
-        parts.append(f"</{tag}>")
-    return Safe("".join(parts))
+        parts += [
+            child if isinstance(child, Safe) else html.escape(str(child), quote=True) for child in children
+        ]
+        parts.append(f'</{tag}>')
+    return Safe(''.join(parts))
 
 
 def join(parts: Iterable[object]) -> Safe:
-    return Safe("".join(part if isinstance(part, Safe) else html.escape(str(part), quote=True) for part in parts))
+    return Safe(
+        ''.join(part if isinstance(part, Safe) else html.escape(str(part), quote=True) for part in parts)
+    )
 
 
 def link(label: str, path: str, **query: str) -> Safe:
-    """A link to a page of the hub itself. ``path`` comes from this code."""
-    return el("a", label, href=path + ("?" + urlencode(query) if query else ""))
+    return el('a', label, href=path + ('?' + urlencode(query) if query else ''))
 
 
 def hidden(name: str, value: str) -> Safe:
-    return el("input", type="hidden", name=name, value=value)
+    return el('input', type='hidden', name=name, value=value)
 
 
 def form(action: str, csrf: str, *children: object, **attrs: object) -> Safe:
-    """A form that changes something. It always carries the secret value of the session."""
-    return el("form", hidden("csrf", csrf), *children, method="post", action=action, **attrs)
+    return el('form', hidden('csrf', csrf), *children, method='post', action=action, **attrs)
 
 
-def default_nav(active: str = "") -> Safe:
-    """The main links, for a page that brings no navigation of its own."""
-    links = [("Projects", "/"), ("All bugs", "/bugs")]
-    tools = [("Website audit", "/new"), ("Code checks", "/dashboard"), ("Test lab", "/machines")]
+def default_nav(active: str = '') -> Safe:
+    links = [('Projects', '/'), ('All bugs', '/bugs')]
+    tools = [('Website audit', '/new'), ('Code checks', '/dashboard'), ('Test lab', '/machines')]
     code = active in {path for _name, path in CODE_TABS}
 
     def link(name: str, path: str) -> Safe:
-        on = path == active or (path == "/dashboard" and code)
-        return el("a", el("span", name), href=path, class_="nav on" if on else "nav")
-    return el("nav", *[link(*item) for item in links], el("div", "Tools", class_="group-title"), *[link(*item) for item in tools],
-              class_="side-nav", aria_label="Main")
+        on = path == active or (path == '/dashboard' and code)
+        return el('a', el('span', name), href=path, class_='nav on' if on else 'nav')
+
+    return el(
+        'nav',
+        *[link(*item) for item in links],
+        el('div', 'Tools', class_='group-title'),
+        *[link(*item) for item in tools],
+        class_='side-nav',
+        aria_label='Main',
+    )
 
 
 def page(
     title: str,
     body: Safe,
     *,
-    csrf: str = "",
-    active: str = "",
+    csrf: str = '',
+    active: str = '',
     stopped: bool = False,
     wide: bool = False,
     refresh: int = 0,
@@ -97,146 +93,173 @@ def page(
     nav: Safe | None = None,
     tabs: Safe | None = None,
 ) -> bytes:
-    """A whole page. With ``csrf`` (a logged-in device) it has the sidebar and the log-out button.
-
-    ``script``: the page loads the one script file of the tool (/static/app.js). Only
-    the pages of the AI QA engineer do; their answers carry a policy that allows it.
-    ``head``: the head of the page (breadcrumbs, a title and buttons); the default is ``title``.
-    ``nav``: the links of the sidebar; the default is the main links. ``tabs``: the parts of one app.
-    """
     parts = [
-        el("meta", charset="utf-8"),
-        el("meta", name="viewport", content="width=device-width, initial-scale=1"),
-        el("title", f"{title} · {TITLE}"),
-        # The address changes when the style changes, so a browser never shows an old style.
-        el("link", rel="stylesheet", href=f"/static/hub.css?v={style_version()}"),
-        el("link", rel="manifest", href="/static/manifest.webmanifest"),
-        el("link", rel="icon", href="/static/icon.svg"),
-        # A page that waits for a result asks again by itself. This needs no script.
-        el("meta", http_equiv="refresh", content=str(refresh)) if refresh else Safe(""),
+        el('meta', charset='utf-8'),
+        el('meta', name='viewport', content='width=device-width, initial-scale=1'),
+        el('title', f'{title} · {TITLE}'),
+        el('link', rel='stylesheet', href=f'/static/hub.css?v={style_version()}'),
+        el('link', rel='manifest', href='/static/manifest.webmanifest'),
+        el('link', rel='icon', href='/static/icon.svg'),
+        el('meta', http_equiv='refresh', content=str(refresh)) if refresh else Safe(''),
     ]
     if script:
-        parts.append(el("script", src=f"/static/app.js?v={script_version()}", defer=True))
+        parts.append(el('script', src=f'/static/app.js?v={script_version()}', defer=True))
         if csrf:
-            parts.append(el("meta", name="csrf", content=csrf))  # the script sends it with every change
-    page_head = el("head", *parts)
+            parts.append(el('meta', name='csrf', content=csrf))
+    page_head = el('head', *parts)
     if csrf:
         links = nav if nav is not None else default_nav(active)
-        from qa.icons import icon  # here: the icons are made of Safe, which is in this file
+        from qa.icons import icon
 
-        logout = form("/logout", csrf, el("button", icon("leave"), "Log out", type="submit", class_="quiet"), class_="logout")
-        side = el("aside", el("a", logo(), el("span", TITLE), href="/", class_="brand"), links, el("div", logout, class_="side-foot"),
-                  class_="side")
-        mobile = el("header", el("a", logo(), el("span", TITLE), href="/", class_="brand"),
-                    el("details", el("summary", "Menu"), el("div", links, logout, class_="mnav-panel"), class_="mnav"),
-                    class_="mtop")
-        sub = Safe("")
+        logout = form(
+            '/logout',
+            csrf,
+            el('button', icon('leave'), 'Log out', type='submit', class_='quiet'),
+            class_='logout',
+        )
+        side = el(
+            'aside',
+            el('a', logo(), el('span', TITLE), href='/', class_='brand'),
+            links,
+            el('div', logout, class_='side-foot'),
+            class_='side',
+        )
+        mobile = el(
+            'header',
+            el('a', logo(), el('span', TITLE), href='/', class_='brand'),
+            el(
+                'details', el('summary', 'Menu'), el('div', links, logout, class_='mnav-panel'), class_='mnav'
+            ),
+            class_='mtop',
+        )
+        sub = Safe('')
         if active in {path for _name, path in CODE_TABS}:
-            sub = el("nav", *[el("a", name, href=path, class_="on" if path == active else "") for name, path in CODE_TABS], class_="sub")
-        warn = el("p", "Stopped by you: no new code run is started. Turn it on again on the Status page.", class_="warn") if stopped else Safe("")
-        heading = head if head is not None else el("div", el("div", el("h1", title)), class_="page-head")
-        content = el("main", tabs or Safe(""), heading, sub, warn, body, class_="wrap")
-        document = "<!doctype html>" + el("html", page_head, el("body", side, mobile, content, class_="app"), lang="en")
+            sub = el(
+                'nav',
+                *[
+                    el('a', name, href=path, class_='on' if path == active else '')
+                    for name, path in CODE_TABS
+                ],
+                class_='sub',
+            )
+        warn = (
+            el(
+                'p',
+                'Stopped by you: no new code run is started. Turn it on again on the Status page.',
+                class_='warn',
+            )
+            if stopped
+            else Safe('')
+        )
+        heading = head if head is not None else el('div', el('div', el('h1', title)), class_='page-head')
+        content = el('main', tabs or Safe(''), heading, sub, warn, body, class_='wrap')
+        document = '<!doctype html>' + el(
+            'html', page_head, el('body', side, mobile, content, class_='app'), lang='en'
+        )
     else:
-        links = el("nav", link("Check a site", "/"), link("Log in", "/login"), class_="visitor") if visitor_links else Safe("")
-        brand = el("div", el("div", logo(), el("span", TITLE), class_="brand"), links, class_="solo-head")
-        card = el("main", brand, el("h1", title), body, class_="solo wide" if wide else "solo")
-        document = "<!doctype html>" + el("html", page_head, el("body", card, class_="plain top" if wide else "plain"), lang="en")
-    return document.encode("utf-8")
+        links = (
+            el('nav', link('Check a site', '/'), link('Log in', '/login'), class_='visitor')
+            if visitor_links
+            else Safe('')
+        )
+        brand = el('div', el('div', logo(), el('span', TITLE), class_='brand'), links, class_='solo-head')
+        card = el('main', brand, el('h1', title), body, class_='solo wide' if wide else 'solo')
+        document = '<!doctype html>' + el(
+            'html', page_head, el('body', card, class_='plain top' if wide else 'plain'), lang='en'
+        )
+    return document.encode('utf-8')
 
 
 def script_version() -> str:
-    from qa.studio.assets import APP_JS  # here, so the hub works without the studio being loaded first
+    from qa.studio.assets import APP_JS
 
-    return hashlib.sha256(APP_JS.encode("utf-8")).hexdigest()[:10]
+    return hashlib.sha256(APP_JS.encode('utf-8')).hexdigest()[:10]
 
 
 def logo() -> Safe:
-    """The mark of QA Bot: a check on a blue square."""
     return el(
-        "svg",
-        el("rect", width="32", height="32", rx="7", class_="logo-box"),
-        el("path", d="m9 16.6 4.7 4.7L23.2 11", class_="logo-mark"),
-        viewBox="0 0 32 32",
-        class_="logo",
-        aria_hidden="true",
+        'svg',
+        el('rect', width='32', height='32', rx='7', class_='logo-box'),
+        el('path', d='m9 16.6 4.7 4.7L23.2 11', class_='logo-mark'),
+        viewBox='0 0 32 32',
+        class_='logo',
+        aria_hidden='true',
     )
 
 
-def ring(percent: int, label: str, kind: str = "") -> Safe:
-    """A ring chart: how much of a whole. Drawn with SVG, no script."""
+def ring(percent: int, label: str, kind: str = '') -> Safe:
     percent = max(0, min(100, percent))
-    around = 213.6  # the length of a circle with radius 34
+    around = 213.6
     return el(
-        "div",
+        'div',
         el(
-            "svg",
-            el("circle", cx="42", cy="42", r="34", class_="ring-back"),
+            'svg',
+            el('circle', cx='42', cy='42', r='34', class_='ring-back'),
             el(
-                "circle",
-                cx="42",
-                cy="42",
-                r="34",
-                class_=f"ring-front {kind}".strip(),
-                stroke_dasharray=f"{around * percent / 100:.1f} {around}",
-                transform="rotate(-90 42 42)",
+                'circle',
+                cx='42',
+                cy='42',
+                r='34',
+                class_=f'ring-front {kind}'.strip(),
+                stroke_dasharray=f'{around * percent / 100:.1f} {around}',
+                transform='rotate(-90 42 42)',
             ),
-            el("text", f"{percent}%", x="42", y="47", class_="ring-text"),
-            viewBox="0 0 84 84",
-            class_="ring",
-            role="img",
-            aria_label=f"{label}: {percent} percent",
+            el('text', f'{percent}%', x='42', y='47', class_='ring-text'),
+            viewBox='0 0 84 84',
+            class_='ring',
+            role='img',
+            aria_label=f'{label}: {percent} percent',
         ),
-        el("span", label),
-        class_="ring-box",
+        el('span', label),
+        class_='ring-box',
     )
 
 
-def bar(share: int, kind: str = "") -> Safe:
-    """A flat bar: a share of 100."""
+def bar(share: int, kind: str = '') -> Safe:
     share = max(0, min(100, share))
     return el(
-        "svg",
-        el("rect", width="100", height="6", rx="3", class_="bar-back"),
-        el("rect", width=str(share), height="6", rx="3", class_=f"bar-front {kind}".strip()),
-        viewBox="0 0 100 6",
-        preserveAspectRatio="none",
-        class_="bar",
-        aria_hidden="true",
+        'svg',
+        el('rect', width='100', height='6', rx='3', class_='bar-back'),
+        el('rect', width=str(share), height='6', rx='3', class_=f'bar-front {kind}'.strip()),
+        viewBox='0 0 100 6',
+        preserveAspectRatio='none',
+        class_='bar',
+        aria_hidden='true',
     )
 
 
 def style_version() -> str:
-    return hashlib.sha256(CSS.encode("utf-8")).hexdigest()[:10]
+    return hashlib.sha256(CSS.encode('utf-8')).hexdigest()[:10]
 
 
-def note(message: str, kind: str = "note") -> Safe:
-    return el("p", message, class_=kind) if message else Safe("")
+def note(message: str, kind: str = 'note') -> Safe:
+    return el('p', message, class_=kind) if message else Safe('')
 
 
 def block(lines: str) -> Safe:
-    """Text of tools, tests and models: always as plain text, with its line breaks."""
-    return el("pre", lines)
+    return el('pre', lines)
 
 
-# --------------------------------------------------------------------------
-# The pages
-# --------------------------------------------------------------------------
-
-
-def login_page(message: str = "") -> Safe:
+def login_page(message: str = '') -> Safe:
     return join(
         [
-            note(message, "warn"),
+            note(message, 'warn'),
             el(
-                "form",
-                el("label", "Login token", for_="token"),
-                el("input", type="password", name="token", id="token", autocomplete="current-password", required=True),
-                el("button", "Log in", type="submit"),
-                method="post",
-                action="/login",
+                'form',
+                el('label', 'Login token', for_='token'),
+                el(
+                    'input',
+                    type='password',
+                    name='token',
+                    id='token',
+                    autocomplete='current-password',
+                    required=True,
+                ),
+                el('button', 'Log in', type='submit'),
+                method='post',
+                action='/login',
             ),
-            el("p", 'The token is made on the machine of the tool, with "qa hub token".', class_="small"),
+            el('p', 'The token is made on the machine of the tool, with "qa hub token".', class_='small'),
         ]
     )
 
@@ -256,237 +279,290 @@ class RunRow:
 class ProjectRuns:
     name: str
     rows: list[RunRow] = field(default_factory=list)
-    problem: str = ""
+    problem: str = ''
+
 
 @dataclass
 class ProjectCard:
-    """The numbers of the newest run of one project, for the dashboard."""
-
     name: str
-    problem: str = ""
+    problem: str = ''
     run_id: int = 0
-    started: str = ""
-    commit: str = ""
+    started: str = ''
+    commit: str = ''
     green: bool = False
     tests_passed: int = 0
     tests_total: int = 0
     tests_failed: int = 0
-    coverage: str = "not measured"
+    coverage: str = 'not measured'
     new: int = 0
-    waiting: int = 0  # items that wait for your decision
-    bugs: int = 0  # reproduced or confirmed problems, without gaps in the tests
-    gaps: int = 0  # gaps in the tests
+    waiting: int = 0
+    bugs: int = 0
+    gaps: int = 0
     not_tested: int = 0
     kinds: list[tuple[str, int]] = field(default_factory=list)
-    # What is checked for this project: (name, is it on, a few words).
     checks: list[tuple[str, bool, str]] = field(default_factory=list)
 
 
-def _tile(number: object, label: str, kind: str = "") -> Safe:
-    return el("div", el("b", str(number)), el("span", label), class_=f"tile {kind}".strip())
+def _tile(number: object, label: str, kind: str = '') -> Safe:
+    return el('div', el('b', str(number)), el('span', label), class_=f'tile {kind}'.strip())
 
 
 _KIND_WORDS = {
-    "api": "API", "web": "Website", "mutant": "Gaps in the tests", "test failure": "Failing tests",
-    "flaky test": "Flaky tests", "sast": "Code scan", "dependency": "Dependencies", "secret": "Secrets",
-}  # fmt: skip
+    'api': 'API',
+    'web': 'Website',
+    'mutant': 'Gaps in the tests',
+    'test failure': 'Failing tests',
+    'flaky test': 'Flaky tests',
+    'sast': 'Code scan',
+    'dependency': 'Dependencies',
+    'secret': 'Secrets',
+}
 
 
-def _stat(number: object, label: str, kind: str = "") -> Safe:
-    return el("div", el("b", str(number)), el("span", label), class_=f"stat {kind}".strip())
+def _stat(number: object, label: str, kind: str = '') -> Safe:
+    return el('div', el('b', str(number)), el('span', label), class_=f'stat {kind}'.strip())
 
 
 def _checks(card: ProjectCard) -> Safe:
     chips = [
-        el("li", el("span", "ON" if on else "OFF", class_="pill good" if on else "pill off"), el("strong", name), el("small", words))
+        el(
+            'li',
+            el('span', 'ON' if on else 'OFF', class_='pill good' if on else 'pill off'),
+            el('strong', name),
+            el('small', words),
+        )
         for name, on, words in card.checks
     ]
-    return el("ul", *chips, class_="checks")
+    return el('ul', *chips, class_='checks')
 
 
 def _kinds(card: ProjectCard) -> Safe:
     if not card.kinds:
-        return el("p", "No findings in this run.", class_="small")
+        return el('p', 'No findings in this run.', class_='small')
     most = max(number for _name, number in card.kinds)
     rows = [
         el(
-            "li",
-            el("span", _KIND_WORDS.get(name, name)),
-            bar(number * 100 // most, "warn" if name == "mutant" else "bad"),
-            el("b", str(number)),
+            'li',
+            el('span', _KIND_WORDS.get(name, name)),
+            bar(number * 100 // most, 'warn' if name == 'mutant' else 'bad'),
+            el('b', str(number)),
         )
         for name, number in card.kinds
     ]
-    return el("ul", *rows, class_="kinds")
+    return el('ul', *rows, class_='kinds')
 
 
-def dashboard_page(cards: Sequence[ProjectCard], stopped: bool, csrf: str = "", working: bool = False, message: str = "") -> Safe:
+def dashboard_page(
+    cards: Sequence[ProjectCard], stopped: bool, csrf: str = '', working: bool = False, message: str = ''
+) -> Safe:
     if not cards:
         return note('No project yet. On the machine of the tool, use "qa auto" in a project folder.')
     ready = [card for card in cards if not card.problem]
     bugs = sum(card.bugs for card in ready)
     waiting = sum(card.waiting for card in ready)
     top = el(
-        "div",
-        _stat(len(cards), "projects"),
-        _stat(sum(1 for card in ready if card.green), "with all tests green", "good"),
-        _stat(bugs, "bugs with proof", "bad" if bugs else "good"),
-        _stat(waiting, "items wait for you", "warn" if waiting else "good"),
-        class_="stats",
+        'div',
+        _stat(len(cards), 'projects'),
+        _stat(sum(1 for card in ready if card.green), 'with all tests green', 'good'),
+        _stat(bugs, 'bugs with proof', 'bad' if bugs else 'good'),
+        _stat(waiting, 'items wait for you', 'warn' if waiting else 'good'),
+        class_='stats',
     )
     parts: list[object] = [note(message), top]
     if working:
-        parts.append(note("A run is working now. Open this page again in a minute to see the result."))
+        parts.append(note('A run is working now. Open this page again in a minute to see the result.'))
     for card in cards:
         if card.problem:
-            parts.append(el("section", el("h2", card.name), note(card.problem, "warn"), class_="card"))
+            parts.append(el('section', el('h2', card.name), note(card.problem, 'warn'), class_='card'))
             continue
-        state = el("span", "all tests pass" if card.green else "needs a look", class_="pill good" if card.green else "pill bad")
-        run_now = form(
-            "/run", csrf, hidden("project", card.name), el("button", "Run all checks now", type="submit"), class_="run"
-        ) if csrf and not stopped else Safe("")
+        state = el(
+            'span',
+            'all tests pass' if card.green else 'needs a look',
+            class_='pill good' if card.green else 'pill bad',
+        )
+        run_now = (
+            form(
+                '/run',
+                csrf,
+                hidden('project', card.name),
+                el('button', 'Run all checks now', type='submit'),
+                class_='run',
+            )
+            if csrf and not stopped
+            else Safe('')
+        )
         head = el(
-            "div",
-            el("div", el("h2", card.name, " ", state), el("p", f"Run {card.run_id} \u00b7 commit {card.commit} \u00b7 {card.started}", class_="small")),
+            'div',
+            el(
+                'div',
+                el('h2', card.name, ' ', state),
+                el(
+                    'p',
+                    f'Run {card.run_id} \u00b7 commit {card.commit} \u00b7 {card.started}',
+                    class_='small',
+                ),
+            ),
             run_now,
-            class_="card-head",
+            class_='card-head',
         )
         passed = card.tests_passed * 100 // card.tests_total if card.tests_total else 0
-        covered = int(card.coverage.rstrip("%")) if card.coverage.endswith("%") else 0
+        covered = int(card.coverage.rstrip('%')) if card.coverage.endswith('%') else 0
         rings = el(
-            "div",
-            ring(passed, "tests pass", "good" if card.tests_failed == 0 else "bad"),
-            ring(covered, "code run by tests"),
-            class_="rings",
+            'div',
+            ring(passed, 'tests pass', 'good' if card.tests_failed == 0 else 'bad'),
+            ring(covered, 'code run by tests'),
+            class_='rings',
         )
         tiles = el(
-            "div",
-            _tile(f"{card.tests_passed}/{card.tests_total}", "tests passed", "good" if card.tests_failed == 0 else "bad"),
-            _tile(card.bugs, "bugs with proof", "bad" if card.bugs else "good"),
-            _tile(card.gaps, "gaps in the tests", "warn" if card.gaps else "good"),
-            _tile(card.waiting, "wait for your decision", "warn" if card.waiting else "good"),
-            _tile(card.new, "new in this run", "bad" if card.new else "good"),
-            _tile(card.not_tested, "areas not tested", "warn" if card.not_tested else "good"),
-            class_="tiles",
+            'div',
+            _tile(
+                f'{card.tests_passed}/{card.tests_total}',
+                'tests passed',
+                'good' if card.tests_failed == 0 else 'bad',
+            ),
+            _tile(card.bugs, 'bugs with proof', 'bad' if card.bugs else 'good'),
+            _tile(card.gaps, 'gaps in the tests', 'warn' if card.gaps else 'good'),
+            _tile(card.waiting, 'wait for your decision', 'warn' if card.waiting else 'good'),
+            _tile(card.new, 'new in this run', 'bad' if card.new else 'good'),
+            _tile(card.not_tested, 'areas not tested', 'warn' if card.not_tested else 'good'),
+            class_='tiles',
         )
         parts.append(
             el(
-                "section",
+                'section',
                 head,
-                el("div", rings, tiles, class_="overview"),
+                el('div', rings, tiles, class_='overview'),
                 el(
-                    "div",
-                    el("div", el("h3", "Findings by kind"), _kinds(card)),
-                    el("div", el("h3", "What is checked"), _checks(card)),
-                    class_="two",
+                    'div',
+                    el('div', el('h3', 'Findings by kind'), _kinds(card)),
+                    el('div', el('h3', 'What is checked'), _checks(card)),
+                    class_='two',
                 ),
                 el(
-                    "p",
-                    link("Full report", f"/runs/{card.run_id}"),
-                    link("Review the items", "/review", project=card.name),
-                    link("Ask a question", "/ask", project=card.name),
-                    class_="actions",
+                    'p',
+                    link('Full report', f'/runs/{card.run_id}'),
+                    link('Review the items', '/review', project=card.name),
+                    link('Ask a question', '/ask', project=card.name),
+                    class_='actions',
                 ),
-                class_="card",
+                class_='card',
             )
         )
     return join(parts)
 
 
-# --------------------------------------------------------------------------
-# The check of a website (also for visitors without a login)
-# --------------------------------------------------------------------------
-
-
-def check_form(problem: str = "", csrf: str = "") -> Safe:
-    """The form to start a check. A visitor needs no login for it. With ``csrf`` it is your own check."""
+def check_form(problem: str = '', csrf: str = '') -> Safe:
     devices = [
-        el("label", el("input", type="checkbox", name=f"device-{name}", value="on", checked=name != "tablet"), label)
-        for name, label in (("desktop", "Desktop"), ("tablet", "Tablet"), ("phone", "Phone"))
+        el(
+            'label',
+            el('input', type='checkbox', name=f'device-{name}', value='on', checked=name != 'tablet'),
+            label,
+        )
+        for name, label in (('desktop', 'Desktop'), ('tablet', 'Tablet'), ('phone', 'Phone'))
     ]
     return join(
         [
-            note(problem, "warn"),
+            note(problem, 'warn'),
             el(
-                "form",
-                hidden("csrf", csrf) if csrf else Safe(""),
-                el("label", "Address of the website", for_="url"),
-                el("input", type="text", name="url", id="url", placeholder="https://example.com", required=True, maxlength="300"),
-                el("label", "Screen sizes"),
-                el("div", *devices, class_="devices"),
-                el("label", "What is the site for? (optional)", for_="purpose"),
+                'form',
+                hidden('csrf', csrf) if csrf else Safe(''),
+                el('label', 'Address of the website', for_='url'),
                 el(
-                    "textarea",
-                    name="purpose",
-                    id="purpose",
-                    maxlength="600",
-                    placeholder="An online shop for tea. People can see prices and contact us.",
+                    'input',
+                    type='text',
+                    name='url',
+                    id='url',
+                    placeholder='https://example.com',
+                    required=True,
+                    maxlength='300',
                 ),
-                el("label", "Words that must be on the site, with commas (optional)", for_="words"),
-                el("input", type="text", name="words", id="words", maxlength="300", placeholder="Contact, Prices"),
-                el("button", "Check the site", type="submit"),
-                method="post",
-                action="/check",
-                class_="check",
+                el('label', 'Screen sizes'),
+                el('div', *devices, class_='devices'),
+                el('label', 'What is the site for? (optional)', for_='purpose'),
+                el(
+                    'textarea',
+                    name='purpose',
+                    id='purpose',
+                    maxlength='600',
+                    placeholder='An online shop for tea. People can see prices and contact us.',
+                ),
+                el('label', 'Words that must be on the site, with commas (optional)', for_='words'),
+                el(
+                    'input',
+                    type='text',
+                    name='words',
+                    id='words',
+                    maxlength='300',
+                    placeholder='Contact, Prices',
+                ),
+                el('button', 'Check the site', type='submit'),
+                method='post',
+                action='/check',
+                class_='check',
             ),
         ]
     )
 
 
 CHECKED = (
-    "Pages that answer with an error, and broken links",
-    "Slow pages",
-    "Safety headers and cookies",
-    "Pages built by scripts, seen in a real browser",
-    "Desktop, tablet and phone size, with pictures",
-    "Titles, picture texts and form labels (accessibility)",
-    "Files loaded over http on an https page",
-    "The words that the site should show",
+    'Pages that answer with an error, and broken links',
+    'Slow pages',
+    'Safety headers and cookies',
+    'Pages built by scripts, seen in a real browser',
+    'Desktop, tablet and phone size, with pictures',
+    'Titles, picture texts and form labels (accessibility)',
+    'Files loaded over http on an https page',
+    'The words that the site should show',
 )
 NEVER = (
-    "No form is sent, no login is tried, no attack",
-    "At most 5 pages, slowly",
-    "The robots.txt of the site is obeyed",
-    "Only public https sites",
-    "The report is only shown by its own link, and removed after a day",
+    'No form is sent, no login is tried, no attack',
+    'At most 5 pages, slowly',
+    'The robots.txt of the site is obeyed',
+    'Only public https sites',
+    'The report is only shown by its own link, and removed after a day',
 )
 
 
-def landing_page(problem: str = "", csrf: str = "") -> Safe:
+def landing_page(problem: str = '', csrf: str = '') -> Safe:
     return join(
         [
             el(
-                "p",
-                "Give the address of a website. A browser inside the tool opens it, checks it, and gives you an "
-                "audit report: what failed, the proof, and how to fix it.",
-                class_="lead",
+                'p',
+                'Give the address of a website. A browser inside the tool opens it, checks it, and gives you an '
+                'audit report: what failed, the proof, and how to fix it.',
+                class_='lead',
             ),
             check_form(problem, csrf),
             el(
-                "div",
-                el("section", el("h3", "What is checked"), el("ul", *[el("li", item) for item in CHECKED])),
-                el("section", el("h3", "What is never done"), el("ul", *[el("li", item) for item in NEVER])),
-                class_="facts",
+                'div',
+                el('section', el('h3', 'What is checked'), el('ul', *[el('li', item) for item in CHECKED])),
+                el('section', el('h3', 'What is never done'), el('ul', *[el('li', item) for item in NEVER])),
+                class_='facts',
             ),
         ]
     )
 
 
 def waiting_page(state: str, url: str) -> Safe:
-    if state == "waiting":
-        words = "The check waits for its turn."
+    if state == 'waiting':
+        words = 'The check waits for its turn.'
     else:
-        words = "The browser is checking the site. This takes about a minute."
+        words = 'The browser is checking the site. This takes about a minute.'
     spinner = el(
-        "svg",
-        el("circle", cx="25", cy="25", r="20", class_="ring-back"),
-        el("path", d="M25 5a20 20 0 0 1 20 20", class_="spin-arc"),
-        viewBox="0 0 50 50",
-        class_="spin",
-        aria_hidden="true",
+        'svg',
+        el('circle', cx='25', cy='25', r='20', class_='ring-back'),
+        el('path', d='M25 5a20 20 0 0 1 20 20', class_='spin-arc'),
+        viewBox='0 0 50 50',
+        class_='spin',
+        aria_hidden='true',
     )
     return el(
-        "div", spinner, el("p", el("strong", url)), el("p", words), el("p", "This page updates by itself.", class_="small"), class_="waiting"
+        'div',
+        spinner,
+        el('p', el('strong', url)),
+        el('p', words),
+        el('p', 'This page updates by itself.', class_='small'),
+        class_='waiting',
     )
 
 
@@ -497,8 +573,8 @@ class IssueView:
     title: str
     message: str
     evidence: str
-    why: str = ""
-    how: str = ""
+    why: str = ''
+    how: str = ''
 
 
 def report_page(
@@ -513,58 +589,89 @@ def report_page(
     summary: Sequence[tuple[str, Sequence[str]]],
     summary_by: str,
     notes: Sequence[str],
-    error: str = "",
+    error: str = '',
 ) -> Safe:
     if error:
-        return join([el("p", el("strong", url)), note(error, "warn"), el("p", link("Check another site", "/"))])
-    count = {name: sum(1 for issue in issues if issue.severity == name) for name in ("critical", "high", "medium", "low")}
-    serious = count["critical"] + count["high"]
+        return join(
+            [el('p', el('strong', url)), note(error, 'warn'), el('p', link('Check another site', '/'))]
+        )
+    count = {
+        name: sum(1 for issue in issues if issue.severity == name)
+        for name in ('critical', 'high', 'medium', 'low')
+    }
+    serious = count['critical'] + count['high']
     stats = el(
-        "div",
-        _stat(len(pages), "pages checked"),
-        _stat(serious, "serious problems", "bad" if serious else "good"),
-        _stat(count["medium"], "medium problems", "warn" if count["medium"] else "good"),
-        _stat(count["low"], "small problems"),
-        class_="stats",
+        'div',
+        _stat(len(pages), 'pages checked'),
+        _stat(serious, 'serious problems', 'bad' if serious else 'good'),
+        _stat(count['medium'], 'medium problems', 'warn' if count['medium'] else 'good'),
+        _stat(count['low'], 'small problems'),
+        class_='stats',
     )
-    parts: list[object] = [el("p", el("strong", url), f" \u00b7 checked {made} \u00b7 {seconds:g} seconds", class_="small"), stats]
+    parts: list[object] = [
+        el('p', el('strong', url), f' \u00b7 checked {made} \u00b7 {seconds:g} seconds', class_='small'),
+        stats,
+    ]
     if summary:
-        items = [el("li", text, " ", el("span", ", ".join(refs), class_="refs")) for text, refs in summary]
+        items = [el('li', text, ' ', el('span', ', '.join(refs), class_='refs')) for text, refs in summary]
         parts += [
-            el("h2", "What to fix first"),
-            el("ul", *items, class_="summary"),
-            el("p", f"Written by the local model {summary_by}. A model can be wrong: the problems below are the proof.", class_="small"),
+            el('h2', 'What to fix first'),
+            el('ul', *items, class_='summary'),
+            el(
+                'p',
+                f'Written by the local model {summary_by}. A model can be wrong: the problems below are the proof.',
+                class_='small',
+            ),
         ]
-    parts.append(el("h2", f"Problems ({len(issues)})"))
+    parts.append(el('h2', f'Problems ({len(issues)})'))
     if not issues:
-        parts.append(note("No problem was found in the checked pages."))
+        parts.append(note('No problem was found in the checked pages.'))
     for issue in issues:
-        fix = Safe("")
+        fix = Safe('')
         if issue.how:
-            fix = el("div", el("p", el("b", "Why it matters: "), issue.why), el("p", el("b", "How to fix it: "), issue.how), class_="fix")
+            fix = el(
+                'div',
+                el('p', el('b', 'Why it matters: '), issue.why),
+                el('p', el('b', 'How to fix it: '), issue.how),
+                class_='fix',
+            )
         parts.append(
             el(
-                "section",
-                el("h3", el("span", f"#{issue.number}", class_="num"), el("span", issue.severity, class_=f"pill {issue.severity}"), issue.title),
-                el("p", issue.message),
-                block(issue.evidence) if issue.evidence else Safe(""),
+                'section',
+                el(
+                    'h3',
+                    el('span', f'#{issue.number}', class_='num'),
+                    el('span', issue.severity, class_=f'pill {issue.severity}'),
+                    issue.title,
+                ),
+                el('p', issue.message),
+                block(issue.evidence) if issue.evidence else Safe(''),
                 fix,
-                class_=f"issue {issue.severity}",
+                class_=f'issue {issue.severity}',
             )
         )
     if pictures:
         figures = [
-            el("figure", el("img", src=f"/r/{report_id}/{device}.png", alt=f"The start page at {device} size"), el("figcaption", device))
+            el(
+                'figure',
+                el('img', src=f'/r/{report_id}/{device}.png', alt=f'The start page at {device} size'),
+                el('figcaption', device),
+            )
             for device in pictures
         ]
-        parts += [el("h2", "Pictures"), el("div", *figures, class_="shots")]
+        parts += [el('h2', 'Pictures'), el('div', *figures, class_='shots')]
     if checklist:
-        parts += [el("h2", "Words that were looked for"), el("p", ", ".join(checklist))]
-    parts += [el("h2", "Checked pages"), block("\n".join(pages) or "none")]
+        parts += [el('h2', 'Words that were looked for'), el('p', ', '.join(checklist))]
+    parts += [el('h2', 'Checked pages'), block('\n'.join(pages) or 'none')]
     if notes:
-        parts += [el("h2", "Not checked, and why"), el("ul", *[el("li", item) for item in notes])]
+        parts += [el('h2', 'Not checked, and why'), el('ul', *[el('li', item) for item in notes])]
     parts.append(
-        el("p", link("Download this report", f"/r/{report_id}/report.html"), link("Check another site", "/"), class_="actions")
+        el(
+            'p',
+            link('Download this report', f'/r/{report_id}/report.html'),
+            link('Check another site', '/'),
+            class_='actions',
+        )
     )
     return join(parts)
 
@@ -574,39 +681,39 @@ def runs_page(projects: Sequence[ProjectRuns]) -> Safe:
         return note('No project is registered. Use "qa project add" on the machine of the tool.')
     parts: list[object] = []
     for project in projects:
-        parts.append(el("h2", project.name))
+        parts.append(el('h2', project.name))
         if project.problem:
-            parts.append(note(project.problem, "warn"))
+            parts.append(note(project.problem, 'warn'))
             continue
         if not project.rows:
-            parts.append(note("No finished run yet."))
+            parts.append(note('No finished run yet.'))
             continue
-        head = el("tr", *[el("th", name) for name in ("Run", "Started", "Commit", "Tests", "New", "How")])
+        head = el('tr', *[el('th', name) for name in ('Run', 'Started', 'Commit', 'Tests', 'New', 'How')])
         rows = [
             el(
-                "tr",
-                el("td", link(f"run {row.run_id}", f"/runs/{row.run_id}")),
-                el("td", row.started),
-                el("td", row.commit),
-                el("td", row.tests),
-                el("td", str(row.new), class_="new" if row.new else None),
-                el("td", f"{row.trigger}, {row.status}"),
+                'tr',
+                el('td', link(f'run {row.run_id}', f'/runs/{row.run_id}')),
+                el('td', row.started),
+                el('td', row.commit),
+                el('td', row.tests),
+                el('td', str(row.new), class_='new' if row.new else None),
+                el('td', f'{row.trigger}, {row.status}'),
             )
             for row in project.rows
         ]
-        parts.append(el("table", head, *rows))
+        parts.append(el('table', head, *rows))
     return join(parts)
 
 
 def run_page(report_text: str) -> Safe:
-    return join([el("p", link("All runs", "/runs")), block(report_text)])
+    return join([el('p', link('All runs', '/runs')), block(report_text)])
 
 
 def _project_picker(path: str, projects: Sequence[str], current: str) -> Safe:
     if len(projects) < 2:
-        return Safe("")
-    links = [el("strong", name) if name == current else link(name, path, project=name) for name in projects]
-    return el("p", "Project: ", join(_between(links, " | ")), class_="small")
+        return Safe('')
+    links = [el('strong', name) if name == current else link(name, path, project=name) for name in projects]
+    return el('p', 'Project: ', join(_between(links, ' | ')), class_='small')
 
 
 def _between(items: Sequence[object], separator: str) -> list[object]:
@@ -633,31 +740,35 @@ def review_page(
     waiting: int,
     reasons: Sequence[str],
     csrf: str,
-    message: str = "",
-    problem: str = "",
+    message: str = '',
+    problem: str = '',
 ) -> Safe:
-    parts: list[object] = [_project_picker("/review", projects, project), note(message), note(problem, "warn")]
+    parts: list[object] = [
+        _project_picker('/review', projects, project),
+        note(message),
+        note(problem, 'warn'),
+    ]
     if head_line:
-        parts.append(el("p", head_line))
+        parts.append(el('p', head_line))
     for row in rows:
-        options = [el("option", reason, value=reason) for reason in reasons]
+        options = [el('option', reason, value=reason) for reason in reasons]
         decide = form(
-            "/review/decide",
+            '/review/decide',
             csrf,
-            hidden("project", project),
-            hidden("item", row.item_id),
-            el("button", "Accept", type="submit", name="choice", value="accept"),
-            el("button", "Later", type="submit", name="choice", value="later", class_="quiet"),
-            el("select", *options, name="reason", aria_label="Reason for a reject"),
-            el("button", "Reject", type="submit", name="choice", value="reject", class_="quiet"),
-            class_="row",
+            hidden('project', project),
+            hidden('item', row.item_id),
+            el('button', 'Accept', type='submit', name='choice', value='accept'),
+            el('button', 'Later', type='submit', name='choice', value='later', class_='quiet'),
+            el('select', *options, name='reason', aria_label='Reason for a reject'),
+            el('button', 'Reject', type='submit', name='choice', value='reject', class_='quiet'),
+            class_='row',
         )
-        title = row.item_id + ("  (you said: later)" if row.said_later else "")
-        parts.append(el("section", el("h2", title), block("\n".join(row.lines)), decide, class_="item"))
+        title = row.item_id + ('  (you said: later)' if row.said_later else '')
+        parts.append(el('section', el('h2', title), block('\n'.join(row.lines)), decide, class_='item'))
     if rows:
-        parts.append(el("p", "Accept means: yes, this is real. It cannot be taken back.", class_="small"))
+        parts.append(el('p', 'Accept means: yes, this is real. It cannot be taken back.', class_='small'))
     if waiting:
-        parts.append(el("p", f"{waiting} more item(s) are waiting.", class_="small"))
+        parts.append(el('p', f'{waiting} more item(s) are waiting.', class_='small'))
     return join(parts)
 
 
@@ -667,37 +778,48 @@ def ask_page(
     questions: Sequence[tuple[str, str]],
     model_on: bool,
     csrf: str,
-    chosen: str = "",
-    typed: str = "",
-    answer: str = "",
-    summary: str = "",
-    problem: str = "",
+    chosen: str = '',
+    typed: str = '',
+    answer: str = '',
+    summary: str = '',
+    problem: str = '',
 ) -> Safe:
-    options = [el("option", f"{label}", value=key, selected=key == chosen) for key, label in questions]
+    options = [el('option', f'{label}', value=key, selected=key == chosen) for key, label in questions]
     if model_on:
-        options.append(el("option", "My own words (the local model picks the type)", value="auto", selected=chosen == "auto"))
+        options.append(
+            el(
+                'option',
+                'My own words (the local model picks the type)',
+                value='auto',
+                selected=chosen == 'auto',
+            )
+        )
     fields: list[object] = [
-        hidden("project", project),
-        el("label", "Question", for_="question"),
-        el("select", *options, name="question", id="question"),
-        el("label", "Name of a test, words to search for, or your own question", for_="words"),
-        el("input", type="text", name="words", id="words", value=typed, maxlength="500"),
+        hidden('project', project),
+        el('label', 'Question', for_='question'),
+        el('select', *options, name='question', id='question'),
+        el('label', 'Name of a test, words to search for, or your own question', for_='words'),
+        el('input', type='text', name='words', id='words', value=typed, maxlength='500'),
     ]
     if model_on:
         fields.append(
             el(
-                "label",
-                el("input", type="checkbox", name="explain", value="on"),
-                " Also a short summary by the local model. This can take a minute or more.",
-                class_="check",
+                'label',
+                el('input', type='checkbox', name='explain', value='on'),
+                ' Also a short summary by the local model. This can take a minute or more.',
+                class_='check',
             )
         )
-    fields.append(el("button", "Ask", type="submit"))
-    parts: list[object] = [_project_picker("/ask", projects, project), form("/ask", csrf, *fields), note(problem, "warn")]
+    fields.append(el('button', 'Ask', type='submit'))
+    parts: list[object] = [
+        _project_picker('/ask', projects, project),
+        form('/ask', csrf, *fields),
+        note(problem, 'warn'),
+    ]
     if answer:
         parts.append(block(answer))
     if summary:
-        parts.append(el("h2", "Summary"))
+        parts.append(el('h2', 'Summary'))
         parts.append(block(summary))
     return join(parts)
 
@@ -709,29 +831,34 @@ def status_page(
     backup_line: str,
     stopped: bool,
     csrf: str,
-    message: str = "",
+    message: str = '',
 ) -> Safe:
     if stopped:
-        switch = form("/status/resume", csrf, el("button", "Start runs again", type="submit"))
-        state = "Runs are STOPPED. The worker starts no new run."
+        switch = form('/status/resume', csrf, el('button', 'Start runs again', type='submit'))
+        state = 'Runs are STOPPED. The worker starts no new run.'
     else:
-        switch = form("/status/stop", csrf, el("button", "Stop everything", type="submit", class_="danger"))
-        state = "Runs are on. The worker starts what waits in the queue."
-    parts: list[object] = [note(message), el("h2", "Runs"), el("p", state), switch]
-    parts += [el("h2", "Queue"), block("\n".join(queue_lines) or "Nothing waits.")]
-    parts.append(el("h2", "Scope: where API requests may go"))
-    parts.append(el("p", "This page only shows the scope file. It can only be changed on the machine itself.", class_="small"))
+        switch = form('/status/stop', csrf, el('button', 'Stop everything', type='submit', class_='danger'))
+        state = 'Runs are on. The worker starts what waits in the queue.'
+    parts: list[object] = [note(message), el('h2', 'Runs'), el('p', state), switch]
+    parts += [el('h2', 'Queue'), block('\n'.join(queue_lines) or 'Nothing waits.')]
+    parts.append(el('h2', 'Scope: where API requests may go'))
+    parts.append(
+        el(
+            'p',
+            'This page only shows the scope file. It can only be changed on the machine itself.',
+            class_='small',
+        )
+    )
     for name, scope_text in scopes:
-        parts += [el("h3", name), block(scope_text)]
+        parts += [el('h3', name), block(scope_text)]
     if not scopes:
-        parts.append(note("No project is registered."))
-    parts += [el("h2", "Backup"), el("p", backup_line), el("h2", "This machine"), block(machine)]
+        parts.append(note('No project is registered.'))
+    parts += [el('h2', 'Backup'), el('p', backup_line), el('h2', 'This machine'), block(machine)]
     return join(parts)
 
 
 CSS = """\
 :root {
-  /* Blue and white. Blue is QA Bot's own colour and "passed"; red and amber are only for results. No green. */
   --bg: #fff; --surface: #fff; --subtle: #f4f7fc; --ground: #e8eff9; --brand: #1a56b0; --brand-2: #144489;
   --line: #dfe6f0; --line-2: #c2cddc;
   --ink: #14233a; --ink-2: #465670; --ink-3: #62728a;
@@ -766,7 +893,6 @@ a.small { color: var(--blue-600); }
 .hint { color: var(--ink-3); font-size: 13px; margin: 6px 0 0; max-width: 42rem; }
 .lead { font-size: 14.5px; color: var(--ink-2); margin: 0 0 18px; max-width: 46rem; }
 
-/* ---- the frame: a sidebar and the page ---- */
 body.app { background: var(--ground); display: grid; grid-template-columns: var(--side) minmax(0, 1fr); }
 aside.side { position: sticky; top: 0; height: 100vh; overflow-y: auto;
   display: flex; flex-direction: column; padding: 24px 12px 14px; }
@@ -821,7 +947,6 @@ body.plain.top { place-items: start center; padding-top: 40px; padding-bottom: 4
 .solo-head .brand { margin: 0; padding: 0; }
 nav.visitor { display: flex; gap: 1.2rem; font-weight: 600; }
 
-/* ---- buttons and fields ---- */
 button, .btn { font: inherit; font-size: 14.5px; height: 40px; padding: 0 17px; border-radius: var(--r); border: 1px solid var(--line-2);
   background: var(--surface); color: var(--ink); cursor: pointer; display: inline-flex; align-items: center; justify-content: center; gap: 6px; white-space: nowrap; }
 button:hover, .btn:hover { border-color: var(--ink-3); text-decoration: none; }
@@ -868,7 +993,6 @@ a.kind-opt:hover { border-color: var(--ink-3); text-decoration: none; }
 .kind-opt.on { border-color: var(--brand); outline: 1px solid var(--brand); }
 .kind-opt.off { opacity: .6; }
 
-/* ---- surfaces ---- */
 section.card, section.item, .panel { padding: 0; margin: 0 0 48px; min-width: 0; }
 .panel h3 { margin-top: 16px; }
 .panel > h3:first-child, .card-head + h3 { margin-top: 0; }
@@ -888,7 +1012,6 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; background: var(--subtle);
 .empty p { max-width: 38rem; margin: 0; color: var(--ink-2); }
 .empty .actions-row { margin-top: 16px; }
 
-/* ---- numbers ---- */
 .stats { display: flex; flex-wrap: wrap; gap: 14px 48px; margin-bottom: 36px; }
 .stat { min-width: 0; }
 .stat span { display: block; color: var(--ink-3); font-size: 13px; }
@@ -903,7 +1026,6 @@ progress::-webkit-progress-value { background: var(--brand); }
 progress::-moz-progress-bar { background: var(--brand); }
 progress.good::-webkit-progress-value { background: var(--good); }
 progress.good::-moz-progress-bar { background: var(--good); }
-/* how a run went, as one line: passed, failed, not run */
 svg.meter { display: block; width: 100%; height: 8px; border-radius: 4px; background: var(--gray-50); }
 .meter-passed { fill: #2f74d0; }
 .meter-failed { fill: #cf4037; }
@@ -916,7 +1038,6 @@ svg.meter { display: block; width: 100%; height: 8px; border-radius: 4px; backgr
 
 ul.apps svg.meter + .sub { margin-top: 7px; }
 
-/* the apps on the first page: the whole row opens the app */
 ul.apps { list-style: none; margin: 0 0 52px; padding: 0; border: 1px solid var(--line); border-radius: 12px; }
 ul.apps li { position: relative; display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1.5fr) 8.5rem 6rem; gap: 8px 32px; align-items: center; padding: 20px 24px; }
 ul.apps li + li { border-top: 1px solid var(--line); }
@@ -977,7 +1098,6 @@ ul.checks strong { font-weight: 600; }
 ul.checks small { color: var(--ink-3); }
 p.actions { display: flex; gap: 1.2rem; flex-wrap: wrap; margin: 1.2rem 0 0; font-weight: 600; }
 
-/* ---- states ---- */
 .pill svg.icon { width: 1.15em; height: 1.15em; margin-right: 5px; vertical-align: -.2em; stroke-width: 2; }
 .pill { font-weight: 600; color: var(--gray-ink); white-space: nowrap; }
 .pill.good, .pill.passed, .pill.closed, .pill.ready, .pill.done { color: var(--good-ink); }
@@ -986,7 +1106,6 @@ p.actions { display: flex; gap: 1.2rem; flex-wrap: wrap; margin: 1.2rem 0 0; fon
 .pill.low, .pill.unknown, .pill.off, .pill.skipped, .pill.blocked, .pill.waiting, .pill.new, .pill.confirmed { font-weight: 400; }
 .pill.live { color: var(--bad); }
 
-/* ---- tables ---- */
 .table-box { overflow: auto; margin: 0 0 24px; }
 table { border-collapse: collapse; width: 100%; margin: 0; }
 section.card table, .panel table { border: 0; }
@@ -1005,7 +1124,6 @@ td.faint.hide-sm { white-space: nowrap; }
 .code { font-size: 13.5px; color: var(--ink-2); white-space: nowrap; }
 .scroll-x { overflow-x: auto; }
 
-/* ---- the test case sheet, like Excel ---- */
 .sheet-tools { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 10px; }
 .sheet-tools input[type=text] { width: 240px; }
 .sheet-tools select { width: auto; min-width: 160px; }
@@ -1032,7 +1150,6 @@ table.sheet td:nth-child(5), table.sheet td:nth-child(6) { white-space: nowrap; 
 table.sheet td[data-edit=priority] { text-transform: capitalize; }
 .src { font-size: 12px; color: var(--ink-3); margin-left: 6px; }
 
-/* ---- the live run ---- */
 .live-grid { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(300px, 1fr); gap: 16px; align-items: start; }
 .stage { display: grid; justify-items: center; gap: 10px; background: transparent; }
 .device { margin: 0 auto; max-width: 100%; position: relative; }
@@ -1068,7 +1185,6 @@ ol.feed li { display: grid; grid-template-columns: 58px 1fr; gap: 8px; }
 ol.feed time { color: var(--ink-3); font-variant-numeric: tabular-nums; }
 ol.feed li.bug span, ol.feed li.fail span { color: var(--bad-ink); }
 
-/* ---- steps with pictures ---- */
 ol.steps { list-style: none; padding: 0; margin: 0; counter-reset: s; }
 ol.steps li { counter-increment: s; display: grid; grid-template-columns: 22px 1fr; gap: 8px; padding: 9px 0; border-bottom: 1px solid var(--line); }
 ol.steps li::before { content: counter(s); color: var(--ink-3); font-variant-numeric: tabular-nums; }
@@ -1099,7 +1215,6 @@ ol.repro li::before { content: counter(r) "."; width: 18px; color: var(--ink-3);
 .ea > div.bad { color: var(--bad-ink); }
 .ea b { display: block; font-size: 13px; font-weight: 400; color: var(--ink-3); margin-bottom: 2px; }
 
-/* ---- machines ---- */
 .machines { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 24px 32px; margin-bottom: 40px; }
 .machine { display: grid; gap: 4px; align-content: start; margin: 0; padding: 12px 0 0; border-top: 1px solid var(--line); }
 .machine .row { display: flex; justify-content: space-between; align-items: center; }
@@ -1107,7 +1222,6 @@ ol.repro li::before { content: counter(r) "."; width: 18px; color: var(--ink-3);
 .machine p { margin: 0; font-size: 13px; color: var(--ink-2); overflow-wrap: anywhere; }
 .machine.off { color: var(--ink-3); }
 
-/* ---- older parts of the hub ---- */
 ul.summary { padding: 0 0 0 1.2rem; margin: .4rem 0; }
 ul.summary li { margin: .3rem 0; }
 span.refs { color: var(--ink-3); font-size: .82rem; white-space: nowrap; }
@@ -1135,7 +1249,6 @@ svg.spin { width: 2.4rem; height: 2.4rem; }
 @keyframes turn { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .spin-arc { animation: none; } }
 
-/* ---- the login page: the intro video, then hold Space ---- */
 body.intro { min-height: 100vh; display: grid; place-items: center; background: #fff; }
 .intro-main { width: min(860px, calc(100vw - 32px)); display: grid; justify-items: center; gap: 18px; padding: 28px 0 44px; }
 .intro-brand { display: flex; align-items: center; gap: 10px; font: 600 17px/1 var(--display); color: var(--ink); justify-self: start; }
@@ -1168,7 +1281,6 @@ form.hold .small { margin: 0; text-align: center; }
 .intro .token-form .small { margin: 0; }
 .intro-why { margin: 4px 0 0; color: var(--ink-2); text-align: center; max-width: 520px; }
 
-/* ---- small screens ---- */
 @media (max-width: 960px) {
   .split, .live-grid { grid-template-columns: 1fr; }
   .ea { grid-template-columns: 1fr; }
@@ -1188,13 +1300,13 @@ form.hold .small { margin: 0; text-align: center; }
   ul.apps li { grid-template-columns: minmax(0, 1fr) auto; padding: 16px; }
   ul.apps .app-score { grid-column: 1 / -1; grid-row: 2; }
   .hide-sm { display: none; }
-  table.stack thead { display: none; }  /* a row becomes a card, so its buttons are on the screen */
+  table.stack thead { display: none; }
   table.stack tr { display: block; padding: 10px 0; border-bottom: 1px solid var(--line); }
   table.stack td { display: block; border: 0; padding: 4px 0; }
   .kv { grid-template-columns: 1fr; gap: 2px; }
   .kv dd { margin-bottom: 8px; }
   .page-head { margin-bottom: 26px; }
-  .panel > form.inline > button { height: auto; min-height: 34px; padding: 6px 12px; white-space: normal; }  /* a long label breaks, the page never gets wider */
+  .panel > form.inline > button { height: auto; min-height: 34px; padding: 6px 12px; white-space: normal; }
   .sheet-tools input[type=text] { width: 100%; }
   .tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); min-width: 0; }
   ul.kinds li { grid-template-columns: 7rem 1fr 2rem; }
@@ -1230,5 +1342,5 @@ ICON = (
     '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">'
     '<rect width="64" height="64" rx="14" fill="#1a56b0"/>'
     '<path d="M18 33l9.4 9.4L46.4 22" fill="none" stroke="#fff" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/>'
-    "</svg>"
+    '</svg>'
 )

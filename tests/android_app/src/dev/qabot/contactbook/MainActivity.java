@@ -10,18 +10,6 @@ import android.widget.ImageButton;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
-/**
- * A small Android app with known faults, for the tests of the Android QA engineer.
- *
- * It is the same contact book as tests/desktop_app.py: a Name field, an Email field and
- * three buttons. Three faults are put in on purpose:
- *
- *   1. "Save" takes the form with every field empty: it shows "Saved." and no error.
- *   2. "Help" makes the app crash.
- *   3. The star button has no label, so TalkBack cannot say what it does.
- *
- * Everything else works. QA Bot must find exactly these three faults.
- */
 public class MainActivity extends Activity {
     private EditText name;
     private EditText email;
@@ -55,16 +43,16 @@ public class MainActivity extends Activity {
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
-        row.addView(button("Save", () -> status.setText("Saved.")));  // fault 1: the empty fields are not checked
+        row.addView(button("Save", () -> status.setText("Saved.")));
         row.addView(button("Clear", () -> {
             name.setText("");
             email.setText("");
             status.setText("");
         }));
         row.addView(button("Help", () -> {
-            throw new IllegalStateException("The help text is missing");  // fault 2: the app crashes
+            throw new IllegalStateException("The help text is missing");
         }));
-        ImageButton star = new ImageButton(this);  // fault 3: no content description
+        ImageButton star = new ImageButton(this);
         star.setImageResource(android.R.drawable.btn_star);
         row.addView(star);
         page.addView(row);
